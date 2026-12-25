@@ -48,7 +48,7 @@ enum Phase {
     Searching,
     Fishing(Cast),
     Landing,
-    CheckLine,
+    CheckLine { start: u64, seen: bool },
     Retracting { start: u64 },
     Stopped(End),
 }
@@ -121,9 +121,9 @@ impl Run {
         match &self.phase {
             Phase::Searching => Request::Scan,
             Phase::Fishing(Cast::Idle | Cast::Aiming { .. }) => Request::Aim,
-            Phase::CheckLine | Phase::Retracting { .. } | Phase::Fishing(Cast::Waiting { .. }) => {
-                Request::Bite
-            }
+            Phase::CheckLine { .. }
+            | Phase::Retracting { .. }
+            | Phase::Fishing(Cast::Waiting { .. }) => Request::Bite,
             Phase::Fishing(Cast::Reeling { .. }) => Request::Reel,
             Phase::Landing => Request::Evidence,
             Phase::Stopped(_) | Phase::Fishing(Cast::Stopped(_)) => Request::Done,
@@ -184,19 +184,26 @@ impl Run {
         // the selector returns. Confirm the rod twice before tapping it once.
         let can_retract = obs.line_out && !obs.bite && !obs.reel && !obs.ready && !held;
         match self.phase {
-            Phase::CheckLine if can_retract => {
-                self.phase = Phase::Retracting { start: now };
-                return Some(Command::Retract);
-            }
-            Phase::CheckLine | Phase::Retracting { .. }
+            Phase::CheckLine { .. } | Phase::Retracting { .. }
                 if obs.ready && !held && !obs.reel && !obs.bite =>
             {
                 return Some(self.resume(now));
             }
+            Phase::CheckLine { start, seen } if now.saturating_sub(start) < 1800 => {
+                if seen && can_retract {
+                    self.phase = Phase::Retracting { start: now };
+                    return Some(Command::Retract);
+                }
+                self.phase = Phase::CheckLine {
+                    start,
+                    seen: can_retract,
+                };
+                return Some(Command::Settle);
+            }
             Phase::Retracting { start } if now.saturating_sub(start) < 3000 => {
                 return Some(Command::Wait);
             }
-            Phase::Retracting { .. } | Phase::CheckLine => {
+            Phase::Retracting { .. } | Phase::CheckLine { .. } => {
                 return Some(self.stop(End::Rod(Action::NoBite)));
             }
             _ => {}
@@ -224,8 +231,12 @@ impl Run {
                 Command::Release
             }
             Action::NoFish if self.mode == Mode::Patrol => self.resume(now),
-            Action::NoBite if self.mode == Mode::Patrol && can_retract => {
-                self.phase = Phase::CheckLine;
+            Action::Cancelled if self.mode == Mode::Patrol && !held => self.resume(now),
+            Action::NoBite if self.mode == Mode::Patrol && !held => {
+                self.phase = Phase::CheckLine {
+                    start: now,
+                    seen: can_retract,
+                };
                 Command::Settle
             }
             Action::NoFish
@@ -363,6 +374,26 @@ mod tests {
                 assert_eq!(run.summary(), Some((End::Rod(Action::NoBite), 1, &[][..])));
             }
         }
+    }
+
+    #[test]
+    fn unknown_hud_breaks_the_pair_and_recovery_has_a_deadline() {
+        let mut run = Run::new(Mode::Patrol, 0);
+        run.phase = Phase::CheckLine {
+            start: 0,
+            seen: true,
+        };
+        let line = || Observation {
+            line_out: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            run.frame(360, Observation::default(), false, 0),
+            Some(Command::Settle)
+        );
+        assert_eq!(run.frame(720, line(), false, 0), Some(Command::Settle));
+        assert_eq!(run.frame(1800, line(), false, 0), Some(Command::Stop));
+        assert_eq!(run.summary(), Some((End::Rod(Action::NoBite), 0, &[][..])));
     }
 
     #[test]
