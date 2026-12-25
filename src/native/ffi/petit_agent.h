@@ -16,6 +16,11 @@ int32_t maapetit_coastal_observe_v1(const uint8_t *bgra, uint32_t len);
  * bytes. Returns 0 on success and -1 for invalid dimensions or null buffers. */
 int32_t maapetit_coastal_view_v1(const uint8_t *bgra, uint32_t len,
                                   uint8_t *dst, uint32_t capacity);
+/* From the 1280x720 BGRA view to aligned planar RGB floats. Pass (-1,-1)
+ * for 3x384x640 fish input or the float center for 3x96x96 reticle input.
+ * len counts bytes, capacity counts floats. Returns 0 or -1. */
+int32_t maapetit_coastal_input_v1(const uint8_t *bgra, uint32_t len, int32_t cx,
+                                 int32_t cy, float *out, uint32_t capacity);
 /* point is the current physical touch (x,y), updated in place. Fish and ring
  * coordinates are in the 1280x720 view. Returns 1 for a target, 0 if absent,
  * or -1 for an invalid buffer. Supply twice count doubles, up to 5040 fish. */

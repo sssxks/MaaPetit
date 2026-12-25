@@ -2,6 +2,48 @@ use petit_task::coastal::{Action, Cast, Observation};
 use std::{panic::catch_unwind, slice};
 
 /// # Safety
+/// Supply len readable image bytes and capacity writable aligned floats.
+/// The two buffers must be live, disjoint and exclusively held for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_coastal_input_v1(
+    data: *const u8,
+    len: u32,
+    cx: i32,
+    cy: i32,
+    out: *mut f32,
+    capacity: u32,
+) -> i32 {
+    use petit_hud::tensor;
+    if data.is_null() || out.is_null() || len != 1280 * 720 * 4 {
+        return -1;
+    }
+    let full = (cx, cy) == (-1, -1);
+    let expected = if full { 3 * 640 * 384 } else { 3 * 96 * 96 };
+    if capacity != expected {
+        return -1;
+    }
+    // SAFETY: caller supplies disjoint buffers of the exact checked sizes.
+    let (frame, tensor) = unsafe {
+        (
+            slice::from_raw_parts(data, len as usize),
+            slice::from_raw_parts_mut(out, capacity as usize),
+        )
+    };
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if full {
+            tensor::fish(frame, tensor)
+        } else {
+            tensor::bobber(frame, [cx, cy], tensor)
+        }
+    }));
+    if matches!(result, Ok(Some(()))) {
+        0
+    } else {
+        -1
+    }
+}
+
+/// # Safety
 /// Supply count readable, aligned pairs of f64 coordinates and two aligned
 /// writable i32 coordinates. The buffers must not overlap.
 #[unsafe(no_mangle)]

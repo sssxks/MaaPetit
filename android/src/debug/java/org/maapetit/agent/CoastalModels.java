@@ -105,34 +105,6 @@ public final class CoastalModels implements AutoCloseable {
         return (color >>> shift) & 255;
     }
 
-    // A 2:1 linear resize averages four pixels. The 192x144 classifier crop
-    // instead uses area weights 2:1 then 1:2 on consecutive pairs of rows.
-    private void resize(Model model, int cx, int cy) {
-        boolean crop = model == reticle;
-        int width = crop ? 96 : 640;
-        int height = crop ? 96 : 360;
-        FloatBuffer dst = model.input;
-        dst.clear();
-        for (int shift = 16; shift >= 0; shift -= 8) {
-            if (!crop) for (int i = 0; i < 12 * width; i++) dst.put(114f / 255);
-            for (int y = 0; y < height; y++) {
-                int row = crop ? cy - 72 + y * 3 / 2 : 2 * y;
-                int top = clamp(row, H) * W, bottom = clamp(row + 1, H) * W;
-                int weight = crop && y % 2 == 0 ? 2 : 1;
-                for (int x = 0; x < width; x++) {
-                    int col = crop ? cx - 96 + 2 * x : 2 * x;
-                    int left = clamp(col, W), right = clamp(col + 1, W);
-                    int a = channel(pixels[top + left], shift) + channel(pixels[top + right], shift);
-                    int b = channel(pixels[bottom + left], shift) + channel(pixels[bottom + right], shift);
-                    int value = crop ? (int) Math.rint((weight * a + (3 - weight) * b) / 6.0)
-                                     : (a + b + 2) / 4;
-                    dst.put(value * (1f / 255));
-                }
-            }
-            if (!crop) for (int i = 0; i < 12 * width; i++) dst.put(114f / 255);
-        }
-    }
-
     private static int clamp(int i, int limit) {
         return Math.max(0, Math.min(i, limit - 1));
     }
@@ -160,7 +132,7 @@ public final class CoastalModels implements AutoCloseable {
     }
 
     private List<Box> detectFish() throws OrtException {
-        resize(fish, 0, 0);
+        CoastalCore.fillTensor(pixels, -1, -1, fish.input);
         FloatBuffer output = fish.run();
         final int n = 5040; // [1, 6, 5040] center xy, width, height, normal and gold scores
         if (output.remaining() != 6 * n) throw new IllegalStateException("Unexpected fish_det output");
@@ -451,7 +423,7 @@ public final class CoastalModels implements AutoCloseable {
 
     private Reticle classify(int cx, int cy, double score, State state, boolean invalid)
             throws OrtException {
-        resize(reticle, cx, cy);
+        CoastalCore.fillTensor(pixels, cx, cy, reticle.input);
         FloatBuffer logits = reticle.run();
         if (logits.remaining() != LABELS.length) throw new IllegalStateException("Unexpected reticle_cls output");
         int best = 0;

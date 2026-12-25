@@ -12,6 +12,7 @@ final class CoastalCore implements AutoCloseable {
         int maapetit_coastal_observe_v1(int[] bgra, int length);
         int maapetit_coastal_view_v1(int[] bgra, int length, int[] view, int capacity);
         int maapetit_coastal_drag_v1(int[] point, double rx, double ry, double[] fish, int count);
+        int maapetit_coastal_input_v1(int[] view, int bytes, int cx, int cy, Pointer out, int count);
         Pointer maapetit_cast_new_v1();
         int maapetit_cast_step_v1(Pointer cast, long now, int flags, int held, long sinceInput);
         void maapetit_cast_free_v1(Pointer cast);
@@ -42,6 +43,13 @@ final class CoastalCore implements AutoCloseable {
         if (AGENT.maapetit_coastal_view_v1(pixels, pixels.length * 4, output, output.length * 4) != 0) {
             throw new IllegalStateException("Invalid frame size");
         }
+    }
+
+    static void fillTensor(int[] pixels, int cx, int cy, java.nio.FloatBuffer input) {
+        input.clear();
+        int code = AGENT.maapetit_coastal_input_v1(pixels, pixels.length * 4,
+                cx, cy, Native.getDirectBufferPointer(input), input.capacity());
+        if (code != 0) throw new IllegalArgumentException("Invalid model input shape");
     }
 
     static int[] drag(int x, int y, CoastalModels.Detection scene) {
