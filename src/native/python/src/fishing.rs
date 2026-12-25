@@ -2,6 +2,34 @@ use petit_hud::fishing;
 use petit_task::coastal::{Action, Cast, Observation};
 use pyo3::{exceptions::PyValueError, prelude::*};
 
+#[pyclass]
+pub struct TargetLock(petit_task::patrol::TargetLock);
+
+#[pymethods]
+impl TargetLock {
+    #[new]
+    fn new() -> Self {
+        Self(Default::default())
+    }
+
+    #[getter]
+    fn pending(&self) -> bool {
+        self.0.pending()
+    }
+
+    fn observe(&mut self, x: f32, y: f32) -> bool {
+        self.0.observe([x, y])
+    }
+
+    fn miss(&mut self) {
+        self.0.miss();
+    }
+
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+}
+
 #[pyclass(frozen)]
 pub struct FishingHud(fishing::Observation);
 

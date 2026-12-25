@@ -34,6 +34,7 @@ from typing import assert_never
 
 from maa.custom_action import CustomAction
 
+from maapetit._native import TargetLock
 from maapetit.agent import debug_hud, star_orders, video_annotations
 from maapetit.agent.action.auto_recovery import (
     parse_recovery_star_code,
@@ -478,8 +479,7 @@ class CoastalFishingAction(CustomAction):
         last_turnaround_walk = -999.0
         last_inland_nudge_walk = -999.0
         quick_stall_streak = 0
-        fish_confirm_streak = 0
-        fish_miss_grace = 0
+        target_lock = TargetLock()
         skip_fish_until = 0.0
         range_retry: RouteRecast | None = None
         prev_motion_frame = None
@@ -679,7 +679,7 @@ class CoastalFishingAction(CustomAction):
             nonlocal auto_recoveries, auto_recovery_ok
             nonlocal last_fish_seen_at, last_no_fish_hint_at
             nonlocal pier_seen_ticks, pier_bypass_cooldown_until, last_turnaround_walk, last_inland_nudge_walk
-            nonlocal turn_in_place_ticks, turn_in_place_yaw_accum, last_err_x, fish_confirm_streak, fish_miss_grace
+            nonlocal turn_in_place_ticks, turn_in_place_yaw_accum, last_err_x
             if runtime.stopped or _check_stop_reached() is not None:
                 return None
             # Startup, both lost-coast paths and the no-catch timeout share one visit.
@@ -716,8 +716,7 @@ class CoastalFishingAction(CustomAction):
                 last_err_x = 0.0
                 last_turnaround_walk = -999.0
                 last_inland_nudge_walk = -999.0
-                fish_confirm_streak = 0
-                fish_miss_grace = 0
+                target_lock.reset()
                 fresh = _prepare_patrol_start(after_pier=True)
                 if runtime.stopped or _check_stop_reached() is not None:
                     return None
@@ -1134,7 +1133,7 @@ class CoastalFishingAction(CustomAction):
                             lost_coast_ticks = 0
                             turn_in_place_ticks = 0
                             turn_in_place_yaw_accum = 0
-                            fish_confirm_streak = 0
+                            target_lock.reset()
                             prev_motion_frame = None
                             place_history.clear()
                             place_warned = False
@@ -1230,7 +1229,7 @@ class CoastalFishingAction(CustomAction):
                         prev_motion_frame = None
                         stall_ticks = 0
                         lost_coast_ticks = 0
-                        fish_confirm_streak = 0
+                        target_lock.reset()
                         stall_grace_until = task_time.monotonic() + 2.0
                         continue
                     rechk_popup = now >= next_social_popup_check_at and observations.popup(rechk)
@@ -1253,7 +1252,7 @@ class CoastalFishingAction(CustomAction):
                             lost_coast_ticks = 0
                             turn_in_place_ticks = 0
                             turn_in_place_yaw_accum = 0
-                            fish_confirm_streak = 0
+                            target_lock.reset()
                             prev_motion_frame = None
                             place_history.clear()
                             place_warned = False
@@ -1348,7 +1347,7 @@ class CoastalFishingAction(CustomAction):
                                 retract_attempts = 0
                             prev_motion_frame = None
                             stall_ticks = 0
-                            fish_confirm_streak = 0
+                            target_lock.reset()
                             continue
                 else:
                     retract_attempts = 0
@@ -1481,8 +1480,7 @@ class CoastalFishingAction(CustomAction):
                             runtime.log("沿岸未能靠近原鱼影，结束本次越界追踪。", detail=True)
                             range_retry = None
                             skip_fish_until = now + _cancel_fish_cooldown_s("out_of_range")
-                            fish_confirm_streak = 0
-                            fish_miss_grace = 0
+                            target_lock.reset()
                             castable = []
                         else:
                             closer = range_retry.observe(castable, walk_clock.elapsed)
@@ -1496,7 +1494,7 @@ class CoastalFishingAction(CustomAction):
                             mode="coastal",
                             phase="fish_spotted",
                             phase_label="发现鱼影",
-                            detail=f"候选鱼影 ({int(best_fish.cx)},{int(best_fish.cy)}) 距 {int(best_fish.dist_to_player)}px · 确认 {fish_confirm_streak + 1}/2",
+                            detail=f"候选鱼影 ({int(best_fish.cx)},{int(best_fish.cy)}) 距 {int(best_fish.dist_to_player)}px · 确认 {int(target_lock.pending) + 1}/2",
                             cast_no=stats.casts,
                             catches=catches,
                             clear_timer=True,
@@ -1513,9 +1511,8 @@ class CoastalFishingAction(CustomAction):
                         )
                         # If fish is still far ahead near top of screen, keep walking closer first.
                         if best_fish.cy >= 180.0 or best_fish.dist_to_player <= 400.0:
-                            fish_miss_grace = 0
-                            fish_confirm_streak += 1
-                            if fish_confirm_streak == 1:
+                            confirmed = target_lock.observe(best_fish.cx / 1280, best_fish.cy / 720)
+                            if not confirmed:
                                 # Stop walking on the first close sighting so momentum & steering
                                 # don't carry the player past the fish before frame 2 confirms it.
                                 if walking and (best_fish.cy >= 230.0 or best_fish.dist_to_player <= 400.0):
@@ -1523,9 +1520,7 @@ class CoastalFishingAction(CustomAction):
                                     walking = False
                                     runtime.sleep(0.08)
                                     continue
-                            if fish_confirm_streak >= 2:
-                                fish_confirm_streak = 0
-                                fish_miss_grace = 0
+                            else:
                                 if walking:
                                     adapter._up(fwd_b)
                                     walking = False
@@ -1798,11 +1793,7 @@ class CoastalFishingAction(CustomAction):
                                 stall_grace_until = task_time.monotonic() + 2.5
                                 continue
                     else:
-                        if fish_confirm_streak > 0 and fish_miss_grace < 1:
-                            fish_miss_grace += 1
-                        else:
-                            fish_confirm_streak = 0
-                            fish_miss_grace = 0
+                        target_lock.miss()
 
                 # 6. Coastline visual-servoing steering (pure pursuit along surf/waterline boundary).
                 shore = observations.shore(frame, scene, ocean_side, desired_offset_px)
@@ -2570,7 +2561,7 @@ class CoastalFishingAction(CustomAction):
                         and pier_seen_ticks == 0
                         and stall_ticks == 0
                         and not castable
-                        and fish_confirm_streak == 0
+                        and not target_lock.pending
                     ):
                         straight_patrol_ticks = min(10, straight_patrol_ticks + 1)
                     else:
@@ -2579,7 +2570,7 @@ class CoastalFishingAction(CustomAction):
                         want_sprint = (
                             walking
                             and (not castable)
-                            and fish_confirm_streak == 0
+                            and not target_lock.pending
                             and stall_ticks == 0
                         )
                     else:
@@ -2592,7 +2583,7 @@ class CoastalFishingAction(CustomAction):
                                 ocean_ratio=coast.ocean_ratio,
                                 ahead_corridor_ratio=ahead_corridor_ratio,
                                 has_fish_candidate=bool(castable),
-                                fish_confirm_streak=fish_confirm_streak,
+                                fish_confirm_streak=int(target_lock.pending),
                                 turn_in_place=False,
                                 stall_ticks=stall_ticks,
                                 currently_sprinting=_safe_is_sprinting(
@@ -2610,7 +2601,7 @@ class CoastalFishingAction(CustomAction):
                         and pier_seen_ticks == 0
                         and stall_ticks == 0
                         and not castable
-                        and fish_confirm_streak == 0
+                        and not target_lock.pending
                     ):
                         straight_patrol_ticks = min(10, straight_patrol_ticks + 1)
                     else:
@@ -2621,7 +2612,7 @@ class CoastalFishingAction(CustomAction):
                         ocean_ratio=coast.ocean_ratio,
                         ahead_corridor_ratio=ahead_corridor_ratio,
                         has_fish_candidate=bool(castable),
-                        fish_confirm_streak=fish_confirm_streak,
+                        fish_confirm_streak=int(target_lock.pending),
                         pier_seen_ticks=pier_seen_ticks,
                         turn_in_place=False,
                         stall_ticks=stall_ticks,
