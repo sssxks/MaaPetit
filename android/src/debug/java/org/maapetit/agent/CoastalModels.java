@@ -7,6 +7,8 @@ import ai.onnxruntime.OrtSession;
 import android.content.res.AssetManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import com.sun.jna.Library;
+import com.sun.jna.Native;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -15,7 +17,6 @@ import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import org.json.JSONArray;
@@ -25,6 +26,17 @@ import org.json.JSONObject;
 /** Coordinates use the 1280 by 720 center viewport from android/coastal.py. */
 public final class CoastalModels implements AutoCloseable {
     private static final int W = 1280, H = 720;
+    interface Agent extends Library {
+        int maapetit_fish_boxes_v1(float[] input, int length, float[] out, int capacity);
+        int maapetit_fish_overlaps_v1(float x, float y, float w, float h,
+                                      float ox, float oy, float ow, float oh);
+        int maapetit_reticle_decide_v1(int state, int label, double confidence);
+    }
+
+    private static final Agent API = Native.load("petit_agent", Agent.class);
+    private static final int BOX_FIELDS = 6;
+    private final float[] fishOutput = new float[6 * 5040];
+    private float[] boxes = new float[BOX_FIELDS * 16];
     private final int[] pixels = new int[W * H];
     private final Model fish, reticle;
     private final CoastalCore.Finder finder;
@@ -112,10 +124,7 @@ public final class CoastalModels implements AutoCloseable {
 
     record Box(float x, float y, float w, float h, float score, boolean gold) {
         boolean overlaps(Box other) {
-            float dx = Math.min(x + w, other.x + other.w) - Math.max(x, other.x);
-            float dy = Math.min(y + h, other.y + other.h) - Math.max(y, other.y);
-            float intersection = Math.max(0, dx) * Math.max(0, dy);
-            return intersection > 0.45f * (w * h + other.w * other.h - intersection);
+            return API.maapetit_fish_overlaps_v1(x, y, w, h, other.x, other.y, other.w, other.h) != 0;
         }
 
         double cx() { return Math.rint(x) + Math.max(1, Math.rint(w)) / 2; }
@@ -135,30 +144,22 @@ public final class CoastalModels implements AutoCloseable {
     private List<Box> detectFish() throws OrtException {
         CoastalCore.fillTensor(pixels, -1, -1, fish.input);
         FloatBuffer output = fish.run();
-        final int n = 5040; // [1, 6, 5040] center xy, width, height, normal and gold scores
-        if (output.remaining() != 6 * n) throw new IllegalStateException("Unexpected fish_det output");
-        ArrayList<Box> candidates = new ArrayList<>();
-        for (int i = 0; i < n; i++) {
-            float normal = output.get(4 * n + i), gold = output.get(5 * n + i);
-            float score = Math.max(normal, gold);
-            if (!(score > 0.28f)) continue;
-            float cx = 2 * output.get(i), cy = 2 * (output.get(n + i) - 12);
-            float hw = output.get(2 * n + i), hh = output.get(3 * n + i);
-            float x = Math.max(0, Math.min(W - 1, cx - hw));
-            float y = Math.max(0, Math.min(H - 1, cy - hh));
-            float w = Math.max(1, Math.min(W, cx + hw)) - x;
-            float h = Math.max(1, Math.min(H, cy + hh)) - y;
-            if (w > 0 && h > 0) candidates.add(new Box(x, y, w, h, score, gold > normal));
+        if (output.remaining() != fishOutput.length) throw new IllegalStateException("Unexpected fish_det output");
+        // ONNX Runtime can return a heap buffer, including a read-only view.
+        output.get(fishOutput);
+        int count;
+        while (true) {
+            int capacity = boxes.length / BOX_FIELDS;
+            count = API.maapetit_fish_boxes_v1(fishOutput, fishOutput.length, boxes, capacity);
+            if (count < 0) throw new IllegalStateException("Fish postprocessing failed");
+            if (count <= capacity) break;
+            boxes = new float[count * BOX_FIELDS];
         }
-        candidates.sort(Comparator.comparingDouble(Box::score).reversed());
-        ArrayList<Box> kept = new ArrayList<>();
-        next: for (Box box : candidates) {
-            for (Box previous : kept) if (box.overlaps(previous)) continue next;
-            kept.add(box);
+        ArrayList<Box> kept = new ArrayList<>(count);
+        for (int i = 0; i < count * BOX_FIELDS; i += BOX_FIELDS) {
+            kept.add(new Box(boxes[i], boxes[i + 1], boxes[i + 2], boxes[i + 3],
+                    boxes[i + 4], boxes[i + 5] != 0));
         }
-        // Apply the gold threshold and viewport limits after class-agnostic NMS.
-        kept.sort(Comparator.comparingDouble(Box::distance));
-        kept.removeIf(box -> (box.gold && box.score < 0.35) || box.cy() < 65 || box.cy() > 595);
         return Collections.unmodifiableList(kept);
     }
 
@@ -194,16 +195,20 @@ public final class CoastalModels implements AutoCloseable {
         }
     }
 
+    private static State candidateState(int code) {
+        return switch (code) {
+            case 0 -> null;
+            case 1 -> State.MISS;
+            case 2 -> State.HIT;
+            case 3 -> State.RED;
+            default -> throw new IllegalStateException("Invalid candidate state");
+        };
+    }
+
     private Reticle detectReticle() throws OrtException {
         int count = finder.find(pixels);
         for (int i = 0; i < count; i++) {
-            State state = switch (finder.state(i)) {
-                case 0 -> null;
-                case 1 -> State.MISS;
-                case 2 -> State.HIT;
-                case 3 -> State.RED;
-                default -> throw new IllegalStateException("Invalid candidate state");
-            };
+            State state = candidateState(finder.state(i));
             Reticle result = classify(finder.x(i), finder.y(i), finder.score(i), state, state == State.RED);
             if (result != null) return result;
         }
@@ -221,18 +226,9 @@ public final class CoastalModels implements AutoCloseable {
         for (int i = 0; i < LABELS.length; i++) sum += Math.exp(logits.get(i) - logits.get(best));
         double confidence = 1 / sum;
         Label label = LABELS[best];
-        if (invalid) {
-            if (label != Label.RED || confidence < 0.70) return null;
-            state = State.RED;
-        } else if (state == null) {
-            if (confidence < 0.85 || (label != Label.MISS && label != Label.SOLID)) return null;
-            state = label == Label.SOLID ? State.HIT : State.MISS;
-        } else {
-            if (label == Label.NONE && confidence >= 0.80) return null;
-            if (label == Label.MISS && confidence >= 0.50) state = State.MISS;
-            if (label == Label.SOLID && confidence >= 0.72) state = State.HIT;
-            if (label == Label.RED && confidence >= 0.78) state = State.RED;
-        }
+        int proposal = invalid ? 3 : state == null ? 0 : state.ordinal() + 1;
+        state = candidateState(API.maapetit_reticle_decide_v1(proposal, best, confidence));
+        if (state == null) return null;
         return new Reticle(cx, cy, state, state == State.RED ? confidence : score, label, confidence);
     }
 }
