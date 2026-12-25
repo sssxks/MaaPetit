@@ -7,11 +7,13 @@ extern "C" {
 
 /* One 1280x576 tightly packed BGRA frame. Returns flags or -1 on error. */
 enum petit_coastal_flag {
-    PETIT_READY = 1, PETIT_BITE = 2, PETIT_REEL = 4, PETIT_RED = 8,
+    PETIT_READY = 1, PETIT_BITE = 2, PETIT_REEL = 4, PETIT_RED = 8, PETIT_LINE_OUT = 64,
     /* Add these two flags from the host's model inference before stepping. */
     PETIT_FISH = 16, PETIT_HIT = 32
 };
 int32_t maapetit_coastal_observe_v1(const uint8_t *bgra, uint32_t len);
+/* Also reports PETIT_LINE_OUT for patrol recovery. */
+int32_t maapetit_coastal_observe_v2(const uint8_t *bgra, uint32_t len);
 /* Non-overlapping BGRA buffers of 1280x576 and 1280x720 pixels, lengths in
  * bytes. Returns 0 on success and -1 for invalid dimensions or null buffers. */
 int32_t maapetit_coastal_view_v1(const uint8_t *bgra, uint32_t len,

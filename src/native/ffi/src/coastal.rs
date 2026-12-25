@@ -107,6 +107,17 @@ pub unsafe extern "C" fn maapetit_coastal_view_v1(
 /// The buffer must be readable and immutable for len bytes during this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn maapetit_coastal_observe_v1(data: *const u8, len: u32) -> i32 {
+    // SAFETY: same input contract. Preserve the original four-bit result.
+    match unsafe { maapetit_coastal_observe_v2(data, len) } {
+        -1 => -1,
+        flags => flags & 15,
+    }
+}
+
+/// # Safety
+/// The buffer must be readable and immutable for len bytes during this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_coastal_observe_v2(data: *const u8, len: u32) -> i32 {
     if data.is_null() || len != 1280 * 576 * 4 {
         return -1;
     }
@@ -118,6 +129,7 @@ pub unsafe extern "C" fn maapetit_coastal_observe_v1(data: *const u8, len: u32) 
                 | (i32::from(o.bite) << 1)
                 | (i32::from(o.reel) << 2)
                 | (i32::from(o.red) << 3)
+                | (i32::from(o.line_out) << 6)
         }
         _ => -1,
     }

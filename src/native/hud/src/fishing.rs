@@ -11,6 +11,8 @@ pub struct Observation {
     pub reel: bool,
     /// The cast action and equipment selector are both visible.
     pub ready: bool,
+    /// Curved rod present without the equipment selector or a reel.
+    pub line_out: bool,
 }
 
 /// Accepts tightly packed, top-down BGRA. Alpha is ignored.
@@ -22,11 +24,14 @@ pub fn observe(bgra: &[u8]) -> Option<Observation> {
     // On the Civi 3 the game shifts both right-hand controls by 23 px
     // after a landscape layout change. The central scene stays fixed.
     let shifted = &pixels[23..];
+    let reel = reel(pixels) || reel(shifted);
+    let ready = ready(pixels) || ready(shifted);
     Some(Observation {
         bite: bite(pixels),
         red: red_line(pixels),
-        reel: reel(pixels) || reel(shifted),
-        ready: ready(pixels) || ready(shifted),
+        reel,
+        ready,
+        line_out: !ready && !reel && (line_out(pixels) || line_out(shifted)),
     })
 }
 
@@ -67,8 +72,7 @@ fn reel(frame: &[Pixel]) -> bool {
     white_count(frame, &rim) >= 10 && white_count(frame, &center) <= 2
 }
 
-fn ready(frame: &[Pixel]) -> bool {
-    // The curved rod alone is also shown while waiting for a bite.
+fn rod(frame: &[Pixel]) -> usize {
     let rod = [
         (1120, 452),
         (1124, 440),
@@ -76,8 +80,22 @@ fn ready(frame: &[Pixel]) -> bool {
         (1140, 420),
         (1152, 412),
     ];
-    let selector = [(1135, 286), (1162, 258), (1190, 286), (1162, 312)];
-    white_count(frame, &rod) >= 4 && white_count(frame, &selector) >= 3
+    white_count(frame, &rod)
+}
+
+fn selector(frame: &[Pixel]) -> usize {
+    white_count(frame, &[(1135, 286), (1162, 258), (1190, 286), (1162, 312)])
+}
+
+fn ready(frame: &[Pixel]) -> bool {
+    rod(frame) >= 4 && selector(frame) >= 3
+}
+
+fn line_out(frame: &[Pixel]) -> bool {
+    // Require the complete curve and dark space beside it before retracting.
+    rod(frame) == 5
+        && selector(frame) == 0
+        && white_count(frame, &[(1143, 452), (1147, 440), (1151, 428)]) == 0
 }
 
 fn gold([b, g, r, _]: Pixel) -> bool {
