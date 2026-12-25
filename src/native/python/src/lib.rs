@@ -1,4 +1,6 @@
 mod grid;
+mod plan;
+use plan::PyTarget;
 
 use petit_flower::grid::{Point, Shape};
 use std::collections::{HashMap, HashSet};
@@ -28,7 +30,7 @@ fn flower_targets(
     cells: &Bound<'_, PyAny>,
     obstacles: &Bound<'_, PyAny>,
     names: Vec<String>,
-) -> PyResult<Vec<(String, usize, usize)>> {
+) -> PyResult<Vec<PyTarget>> {
     let rows = dimension(rows)?;
     let cols = dimension(cols)?;
     let cells = cells
@@ -54,10 +56,7 @@ fn flower_targets(
         mask.as_deref(),
     )
     .map_err(PlacementError::new_err)?;
-    Ok(targets
-        .into_iter()
-        .map(|t| (t.name, t.col, t.row))
-        .collect())
+    Ok(targets.into_iter().map(PyTarget).collect())
 }
 
 #[pyfunction]
@@ -102,6 +101,7 @@ fn align_to_corners(
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     grid::register(m)?;
+    plan::register(m)?;
     m.add_function(wrap_pyfunction!(corner_indices, m)?)?;
     m.add_function(wrap_pyfunction!(align_to_corners, m)?)?;
     m.add("PlacementError", m.py().get_type::<PlacementError>())?;

@@ -1,8 +1,7 @@
 """Fill empty map squares from a snapshot of the workbench layout."""
 from __future__ import annotations
 
-from collections import Counter
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from math import ceil, dist, remainder
 import sys
@@ -11,6 +10,7 @@ from maa.custom_action import CustomAction
 
 from maapetit._native import (
     PlacementError as PlacementError, align_to_corners as align_to_corners, corner_indices as corner_indices,
+    Target as Target, flower_requirements, recover_flowers,
     DRAG_BOTTOM, DRAG_SIDE, DRAG_TOP, HEADER_BOTTOM,
     can_preview, clear_of_controls, drag_point as drag_point, flower_inventory, flower_targets,
     layout_points as layout_points, over_load_meter as over_load_meter, reachable, same_tile,
@@ -35,18 +35,7 @@ class TilePreview:
     blocked: bool = False
 
 
-@dataclass(frozen=True)
-class Target:
-    name: str
-    col: int
-    row: int
-
-    @property
-    def label(self):
-        return f"第 {self.row+1} 行第 {self.col+1} 列"
-
-
-def inventory_counts(stacks, required: Counter[str] | None = None):
+def inventory_counts(stacks, required: Mapping[str, int] | None = None):
     readings = (
         (stack.name, stack.bud, stack.count)
         for stack in stacks if required is None or stack.name in required
@@ -55,11 +44,10 @@ def inventory_counts(stacks, required: Counter[str] | None = None):
 
 
 def parse_targets(params, names) -> list[Target]:
-    targets = flower_targets(
+    return flower_targets(
         params.get("rows"), params.get("cols"), params.get("cells"),
         params.get("obstacles", []), names,
     )
-    return [Target(*target) for target in targets]
 
 
 MAX_PLACEMENT_SIDE = 15
@@ -625,7 +613,7 @@ class FlowerPlacement:
         if self.checkpoint is None:
             return
         path, layout = self.checkpoint
-        pending = None if target is None else target.row * layout["cols"] + target.col
+        pending = None if target is None else target.index(layout["cols"])
         try:
             write_json(path, {"layout": layout, "confirmed": self.confirmed, "pending": pending})
             if target is None:
@@ -649,44 +637,19 @@ class FlowerPlacement:
             self.confirmed = []
             self.save_progress()
             return targets
-        if not path.exists():
-            if resume:
-                raise PlacementError("未找到上次摆放进度，无法恢复。")
+        saved = None
+        if path.exists():
+            saved = read_json(path)
+            if not isinstance(saved, dict):
+                raise PlacementError("无法读取上次摆放进度，请核对地图。")
+        self.confirmed, indices = recover_flowers(targets, layout, saved, resume)
+        if not self.confirmed:
             return targets
-        saved = read_json(path)
-        if not isinstance(saved, dict):
-            raise PlacementError("无法读取上次摆放进度，请核对地图。")
-        if saved.get("layout") != layout:
-            if resume:
-                raise PlacementError("阵型与上次记录不符，无法恢复。请重新载入原阵型。")
-            if saved.get("pending") is not None or saved.get("confirmed"):
-                raise PlacementError("上次阵型尚未完成，请核对现场并载入原阵型，或清场后重摆。")
-            return targets
-        done = saved.get("confirmed")
-        valid = {t.row * params["cols"] + t.col for t in targets}
-        if not isinstance(done, list) or any(type(i) is not int or i not in valid for i in done):
-            raise PlacementError("上次摆放进度与花田不符。")
-        pending = saved.get("pending")
-        if pending is not None:
-            if type(pending) is not int or pending not in valid:
-                raise PlacementError("待核对格无效。")
-            row, col = divmod(pending, params["cols"])
-            raise PlacementError(f"第 {row+1} 行第 {col+1} 列{layout['cells'][pending]}落位结果未知，"
-                                 "请人工核对该格，清空目标区域后再重新开始。")
-        if not done and pending is None:
-            if resume:
-                raise PlacementError("没有需要恢复的摆放进度。")
-            return targets
-        if not resume:
-            raise PlacementError(f"上次已确认 {len(done)} 株，请核对地图后选择恢复或重新开始。")
-        self.confirmed = sorted(i for i in valid if i in done)
-        remaining = [t for t in targets if t.row * params["cols"] + t.col not in self.confirmed]
-        if not remaining:
-            raise PlacementError("上次已确认全部落位。")
+        remaining = [targets[i] for i in indices]
         self.log(f"继续摆放，已确认 {len(self.confirmed)} 株，重新定位地图并检查剩余 {len(remaining)} 株库存。")
         return remaining
 
-    def read_inventory(self, frame, required: Counter[str] | None = None):
+    def read_inventory(self, frame, required: Mapping[str, int] | None = None):
         self.stack_positions.clear()
         self.unreadable = 0
         read = self.page_stacks if required is not None else self.vision.stacks
@@ -829,7 +792,7 @@ class FlowerPlacement:
                 self.last_confirmed = target.label + target.name
                 self.stage = label + "已落位"
                 if self.checkpoint is not None:
-                    self.confirmed.append(target.row * self.checkpoint[1]["cols"] + target.col)
+                    self.confirmed.append(target.index(self.checkpoint[1]["cols"]))
                     self.save_progress()
                 self.log(f"已摆放 {self.placed} 株，{target.label}放入{target.name}。")
                 return True
@@ -870,12 +833,7 @@ class FlowerPlacement:
             raise PlacementError("恢复或清场重摆需要启用进度记录。")
         if params.get("track") is True:
             targets = self.prepare_resume(params, targets)
-        required = Counter(t.name for t in targets)
-        reserve = params.get("reserve", {})
-        if not isinstance(reserve, dict) or any(type(n) is not int or not 0 <= n <= 99 for n in reserve.values()):
-            raise PlacementError("预留母株数量无效。")
-        for name in required:
-            required[name] += reserve.get(name, 0)
+        required = flower_requirements(targets, params.get("reserve", {}))
         flowers = self.open_flowers(frame, reset_heading=True)
         self.log(f"正在核对整阵所需的 {len(required)} 种花色，共 {len(targets)} 株。")
         self.read_inventory(flowers, required)
@@ -891,13 +849,13 @@ class FlowerPlacement:
         # one-pixel adjustment can change which side of a HUD label is closer.
         assert self.preview_grid is not None
         for target in targets:
-            pos = sites[target.row * params["cols"] + target.col]
+            pos = sites[target.index(params["cols"])]
             if pos is not None and not can_preview(pos, self.preview_grid, self.drag_top, self.drag_bottom):
                 raise PlacementError(f"{target.label}校准后无法安全拖入，请调整视角。尚未摆放。")
         self.log("定位完成，优先摆放当前页的花，再就近翻页。请保持镜头不动。")
         pending: dict[Target, Point] = {}
         for target in targets:
-            pos = sites[target.row * params["cols"] + target.col]
+            pos = sites[target.index(params["cols"])]
             if pos is None:
                 self.skip(target)
             else:
