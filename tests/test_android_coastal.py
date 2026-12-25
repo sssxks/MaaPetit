@@ -7,7 +7,14 @@ import pytest
 
 from android.adb_phone import BUTTON, Phone
 from android.coastal import Cast, observe
-from maapetit._native import FishingHud
+from maapetit._native import (
+    RED_HOLD_S,
+    RED_RELEASE_S,
+    BiteWait,
+    FishingCast,
+    FishingHud,
+    FishingReel,
+)
 
 
 @pytest.fixture
@@ -47,6 +54,43 @@ def frame(*, ready=False, bite=False, reel=False, red=False):
     if red:
         cv2.line(image, (300, 200), (500, 200), (45, 45, 255), 2)
     return image
+
+
+def test_desktop_and_touch_follow_the_same_hook_and_red_pulses():
+    desktop = BiteWait(24.0)
+    touch = FishingCast()
+    ready = observe(frame(ready=True))
+    assert touch.step(0, ready, False, 0, fish=True) == "aim"
+    assert touch.step(1200, ready, True, 1200, hit=True) == "release"
+    assert desktop.step(2.0, False, True) == "wait"
+    assert touch.step(3200, ready, False, 2000) == "wait"
+    hook = observe(frame(bite=True))
+    assert desktop.step(2.1, hook.bite, False) == "hook"
+    assert touch.step(3300, hook, False, 2100) == "hold"
+
+    reel = FishingReel()
+    safe = observe(frame(reel=True))
+    red = observe(frame(reel=True, red=True))
+    for elapsed, held, hud, expected in [
+        (1300, 1300, safe, "hold"),
+        (1400, 1400, red, "entry"),
+        (1545, 100, red, "hold"),
+        (1605, 160, red, "pulse"),
+        (1840, 190, safe, "hold"),
+    ]:
+        decision = reel.sample(elapsed / 1000, hud.red, held / 1000, RED_HOLD_S, None)
+        assert decision == expected
+        mobile = touch.step(3300 + elapsed, hud, True, held)
+        assert mobile == ("hold" if decision == "hold" else "rest")
+        if mobile == "rest":
+            delay = round(RED_RELEASE_S * 1000)
+            assert touch.step(3300 + elapsed + delay - 1, hud, False, delay - 1) == "rest"
+            assert touch.step(3300 + elapsed + delay, hud, False, delay) == "hold"
+    assert reel.events == 1
+    assert not reel.observe_idle(True)
+    assert touch.step(5300, ready, True, 350) == "rest"
+    assert reel.observe_idle(True)
+    assert touch.step(5400, ready, False, 100) == "finished"
 
 
 def test_hud_rejects_invalid_layout():
