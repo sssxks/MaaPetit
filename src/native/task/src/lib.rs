@@ -1,6 +1,7 @@
 //! Task payloads shared by the desktop agent and native clients.
 pub mod coastal;
 pub mod coastal_run;
+pub mod desktop_navigation;
 pub mod fishing;
 pub mod flower;
 pub mod patrol;

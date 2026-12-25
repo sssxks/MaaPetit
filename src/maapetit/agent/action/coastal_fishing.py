@@ -34,6 +34,7 @@ from typing import assert_never
 
 from maa.custom_action import CustomAction
 
+from maapetit._native import patrol_landmark_progress, patrol_motion_stall
 from maapetit._native import TargetLock
 from maapetit.agent import debug_hud, star_orders, video_annotations
 from maapetit.agent.action.auto_recovery import (
@@ -165,7 +166,7 @@ from .coastal_patrol.steering import (
     _apply_concave_bay_steering,
     _cancel_fish_cooldown_s,
     _contour_2d_steer_step,
-    _curved_forward_progress_px,
+    _curved_forward_progress_px as _curved_forward_progress_px,
     _ensure_patrol_sprint,
     _hs_kwargs,
     _is_pier_in_side_front,
@@ -2670,27 +2671,24 @@ class CoastalFishingAction(CustomAction):
                 else:
                     if not place_history or walk_clock.elapsed - last_place_sample_walk >= 0.65:
                         curr_feat = observations.landmarks(frame, steer_ocean)
-                        stagnant_match: tuple[float, int, float, float] | None = None
                         for old_wt, old_feat in place_history:
                             dt_w = walk_clock.elapsed - old_wt
                             if dt_w < 1.8:
                                 continue
-                            matched, n_in, dy_px, dx_px, angle_deg = observations.progress(old_feat, curr_feat)
-                            fwd_px = dy_px if legacy_steering else _curved_forward_progress_px(dy_px, dx_px, angle_deg)
-                            if matched and (fwd_px / dt_w) <= 20.0:
-                                stagnant_match = (dt_w, n_in, dy_px, dx_px)
-                                break
-                        if stagnant_match is not None:
-                            dt_w, n_in, dy_px, dx_px = stagnant_match
-                            hard_pinned = n_in >= 20 and dy_px <= 12.0 and abs(dx_px) <= 18.0
-                            if place_warned or hard_pinned:
+                            progress = observations.progress(old_feat, curr_feat)
+                            decision = patrol_landmark_progress(progress, dt_w, legacy_steering, place_warned)
+                            if decision == "check":
+                                continue
+                            if decision == "warn":
+                                place_warned = True
+                            else:
+                                _, n_in, dy_px, dx_px, _ = progress
                                 runtime.log(
                                     f"视觉地标持续未前进（{dt_w:.1f}s 内纵向位移 {dy_px:+.0f}px，横向 {dx_px:+.0f}px，匹配 {n_in} 点），触发掉头。",
                                     detail=True,
                                 )
                                 trigger_turnaround = True
-                            else:
-                                place_warned = True
+                            break
                         else:
                             place_warned = False
                         place_history.append((walk_clock.elapsed, curr_feat))
@@ -2705,16 +2703,9 @@ class CoastalFishingAction(CustomAction):
                             motion = observations.motion(prev_motion_frame, frame, ocean_side, scene)
                             prev_motion_frame = frame
                             prev_motion_at = now
-                            if motion < 1.8 or (
-                                (not coast.has_ahead_coast)
-                                and (not (unified_pier_contour and effective_has_pier))
-                                and motion < 2.8
-                            ):
-                                stall_ticks += 1
-                            else:
-                                stall_ticks = 0
-                            if stall_ticks >= 5:
-                                trigger_turnaround = True
+                            stall_ticks, trigger_turnaround = patrol_motion_stall(
+                                stall_ticks, motion, coast.has_ahead_coast, unified_pier_contour and effective_has_pier,
+                            )
 
                 if trigger_turnaround:
                     _sync_sprint(frame, now, want=False)

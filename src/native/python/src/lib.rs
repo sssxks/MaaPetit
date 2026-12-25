@@ -1,3 +1,4 @@
+mod desktop_navigation;
 mod fishing;
 mod grid;
 mod placement;
@@ -75,6 +76,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<fishing::FishingCast>()?;
     m.add_class::<fishing::TargetLock>()?;
     m.add_function(wrap_pyfunction!(select_flower, m)?)?;
+    desktop_navigation::register(m)?;
     grid::register(m)?;
     vision::register(m)?;
     plan::register(m)?;

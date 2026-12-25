@@ -5,6 +5,11 @@ ROD_BUTTON: tuple[int, int]
 RED_HOLD_S: float
 RED_RELEASE_S: float
 
+def patrol_landmark_progress(
+    observation: tuple[bool, int, float, float, float], walked_s: float, legacy: bool, warned: bool
+) -> Literal["check", "warn", "turn"]: ...
+def patrol_motion_stall(previous: int, motion: float, coast_ahead: bool, following_pier: bool) -> tuple[int, bool]: ...
+
 class BiteWait:
     def __init__(self, timeout_s: float) -> None: ...
     @property
