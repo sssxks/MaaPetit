@@ -102,8 +102,6 @@ from maapetit.agent.fishing_stop import (
     parse_fishing_stop_policy,
 )
 from maapetit.agent.fishing_vision import (
-    CENTER_TOAST_ROI,
-    MULTIPLAYER_VITALITY_EXHAUSTED_KEYWORDS,
     FishingVision,
     detect_incoming_call_popup,
     dismiss_fishing_blocking_popup,
@@ -113,8 +111,6 @@ from maapetit.agent.fishing_vision import (
     is_cast_line_active,
     is_idle_hud,
     radiant_screenshot_dir,
-    recover_unknown_fishing_overlay,
-    retract_cast_and_wait,
 )
 from maapetit.agent.game_keys import Binding
 from maapetit.agent.game_view import DisplayProfile, horizontal_scale_of
@@ -129,7 +125,7 @@ from maapetit.agent.network_recovery import (
     NetworkStopped,
 )
 from maapetit.agent.registration import agent_action
-from maapetit.agent.stamina import FoodVision, dismiss_overeat_confirm
+from maapetit.agent.stamina import FoodVision
 from maapetit.agent.task_control import active_clock, task_time
 from maapetit.agent.time_budget import (
     TimeBudget,
@@ -142,6 +138,7 @@ from maapetit.agent.time_budget import (
 from .coastal_patrol import casting, movement, pier, recovery, scan, turn
 from .coastal_patrol.observations import PatrolObservations, PcPatrolObservations
 from .coastal_patrol.session import PcCastSession
+from .coastal_patrol.ui import HudResult, HudStatus, Interruption, PcPatrolUi, UnknownOverlay
 from .coastal_patrol.state import (
     _COASTAL_MODE_CONFIG,
     CastStats,
@@ -470,7 +467,6 @@ class CoastalFishingAction(CustomAction):
         last_place_sample_walk = -1.0
         stall_grace_until = 0.0
         last_bag_check_at = 0.0
-        last_incoming_call_check_at = 0.0
         last_network_check_at = 0.0
         network_guard = NetworkReconnectGuard.from_context(context, params=params)
         network_error_reason = ""
@@ -869,11 +865,26 @@ class CoastalFishingAction(CustomAction):
             last_fish_seen_at = last_loop_at
             last_no_fish_hint_at = last_loop_at
             stall_grace_until = last_loop_at + 2.0
-            consecutive_skip_ticks = 0
+
+            def _pause_for_ui() -> None:
+                nonlocal walking
+                if walking:
+                    adapter._up(fwd_b)
+                    walking = False
+
+            ui = PcPatrolUi(
+                runtime=runtime, adapter=adapter, vision=fishing_vision,
+                observations=observations, network=network_guard, patrol_only=patrol_only,
+                pause=_pause_for_ui, brake=partial(_sync_sprint, want=False),
+                dismiss_map=self._dismiss_stuck_map_overlay,
+                stamina=partial(
+                    ensure_stamina, runtime, adapter, food_vision, auto_eat=auto_eat,
+                    mode=_COASTAL_MODE_CONFIG, cast_strategy_key=cast_strategy.key,
+                    eat_metrics=eat_metrics, fishing_vision=fishing_vision, dialogue_detector=detector,
+                ),
+            )
             hidden_hud_miss_streak = 0
-            blurred_rod_occluded_streak = 0
             hidden_hud_diag_logged = False
-            next_social_popup_check_at = -1e9
 
             while not runtime.stopped:
                 frames_seen += 1
@@ -933,13 +944,11 @@ class CoastalFishingAction(CustomAction):
                             return False
                         case NetworkRecovered():
                             _stop_walking()
-                            if not patrol_only and not ensure_fishing_rod_equipped(runtime, adapter, fishing_vision):
+                            if not ui.reconnected():
                                 return False
-                            pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=6, dy_step=200)
                             retract_attempts = 0
                             hidden_hud_miss_streak = 0
                             hidden_hud_diag_logged = False
-                            consecutive_skip_ticks = 0
                             stall_ticks = 0
                             lost_coast_ticks = 0
                             turn_in_place_ticks = 0
@@ -959,227 +968,97 @@ class CoastalFishingAction(CustomAction):
                 # 1. Periodic multiplayer vitality stop guard (scoped to toast ROI to avoid full-screen OCR stalls).
                 if (not patrol_only) and now - last_bag_check_at >= 3.0:
                     last_bag_check_at = now
-                    if runtime.find_text(MULTIPLAYER_VITALITY_EXHAUSTED_KEYWORDS, roi=CENTER_TOAST_ROI, frame=frame, ignore_case=True) is not None:
+                    if ui.vitality_exhausted(frame):
                         stop_reason = "联机生机值已耗尽"
                         runtime.log("检测到「联机生机值已耗尽」，海岸巡逻钓鱼安全停止。")
                         break
 
-                # 2. Dismiss lingering catch/dialogue bubble or "还不是很饿" overeat confirmation choice.
-                d_hit = observations.dialogue(frame)
-                if d_hit is not None:
-                    if walking:
-                        adapter._up(fwd_b)
-                        walking = False
-                    if d_hit.kind == "choice" and dismiss_overeat_confirm(runtime, frame):
-                        consecutive_skip_ticks = 0
-                        prev_motion_frame = None
-                        place_history.clear()
-                        place_warned = False
-                        stall_grace_until = task_time.monotonic() + 2.0
+                # 2–4. Resolve interruptions before checking hunger or moving.
+                event = ui.inspect(frame, now)
+                if isinstance(event, UnknownOverlay):
+                    hidden_hud_miss_streak += 1
+                    if hidden_hud_miss_streak != 12 or hidden_hud_diag_logged:
+                        runtime.sleep(0.25)
                         continue
-                    consecutive_skip_ticks += 1
-                    if consecutive_skip_ticks >= 3:
-                        # If repeated skip keys didn't clear the overlay (e.g. warm-colored monthly-card modal
-                        # falsely matching DialogueDetector), attempt full blocking-popup dismissal instead of looping F.
-                        cleared_d, _ = dismiss_fishing_blocking_popup(runtime, frame)
-                        if cleared_d:
-                            consecutive_skip_ticks = 0
-                            hidden_hud_miss_streak = 0
-                            hidden_hud_diag_logged = False
-                            if not runtime.stopped:
-                                pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=2, dy_step=160)
-                            prev_motion_frame = None
-                            place_history.clear()
-                            place_warned = False
-                            stall_grace_until = task_time.monotonic() + 2.5
-                            continue
-                    runtime.press_key("skip", post_delay=0.45)
-                    prev_motion_frame = None
-                    place_history.clear()
-                    place_warned = False
-                    continue
-                consecutive_skip_ticks = 0
+                    hidden_hud_diag_logged = True
+                    event = ui.recover(event)
 
-                # 2.1 Auto-dismiss top-right incoming friend-call capsule (1.5s throttled, <0.1ms OpenCV).
-                if (now - last_incoming_call_check_at) >= 1.5:
-                    last_incoming_call_check_at = now
-                    call_xy = observations.incoming_call(frame)
-                    if call_xy is not None:
-                        if walking:
-                            adapter._up(fwd_b)
-                            walking = False
-                        runtime.log("检测到右上角「友邻来电」弹窗，自动按住 Alt 点击挂断恢复巡逻。")
-                        runtime.click(call_xy[0], call_xy[1], post_delay=0.45, hold_alt=True)
-                        if runtime.stopped:
-                            return False
-                        pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=2, dy_step=160)
+                match event:
+                    case HudResult(stamina=stamina, hud=status):
+                        if status is not HudStatus.TRANSIENT:
+                            hidden_hud_miss_streak = 0
+                        if status is HudStatus.CLEAR:
+                            retract_attempts = 0
+                            hidden_hud_diag_logged = False
+                    case NetworkFatal(message=msg):
+                        network_error_reason = stop_reason = msg
+                        break
+                    case Interruption.STOPPED:
+                        return False
+                    case Interruption.BLOCKED:
+                        overlay_blocked = True
+                        stop_reason = "页面被阻挡,无法继续运行"
+                        runtime.log(stop_reason)
+                        break
+                    case Interruption.PATROL_WAIT:
+                        hidden_hud_miss_streak = 0
+                        continue
+                    case Interruption.RETRACTED | Interruption.RETRACT_FAILED:
+                        hidden_hud_miss_streak = 0
+                        retract_attempts = retract_attempts + 1 if event is Interruption.RETRACT_FAILED else 0
+                        if retract_attempts >= 2:
+                            runtime.sleep(1.2)
+                            retract_attempts = 0
+                        prev_motion_frame = None
+                        stall_ticks = 0
+                        target_lock.reset()
+                        continue
+                    case Interruption.CALL:
                         prev_motion_frame = None
                         turn_in_place_ticks = 0
                         turn_in_place_yaw_accum = 0
                         stall_grace_until = task_time.monotonic() + 2.0
                         continue
-
-                # 3. Guard against blocking popups (06:00 monthly card / friend summary / overeat confirm) or lingering cast line
-                #    BEFORE inspecting hunger HUD so a full-screen monthly-card modal can never trigger false zero-hunger stop.
-                hud = observations.hud(frame, check_popup=now >= next_social_popup_check_at)
-                if hud.rod_occluded:
-                    blurred_rod_occluded_streak += 1
-                else:
-                    blurred_rod_occluded_streak = 0
-                blurred_modal_hint = blurred_rod_occluded_streak >= 4
-                if hud.hidden or hud.popup or blurred_modal_hint:
-                    _sync_sprint(frame, now, want=False)
-                    if walking:
-                        adapter._up(fwd_b)
-                        walking = False
-                    runtime.sleep(0.22)
-                    rechk = runtime.capture()
-                    if not runtime.stopped and self._dismiss_stuck_map_overlay(runtime, rechk):
+                    case Interruption.MAP | Interruption.POPUP:
                         hidden_hud_miss_streak = 0
                         hidden_hud_diag_logged = False
                         prev_motion_frame = None
                         stall_ticks = 0
                         lost_coast_ticks = 0
                         target_lock.reset()
-                        stall_grace_until = task_time.monotonic() + 2.0
-                        continue
-                    rechk_popup = now >= next_social_popup_check_at and observations.popup(rechk)
-                    if (
-                        not runtime.stopped
-                        and observations.dialogue(rechk) is None
-                        and (not observations.idle(rechk) or rechk_popup or blurred_modal_hint)
-                    ):
-                        cleared, rechk = dismiss_fishing_blocking_popup(
-                            runtime, rechk, defer_monthly_card_with_skip=True
-                        )
-                        if cleared:
-                            if not runtime.stopped:
-                                pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=2, dy_step=160)
+                        if event is Interruption.POPUP:
                             retract_attempts = 0
-                            hidden_hud_miss_streak = 0
-                            blurred_rod_occluded_streak = 0
-                            hidden_hud_diag_logged = False
-                            stall_ticks = 0
-                            lost_coast_ticks = 0
                             turn_in_place_ticks = 0
                             turn_in_place_yaw_accum = 0
-                            target_lock.reset()
-                            prev_motion_frame = None
                             place_history.clear()
                             place_warned = False
                             stall_grace_until = task_time.monotonic() + 2.5
-                            continue
-                        if hud.popup or rechk_popup:
-                            next_social_popup_check_at = task_time.monotonic() + 5.0
-                        if observations.idle(rechk):
-                            hidden_hud_miss_streak = 0
-                            blurred_rod_occluded_streak = 0
-                            frame = rechk
-                        elif patrol_only:
-                            hidden_hud_miss_streak = 0
-                            blurred_rod_occluded_streak = 0
-                            continue
                         else:
-                            # Only click LMB to retract when the shifted active-cast rod icon confirms
-                            # the line is actually in the water; never click during eating/UI fade animations
-                            # (which would accidentally cast an idle rod and trigger a cast/retract loop).
-                            if not observations.cast_active(rechk):
-                                hidden_hud_miss_streak += 1
-                                if hidden_hud_miss_streak == 12 and not hidden_hud_diag_logged:
-                                    hidden_hud_diag_logged = True
-                                    fallback_net = network_guard.check_and_recover(
-                                        runtime,
-                                        rechk,
-                                        fishing_vision=fishing_vision,
-                                        adapter=adapter,
-                                        force_ocr=True,
-                                        dismiss_overlay_fn=lambda img: bool(dismiss_fishing_blocking_popup(runtime, img)[0]),
-                                    )
-                                    match fallback_net:
-                                        case NetworkFatal(message=msg):
-                                            network_error_reason = msg
-                                            stop_reason = msg
-                                            break
-                                        case NetworkStopped():
-                                            return False
-                                        case NetworkRecovered() | NetworkOk() if runtime.stopped:
-                                            return False
-                                        case NetworkRecovered():
-                                            if not patrol_only and not ensure_fishing_rod_equipped(runtime, adapter, fishing_vision):
-                                                return False
-                                            pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=6, dy_step=200)
-                                            hidden_hud_miss_streak = 0
-                                            hidden_hud_diag_logged = False
-                                            prev_motion_frame = None
-                                            place_history.clear()
-                                            place_warned = False
-                                            stall_grace_until = task_time.monotonic() + 2.5
-                                            continue
-                                        case NetworkOk():
-                                            pass
-                                        case _ as unreachable:
-                                            assert_never(unreachable)
-                                    runtime.diagnostic("coastal_hidden_hud_stuck", "主界面工具栏持续被未知界面遮挡")
-                                    recovered = recover_unknown_fishing_overlay(
-                                        runtime, rechk,
-                                        is_blocked=lambda img: not (
-                                            observations.idle(img)
-                                            or observations.cast_active(img)
-                                        ),
-                                    )
-                                    if runtime.stopped:
-                                        return False
-                                    if not recovered:
-                                        overlay_blocked = True
-                                        stop_reason = "页面被阻挡,无法继续运行"
-                                        runtime.log(stop_reason)
-                                        break
-                                    hidden_hud_miss_streak = 0
-                                    hidden_hud_diag_logged = False
-                                    prev_motion_frame = None
-                                    stall_grace_until = task_time.monotonic() + 2.5
-                                    runtime.log("界面已恢复，继续海岸巡逻。", detail=True)
-                                    continue
-                                runtime.sleep(0.25)
-                                continue
-                            hidden_hud_miss_streak = 0
-                            retract_attempts += 1
-                            runtime.log("检测到鱼线仍处于抛出状态，先自动收竿再继续巡逻。", detail=True)
-                            retracted = retract_cast_and_wait(
-                                runtime, adapter, fishing_vision, timeout_s=2.6, retries=1
-                            )
-                            if retracted:
-                                retract_attempts = 0
-                            elif retract_attempts >= 2:
-                                # If clicking still didn't restore the idle HUD (e.g. cast animation
-                                # just landed or UI momentarily hid HUD), pause briefly then allow retry
-                                # instead of deadlocking forever.
-                                runtime.sleep(1.2)
-                                retract_attempts = 0
-                            prev_motion_frame = None
-                            stall_ticks = 0
-                            target_lock.reset()
-                            continue
-                else:
-                    retract_attempts = 0
-                    hidden_hud_miss_streak = 0
-                    hidden_hud_diag_logged = False
+                            stall_grace_until = task_time.monotonic() + 2.0
+                        continue
+                    case Interruption.SKIPPED | Interruption.CHOICE:
+                        prev_motion_frame = None
+                        place_history.clear()
+                        place_warned = False
+                        if event is Interruption.CHOICE:
+                            stall_grace_until = task_time.monotonic() + 2.0
+                        continue
+                    case Interruption.DIALOGUE_POPUP | Interruption.RESTORED | NetworkRecovered():
+                        hidden_hud_miss_streak = 0
+                        hidden_hud_diag_logged = False
+                        prev_motion_frame = None
+                        if event is not Interruption.RESTORED:
+                            place_history.clear()
+                            place_warned = False
+                        stall_grace_until = task_time.monotonic() + 2.5
+                        if event is Interruption.RESTORED:
+                            runtime.log("界面已恢复，继续海岸巡逻。", detail=True)
+                        continue
+                    case _ as unreachable:
+                        assert_never(unreachable)
 
-                # 4. Pre-patrol zero-hunger check.
+                frame = stamina.frame
                 if not patrol_only:
-                    stamina = ensure_stamina(
-                        runtime,
-                        adapter,
-                        food_vision,
-                        frame,
-                        auto_eat=auto_eat,
-                        mode=_COASTAL_MODE_CONFIG,
-                        cast_strategy_key=cast_strategy.key,
-                        eat_metrics=eat_metrics,
-                        fishing_vision=fishing_vision,
-                        dialogue_detector=detector,
-                    )
-                    frame = stamina.frame
                     if isinstance(stamina, StaminaExhausted):
                         stop_reason = stamina.stop_reason
                         stamina_stopped = not runtime.stopped
@@ -1199,14 +1078,7 @@ class CoastalFishingAction(CustomAction):
                         # Allow eating animation and hunger number refresh to settle cleanly before
                         # checking for lingering casts or walking stall.
                         stall_grace_until = task_time.monotonic() + 3.2
-                        if observations.hud_checkable():
-                            eat_settle_until = task_time.monotonic() + 1.8
-                            with timed("eat"):
-                                while task_time.monotonic() < eat_settle_until and not runtime.stopped:
-                                    if observations.idle(frame):
-                                        break
-                                    runtime.sleep(0.15)
-                                    frame = runtime.capture()
+                        ui.settle_meal(frame)
                         continue
 
                 if (not patrol_only and not contour_pier_active and not pier_seen_ticks
