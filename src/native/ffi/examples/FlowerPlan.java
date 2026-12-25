@@ -1,3 +1,5 @@
+package org.maapetit.agent;
+
 import com.sun.jna.Library;
 import com.sun.jna.Native;
 import java.nio.charset.StandardCharsets;
@@ -5,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 /** JNA consumer for desktop JVMs and Android. No Python runtime is involved. */
 public final class FlowerPlan {
     public interface Agent extends Library {
+        int maapetit_flower_touch_v1(byte[] input, int length, byte[] output, int capacity);
         int maapetit_flower_step_v1(byte[] input, int length, byte[] output, int capacity);
         int maapetit_flower_plan_v1(byte[] input, int length, byte[] output, int capacity);
     }
@@ -21,6 +24,10 @@ public final class FlowerPlan {
 
     public static String step(String request) {
         return call(AGENT::maapetit_flower_step_v1, request);
+    }
+
+    public static String touch(String request) {
+        return call(AGENT::maapetit_flower_touch_v1, request);
     }
 
     private static String call(Call function, String request) {

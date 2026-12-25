@@ -15,6 +15,9 @@ uint32_t maapetit_flower_plan_v1(const uint8_t *input, uint32_t len,
 uint32_t maapetit_flower_step_v1(const uint8_t *input, uint32_t len,
                                 uint8_t *output, uint32_t capacity);
 
+uint32_t maapetit_flower_touch_v1(const uint8_t *input, uint32_t len,
+                                uint8_t *output, uint32_t capacity);
+
 /* Coordinates and pitch are in the supplied frame's pixels. The host owns the
  * immutable pixels and supplies the row stride in bytes, including any padding. */
 enum PetitPixelFormat { PETIT_BGR = 0, PETIT_RGBA = 1, PETIT_BGRA = 2 };

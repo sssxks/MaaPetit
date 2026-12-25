@@ -1,10 +1,11 @@
+mod touch;
 pub mod vision;
 
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{panic::catch_unwind, ptr, slice};
 
-fn flower_plan(request: &[u8]) -> Vec<u8> {
-    let response = match petit_task::flower::prepare(request) {
+fn flower_plan(request: &[u8]) -> Value {
+    match petit_task::flower::prepare(request) {
         Ok(plan) => {
             let targets: Vec<_> = plan
                 .targets
@@ -20,8 +21,7 @@ fn flower_plan(request: &[u8]) -> Vec<u8> {
             })
         }
         Err(error) => json!({"error": error}),
-    };
-    response.to_string().into_bytes()
+    }
 }
 
 /// Plan a placement without performing input or modifying a checkpoint.
@@ -57,28 +57,44 @@ pub unsafe extern "C" fn maapetit_flower_step_v1(
     // SAFETY: both buffers satisfy the shared ABI contract above.
     unsafe {
         respond(input, len, output, capacity, |request| {
-            petit_task::placement::next(request)
-                .unwrap_or_else(|error| json!({"error":error}))
-                .to_string()
-                .into_bytes()
+            petit_task::placement::next(request).unwrap_or_else(|error| json!({"error":error}))
         })
     }
 }
 
-// SAFETY: see maapetit_flower_plan_v1. Both exports retain caller ownership.
+/// Map a normalized pickup or projected layout into the physical touch viewport.
+///
+/// # Safety
+/// The buffer contract is identical to [maapetit_flower_plan_v1].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_flower_touch_v1(
+    input: *const u8,
+    len: u32,
+    output: *mut u8,
+    capacity: u32,
+) -> u32 {
+    // SAFETY: both buffers satisfy the shared ABI contract above.
+    unsafe {
+        respond(input, len, output, capacity, |request| {
+            touch::touch(request).unwrap_or_else(|error| json!({"error":error}))
+        })
+    }
+}
+
+// SAFETY: see maapetit_flower_plan_v1. All exports retain caller ownership.
 unsafe fn respond(
     input: *const u8,
     len: u32,
     output: *mut u8,
     capacity: u32,
-    handler: fn(&[u8]) -> Vec<u8>,
+    handler: fn(&[u8]) -> Value,
 ) -> u32 {
     if input.is_null() || len == 0 || len > 1024 * 1024 || (output.is_null() && capacity != 0) {
         return 0;
     }
     // SAFETY: the caller guarantees the input range, bounded above to fit isize.
     let request = unsafe { slice::from_raw_parts(input, len as usize) };
-    let Ok(response) = catch_unwind(|| handler(request)) else {
+    let Ok(response) = catch_unwind(|| handler(request).to_string()) else {
         return 0;
     };
     let Ok(size) = u32::try_from(response.len()) else {
