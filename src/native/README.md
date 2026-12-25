@@ -32,7 +32,7 @@
 | 任务规则 | `petit-task` 接受可达目标、海岸方向、距离、码头、鱼竿状态和渔获证据，给出语义动作。这里不依赖游戏界面、ONNX、系统 API 和外部语言绑定。 |
 | PC 游戏适配 | [PC 目标观测](game/src/pc.rs)、[转向和步速](game/src/pc/steering.rs)、[多视角复核](game/src/pc/verification.rs) 处理参考视口、相机运动和控制器标定。 |
 | 触屏游戏适配 | [触屏适配](game/src/touch.rs) 组装 `Scan` 并将动作转换成手势。它使用 [海岸分割](hud/src/shore.rs)、[可达目标](hud/src/targets.rs)、[触屏导航](hud/src/navigation.rs) 和 [瞄准](hud/src/aim.rs)。 |
-| 桌面宿主 | [PcCastSession](../maapetit/agent/action/coastal_patrol/session.py) 通过 PyO3 驱动单个目标，负责输入、采样、学习和统计。[PcPatrolUi](../maapetit/agent/action/coastal_patrol/ui.py) 处理弹窗和体力检查。 |
+| 桌面宿主 | [PcCoastSearch](../maapetit/agent/action/coastal_patrol/startup.py) 处理启动、寻岸和码头恢复。[PcCastSession](../maapetit/agent/action/coastal_patrol/session.py) 通过 PyO3 驱动单个目标，负责输入、采样、学习和统计。[PcPatrolUi](../maapetit/agent/action/coastal_patrol/ui.py) 处理游戏弹窗和体力检查。[调试显示](../maapetit/agent/action/coastal_patrol/display.py) 把巡逻事件转为桌面浮层和录像标注。 |
 | 手机宿主 | [C ABI](ffi/src/run.rs) 管理句柄和数据转换。[NativeRun](../../android/src/debug/java/org/maapetit/agent/NativeRun.java) 负责 JNA 缓冲区、输入派发和结果展示。Android 提供截图、时钟、前台校验、位图操作、模型执行与触控。 |
 
 整场巡逻仍有两条入口。手机由 [Run](task/src/coastal_run.rs) 组合 [Patrol](task/src/patrol.rs) 和 [Cast](task/src/coastal.rs)，管理时间和次数上限、超时收竿、体力补给与终止。桌面由 [coastal_fishing.py](../maapetit/agent/action/coastal_fishing.py) 保留全局巡逻、复杂绕障、网络恢复和后台任务协调。电脑端 [ADB 测试入口](../../android/coastal.py) 只测试一次触屏抛竿。
