@@ -40,6 +40,12 @@ int32_t maapetit_flower_preview_v1(const PetitImage *frame, const PetitFlowerPro
 int32_t maapetit_flower_changed_v1(const PetitImage *before, const PetitImage *after,
                                   int32_t x, int32_t y);
 
+/* Raw C-order 32×32×3 BGR icons (skip the .npy header), bud then bloom.
+ * Pass count normalized 80×80 cards and count writable indices.
+ * Returns 0 on success, -1 on invalid arguments. Unknown cards get index -1. */
+int32_t maapetit_flower_identify_v1(const uint8_t *icons, uint32_t icons_len,
+                                   const PetitImage *cards, uint32_t count, int32_t *indices);
+
 #ifdef __cplusplus
 }
 #endif

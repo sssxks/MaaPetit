@@ -163,6 +163,58 @@ pub unsafe extern "C" fn maapetit_flower_changed_v1(
     catch_unwind(|| i32::from(vision::drop_visible(&a, &b, (x, y)))).unwrap_or(-1)
 }
 
+/// Identify a batch of 80×80 cards against packed 32×32 BGR icon pairs.
+/// Returns zero on success. Each output is an icon index or -1 for unknown.
+///
+/// # Safety
+/// The caller must provide readable data for icons_len bytes, count aligned
+/// Image descriptors with live immutable pixels, and a separate writable
+/// array of count i32 values. No pointer is retained after the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_flower_identify_v1(
+    icons: *const u8,
+    icons_len: u32,
+    cards: *const Image,
+    count: u32,
+    out: *mut i32,
+) -> i32 {
+    let n = count as usize;
+    let len = icons_len as usize;
+    if icons.is_null()
+        || cards.is_null()
+        || out.is_null()
+        || n == 0
+        || len > isize::MAX as usize
+        || n > isize::MAX as usize / size_of::<Image>()
+    {
+        return -1;
+    }
+    // SAFETY: both readable ranges meet the caller contract and fit isize.
+    let icons = unsafe { slice::from_raw_parts(icons, len) };
+    let cards = unsafe { slice::from_raw_parts(cards, n) };
+    let result = catch_unwind(|| {
+        let atlas = petit_flower::cards::Atlas::new(icons).ok()?;
+        cards
+            .iter()
+            .map(|image| {
+                // SAFETY: each descriptor's backing pixels outlive the whole batch.
+                let tile = unsafe { image.view() }?;
+                if tile.size() != (80, 80) {
+                    return None;
+                }
+                Some(atlas.identify(&tile).map_or(-1, |index| index as i32))
+            })
+            .collect::<Option<Vec<_>>>()
+    });
+    let Ok(Some(indices)) = result else {
+        return -1;
+    };
+    // SAFETY: n results fit the caller's output array and the private allocation
+    // does not overlap it. No partial results are published on malformed input.
+    unsafe { out.copy_from_nonoverlapping(indices.as_ptr(), n) };
+    0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
