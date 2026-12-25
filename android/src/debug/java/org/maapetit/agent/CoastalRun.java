@@ -59,7 +59,7 @@ public final class CoastalRun extends Instrumentation {
 
     private String replay(CoastalCore core, CoastalModels models) throws Exception {
         File dir = new File(getTargetContext().getFilesDir(), "coastal-frames");
-        File[] files = dir.listFiles((d, name) -> name.endsWith(".jpg"));
+        File[] files = dir.listFiles((d, name) -> name.endsWith(".jpg") || name.endsWith(".frame.png"));
         if (files == null || files.length == 0) throw new IllegalArgumentException("Missing replay frames");
         Arrays.sort(files);
         for (File file : files) {
@@ -187,7 +187,7 @@ public final class CoastalRun extends Instrumentation {
 
     private String replayCatches() throws Exception {
         File dir = new File(getTargetContext().getFilesDir(), "coastal-frames");
-        File[] files = dir.listFiles((d, name) -> name.endsWith(".png"));
+        File[] files = dir.listFiles((d, name) -> name.endsWith(".png") && !name.endsWith(".frame.png"));
         if (files == null || files.length == 0) throw new IllegalArgumentException("Missing toast sheets");
         Arrays.sort(files);
         try (CatchReader reader = new CatchReader(getTargetContext().getAssets())) {

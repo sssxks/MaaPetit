@@ -1,4 +1,4 @@
-# 花田共享核心
+# MaaPetit 共享核心
 
 桌面 Agent 和 Android 样例都在本机运行 Rust。共享代码不启动游戏，也不要求 Python、MaaFramework、Android SDK 或桌面窗口。调用方负责取帧、执行输入、等待画面稳定、保存进度和响应用户停止操作。
 
@@ -11,6 +11,12 @@
 | `ffi` | 调用方持有内存的 C ABI、触屏坐标映射和 JVM 示例 | [C 头文件](ffi/petit_agent.h)、[Java](ffi/examples/FlowerPlan.java)、[Android 样例](../../android/README.md) |
 
 任务层不依赖 HUD。当前两端都能使用 1280×720 建造视图。新界面可以提供自己的格子可达性判断、遮挡标记和卡片裁剪，沿用 `Grid::fit`、`Frame` 和 `Placement`。桌面仍用 OpenCV 检测网格和相机变化，翻页、菜单、快捷键与磁盘写入由 Python 管理。Android 样例使用模拟网格和用户选择的截图。
+
+## 海岸钓鱼
+
+同一套 [单竿决策](task/src/coastal.rs) 和 [收线控制](task/src/fishing.rs) 分别通过 PyO3 与 C ABI 接入 [电脑控制手机](../../android/coastal.py) 和 [手机本地执行](../../android/README.md)。每次抛竿创建独立状态，使用单调毫秒时钟。调用方负责发送输入并记录上次实际触控完成时间。退出时释放触点，终态不会发起下一竿。
+
+[手机 HUD](hud/src/fishing.rs) 读取 1280×576 紧密排列的 BGRA。鱼影和准星模型使用中间的 1024×576 画面，[缩放](hud/src/viewport.rs) 到桌面模型的 1280×720 视口。游戏触点仍在 2400×1080 物理坐标中。卷线轮消失和咬钩后没有卷线轮均不直接代表捕获成功。
 
 ## 开发
 

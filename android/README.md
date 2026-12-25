@@ -1,6 +1,38 @@
 # MaaPetit Android 实验
 
-## 海岸钓鱼实机单竿
+## 在手机上钓一竿
+
+调试包的首页是「海岸钓鱼」，右上角保留「花田排阵」。包名沿用 `org.maapetit.flower.preview`，签名一致时可以直接覆盖旧版。已验证的手机为小米 Civi 3、Android 15、横屏 2400×1080、默认触控布局，游戏包名为 `com.HoYoverse.Planet`。
+
+1. 在游戏里走到海岸，装备鱼竿，俯视水面，让可抛到的鱼影位于画面中部。先检查体力。程序不会补充体力、找路或重复抛竿。
+2. 切到 MaaPetit，点击「连接 Shizuku」。授权会让调试应用拥有 shell 能力，只在信任此构建时授权。测试使用 Shizuku 13.6。需要撤销时可在 Shizuku 授权应用中关闭。
+3. 点击「只识别鱼影」。应用切回游戏后会在手机上截图和推理，不操作鱼竿。回到 MaaPetit 查看上次结果。
+4. 确认鱼竿就绪且附近有鱼，再点「抛一竿」。这会实际消耗游戏体力。运行期间保持游戏在前台。切出游戏会中断后续触控，必要时回来手动收竿。
+
+手机通过 Shizuku 启动调试包中的 [CoastalRun](src/debug/java/org/maapetit/agent/CoastalRun.java)。系统启动测试时会重启 MaaPetit 进程，花田演练中未保存的进度会丢失。截图、ONNX 推理、Rust 决策、触控和鱼名识别都在手机内完成。常规运行只在本地保存上次结果文字。获得提示中同一图鉴鱼名至少出现两帧才算确认，多个鱼名同时满足条件时保留待确认状态。小鱼可能没有卷线轮动画。
+
+### 从电脑启动手机端任务
+
+也可以通过 ADB 直接启动同一测试入口，无需授权 Shizuku。启动前请先把游戏切到前台。第一条命令只观察，第二条会抛竿。
+
+```powershell
+$runner = "org.maapetit.flower.preview/org.maapetit.agent.CoastalRun"
+adb shell am instrument -w -e mode probe $runner
+adb shell am instrument -w -e mode cast $runner
+```
+
+只有在抛竿命令另加 `-e evidence yes` 时才写入一次获得提示的局部拼图。输出出现 `cache/coastal.png` 后，可以用 `adb exec-out run-as org.maapetit.flower.preview cat cache/coastal.png > result.png` 取回，Windows 使用 PowerShell 7.4 或更高版本以保留二进制数据。旧缓存可能在下次成功写入前保留。
+
+### 离线回放
+
+调试入口读取应用私有目录 `files/coastal-frames` 下的文件，不启动游戏。可用 `adb shell run-as org.maapetit.flower.preview mkdir -p files/coastal-frames` 创建目录。只使用自己准备的测试图片。
+
+| 参数 | 输入与输出 |
+| --- | --- |
+| `-e mode replay` | 1280×576 的 `.jpg` 或 `.frame.png`，每帧输出 HUD 标志位。文件名以 `aim` 开头时也运行鱼影与准星模型，追加 `-e all yes` 对全部帧运行模型。 |
+| `-e mode catches` | 其他 `.png`，每个文件对应一竿，由若干张 240×90 的提示区域纵向拼接。输出鱼名或 `null`。 |
+
+### 电脑端 Python 对照入口
 
 在电脑仓库根目录运行。电脑需要 uv、FFmpeg、ADB 和项目的鱼影及准星模型。已验证小米 Civi 3、Android 15、2400×1080 横屏和默认按键布局。只连接一台已授权调试的手机，或用 `ANDROID_SERIAL` 指定设备。ADB 未加入 PATH 时给命令加 `--adb 路径`。
 
@@ -18,13 +50,13 @@ uv run --frozen --inexact python -m android.coastal --cast --result "$env:TEMP\c
 
 程序最多抛一次。准星未确认时松手也可能抛出，因此仍会等咬钩。等待超时或中断时请检查是否需要手动收竿。`finished` 表示卷线轮消失，`no_reel` 表示咬钩后两秒内没看到卷线轮，`timeout` 表示收线超过 30 秒。渔获以游戏获得提示为准。程序不会沿岸走动、补充体力或连续抛竿。
 
-[ADB 适配](adb_phone.py) 采集视频并发送触控，[单竿流程](coastal.py) 在电脑上复用 MaaPetit 鱼影、准星、咬钩和红线识别。[Rust 收线控制](../src/native/task/src/fishing.rs) 只接收时间、卷线轮可见性、红线和按压状态。此流程依赖电脑，与下方的花田 APK 分开运行。
+[ADB 适配](adb_phone.py) 采集视频并发送触控，[Python 对照入口](coastal.py) 在电脑上运行鱼影和准星模型，与手机端共用 [Rust 单竿流程](../src/native/task/src/coastal.rs) 和 [移动 HUD 检测](../src/native/hud/src/fishing.rs)。原有桌面游戏的自动巡逻任务保持独立。
 
 ## 花田 Android 演练版
 
 这个 APK 可以离线排一块 5×5 花田，读取选中的仓库截图，并逐格演练摆花。它直接加载仓库里的 [Rust 共享核心](../src/native/README.md)。安装包只含 arm64-v8a，最低 Android 9。包名为 `org.maapetit.flower.preview`。
 
-界面使用内置 HTML、系统 WebView 和 Java 桥接，JNA 调用 `libpetit_agent.so`。没有网络、录屏、无障碍、Root 或 Shizuku 权限。演练不会连接游戏。示例阵型、模拟库存和进度只存在于当前页面，关闭进程后会丢失。
+界面使用内置 HTML、系统 WebView 和 Java 桥接，JNA 调用 `libpetit_agent.so`。花田演练不需要 Shizuku，也不会连接游戏。示例阵型、模拟库存和进度只存在于当前页面，关闭进程后会丢失。海岸钓鱼入口、额外模型和 Shizuku 依赖仅在 debug 构建中启用。
 
 ## 试用
 
