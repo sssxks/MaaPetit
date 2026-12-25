@@ -78,3 +78,6 @@ SKILL.md
 /.github/prompts/
 /.github/agents/
 .local/
+
+/src/maapetit/_native*.pyd
+/src/maapetit/_native*.so

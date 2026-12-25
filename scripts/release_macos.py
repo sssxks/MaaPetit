@@ -132,7 +132,10 @@ def prepare(output):
                         raise ValueError(f"Unsupported wheel data path: {name}")
                     name = "/".join(parts[2:])
                 release.extract_member(archive, member, site, name)
-    shutil.copytree(ROOT/"src/maapetit", site/"maapetit", ignore=release.runtime_ignored)
+    subprocess.run([
+        "uv", "pip", "install", "--target", str(site), "--python-version", "3.12",
+        "--no-deps", "--no-compile", str(ROOT),
+    ], cwd=ROOT, check=True)
     for name in release.RUNTIME_DIRS:
         shutil.copytree(ROOT/name, output/name, ignore=release.runtime_ignored)
     release.write_cooking_names(output)

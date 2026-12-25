@@ -1,0 +1,3 @@
+[workspace]
+members = ["flower", "python"]
+resolver = "3"

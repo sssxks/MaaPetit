@@ -1,0 +1,13 @@
+[package]
+name = "maapetit-native"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+petit-flower = { path = "../flower" }
+pyo3 = { version = "0.30", features = ["abi3-py312"] }

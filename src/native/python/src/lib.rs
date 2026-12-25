@@ -1,0 +1,80 @@
+use std::collections::{HashMap, HashSet};
+
+use petit_flower::{INVALID_LAYOUT, Inventory};
+use pyo3::{
+    exceptions::PyException,
+    prelude::*,
+    types::{PyInt, PyList},
+};
+
+pyo3::create_exception!(_native, PlacementError, PyException);
+
+fn dimension(value: &Bound<'_, PyAny>) -> PyResult<usize> {
+    if !value.is_exact_instance_of::<PyInt>() {
+        return Err(PlacementError::new_err(INVALID_LAYOUT));
+    }
+    value
+        .extract()
+        .map_err(|_| PlacementError::new_err(INVALID_LAYOUT))
+}
+
+#[pyfunction]
+fn flower_targets(
+    rows: &Bound<'_, PyAny>,
+    cols: &Bound<'_, PyAny>,
+    cells: &Bound<'_, PyAny>,
+    obstacles: &Bound<'_, PyAny>,
+    names: Vec<String>,
+) -> PyResult<Vec<(String, usize, usize)>> {
+    let rows = dimension(rows)?;
+    let cols = dimension(cols)?;
+    let cells = cells
+        .cast::<PyList>()
+        .map_err(|_| PlacementError::new_err(INVALID_LAYOUT))?
+        .extract()
+        .map_err(|_| PlacementError::new_err(INVALID_LAYOUT))?;
+    let mask = obstacles
+        .cast::<PyList>()
+        .map(|items| {
+            items
+                .iter()
+                .map(|v| v.is_truthy())
+                .collect::<PyResult<Vec<_>>>()
+        })
+        .ok()
+        .transpose()?;
+    let targets = petit_flower::targets(
+        rows,
+        cols,
+        cells,
+        &HashSet::from_iter(names),
+        mask.as_deref(),
+    )
+    .map_err(PlacementError::new_err)?;
+    Ok(targets
+        .into_iter()
+        .map(|t| (t.name, t.col, t.row))
+        .collect())
+}
+
+#[pyfunction]
+fn flower_inventory(
+    stacks: &Bound<'_, PyAny>,
+    required: Vec<(String, u64)>,
+) -> PyResult<HashMap<String, u64>> {
+    let mut inventory = Inventory::default();
+    for item in stacks.try_iter()? {
+        let (name, bud, count) = item?.extract()?;
+        inventory
+            .observe(name, bud, count)
+            .map_err(PlacementError::new_err)?;
+    }
+    inventory.totals(&required).map_err(PlacementError::new_err)
+}
+
+#[pymodule]
+fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("PlacementError", m.py().get_type::<PlacementError>())?;
+    m.add_function(wrap_pyfunction!(flower_targets, m)?)?;
+    m.add_function(wrap_pyfunction!(flower_inventory, m)?)
+}

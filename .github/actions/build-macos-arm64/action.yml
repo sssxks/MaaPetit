@@ -21,6 +21,7 @@ inputs:
 runs:
   using: composite
   steps:
+    - uses: astral-sh/setup-uv@v6
     - uses: actions/setup-python@v6
       with:
         python-version-file: .python-version
