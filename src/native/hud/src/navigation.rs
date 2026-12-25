@@ -92,7 +92,9 @@ pub fn face([x, y]: [f32; 2]) -> Gesture {
         from: STICK,
         to: [(440. + dx * scale) as i32, (780. + dy * scale) as i32],
         duration: 130,
-        hold: 280,
+        // On outer targets a turn alone leaves the reticle pinned at the
+        // casting limit. Add at most one short step before the fresh aim frame.
+        hold: 280 + ((dx.hypot(dy) - 320.).clamp(0., 120.) * 2.5) as u32,
         settle: 550,
     }
 }
@@ -169,6 +171,15 @@ mod tests {
         assert_eq!(turn(2.5).to, [1357, 480]);
         assert_eq!(turn(f32::MAX).to, [2399, 480]);
         assert_eq!(turn(-f32::MAX).to, [0, 480]);
+    }
+
+    #[test]
+    fn distant_targets_get_one_bounded_approach() {
+        let close = face([670. / 1280., 180. / 720.]);
+        let far = face([876. / 1280., 115. / 720.]);
+        assert_eq!(close.hold, 280);
+        assert!((400..=580).contains(&far.hold));
+        assert_eq!(face([0., 0.]).hold, 580);
     }
 
     #[test]
