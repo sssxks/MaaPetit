@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Literal
+
 from maapetit.agent.img_types import Frame
 from maapetit.agent.coastal_samples import CoastalSampleCollector
 from maapetit.agent.coastal_vision import COAST_RED_LINE_ROI
-from maapetit.agent.fishing_shared import CastReelPolicy, FishingModeConfig
+from maapetit.agent.fishing_shared import CastEscaped, CastMiss, CastReelPolicy, FishingModeConfig
 
 
 class _NoopSampleCollector(CoastalSampleCollector):
@@ -26,6 +28,37 @@ class _NoopSampleCollector(CoastalSampleCollector):
 
     def maybe_capture_lighting_shift(self, frame: Frame) -> bool:
         return False
+
+
+@dataclass
+class CastStats:
+    casts: int = 0
+    eats: int = 0
+    escaped: int = 0
+    misses: int = 0
+    hooked_lost: int = 0
+    empty_casts: int = 0
+    aim_s: float = 0.0
+    last_catch_at: float | None = None
+    post_catch_wait_total: float = 0.0
+    post_catch_wait_count: int = 0
+
+    def begin_aim(self, now: float) -> None:
+        if self.last_catch_at is not None:
+            self.post_catch_wait_total += max(0.0, now - self.last_catch_at)
+            self.post_catch_wait_count += 1
+            self.last_catch_at = None
+
+    def record_loss(self, outcome: CastEscaped | CastMiss) -> Literal["escaped", "miss"]:
+        if isinstance(outcome, CastEscaped):
+            self.escaped += 1
+            return "escaped"
+        self.misses += 1
+        if outcome.after_bite:
+            self.hooked_lost += 1
+        else:
+            self.empty_casts += 1
+        return "miss"
 
 
 @dataclass

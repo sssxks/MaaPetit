@@ -203,6 +203,7 @@ from .coastal_patrol.steering import (
 )
 from .coastal_patrol.state import (
     _NoopSampleCollector,
+    CastStats,
     _WalkClock,
     _COASTAL_CAST_REEL_POLICY,
     _AimCancelled,
@@ -387,10 +388,9 @@ class CoastalFishingAction(CustomAction):
 
         fwd_b = adapter.bindings.get("forward")
 
-        casts = 0
+        stats = CastStats()
         catches = 0
         gold_catches = 0
-        eats = 0
         turnarounds = 0
         pier_bypasses = 0
         pier_shuttle_3dof = 0
@@ -412,15 +412,7 @@ class CoastalFishingAction(CustomAction):
         self._cached_player_name: str | None = None
         aim_cancels = 0
         cancel_reasons: Counter[str] = Counter()
-        escaped = 0
-        misses = 0
-        hooked_lost = 0
-        empty_casts = 0
-        aim_s = 0.0
         frames_seen = 0
-        last_catch_at: float | None = None
-        post_catch_wait_total = 0.0
-        post_catch_wait_count = 0
         stop_reason = ""
         budget: TimeBudget | None = None
         pier_recovery_failed = False
@@ -771,14 +763,14 @@ class CoastalFishingAction(CustomAction):
             except Exception:
                 provider = "unknown"
             post_catch_avg = (
-                post_catch_wait_total / post_catch_wait_count
-                if post_catch_wait_count > 0
+                stats.post_catch_wait_total / stats.post_catch_wait_count
+                if stats.post_catch_wait_count > 0
                 else 0.0
             )
             return (
                 f"；本局统计（总 {total / 60.0:.1f} 分钟）：{' · '.join(parts)}"
-                f"；抛竿漏斗 casts={casts} catches={catches} pre_bite_escape={escaped}"
-                f" hooked_lost={hooked_lost} empty_casts={empty_casts} misses={misses}"
+                f"；抛竿漏斗 casts={stats.casts} catches={catches} pre_bite_escape={stats.escaped}"
+                f" hooked_lost={stats.hooked_lost} empty_casts={stats.empty_casts} misses={stats.misses}"
                 f" aim_cancels={aim_cancels} aim_timeout={cancel_reasons.get('timeout', 0)}"
                 f" verify_rejects={verify_reject_total}"
                 f"；性能 capture={capture['p50_ms']:.0f}/{capture['p95_ms']:.0f}ms"
@@ -786,19 +778,19 @@ class CoastalFishingAction(CustomAction):
                 f" capture_fps={budget.count('capture') / total:.2f}"
                 f" recognition_fps={budget.count('recognition') / total:.2f}"
                 f" loop_fps={frames_seen / total:.2f} ort={provider}"
-                f"；收竿到下一竿 avg={post_catch_avg:.1f}s n={post_catch_wait_count}"
+                f"；收竿到下一竿 avg={post_catch_avg:.1f}s n={stats.post_catch_wait_count}"
             )
 
         def _save_cast_progress(tracker: FishingSessionTracker, timing: CatchTiming | None = None) -> None:
             tracker.try_detect_account(runtime, frame=last_patrol_frame)
             tracker.sync(
                 timing=timing,
-                casts=casts,
+                casts=stats.casts,
                 catches=catches,
                 gold_catches=gold_catches,
-                eats=eats,
-                escaped=escaped,
-                timeouts=misses,
+                eats=stats.eats,
+                escaped=stats.escaped,
+                timeouts=stats.misses,
                 fish=harvest_counts,
                 meta={"target_quality": target_quality, "turnarounds": turnarounds},
             )
@@ -847,13 +839,7 @@ class CoastalFishingAction(CustomAction):
                 )
 
         def _cast_once(best_fish: FishShadow, ocean_side: str) -> tuple[AimResult, CastReelOutcome | _AimCancelled] | None:
-            nonlocal last_catch_at, post_catch_wait_total, post_catch_wait_count, aim_s
-            if last_catch_at is not None:
-                post_catch_wait_total += max(
-                    0.0, task_time.monotonic() - last_catch_at
-                )
-                post_catch_wait_count += 1
-                last_catch_at = None
+            stats.begin_aim(task_time.monotonic())
             if cast_strategy.key == "flick_cast":
                 adaptive_tracker.begin_flick(runtime, "coastal")
             with timed("cast"):
@@ -861,7 +847,7 @@ class CoastalFishingAction(CustomAction):
                 try:
                     aim_res = _aim_at(best_fish, ocean_side)
                 finally:
-                    aim_s += max(0.0, task_time.monotonic() - _aim_t0)
+                    stats.aim_s += max(0.0, task_time.monotonic() - _aim_t0)
             if cast_strategy.key == "flick_cast":
                 adaptive_tracker.finish_flick(runtime, aim_res)
             if aim_res.status == "stopped" or runtime.stopped:
@@ -881,7 +867,7 @@ class CoastalFishingAction(CustomAction):
                 bite_timeout=bite_timeout,
                 reel_timeout=reel_timeout,
                 record_harvest=record_harvest,
-                cast_idx=casts + 1,
+                cast_idx=stats.casts + 1,
                 screenshot_dir=screenshot_dir,
                 mask_screenshot_uid=mask_screenshot_uid,
                 drop_xy=aim_res.drop_xy,
@@ -905,7 +891,6 @@ class CoastalFishingAction(CustomAction):
             retrying_range: bool,
         ) -> _TargetResult | None:
             """Follow one verified fish through stamina recovery and at most one local recast."""
-            nonlocal casts, eats, escaped, misses, hooked_lost, empty_casts
             exhausted_recoveries = 0
             recast_used = retrying_range
             aim_res: AimResult | None = None
@@ -946,7 +931,7 @@ class CoastalFishingAction(CustomAction):
                     if isinstance(eat_res, (FallbackEatUnconfirmed, FallbackEatBlocked)):
                         loop_outcome = _CastLoopStop(eat_res.stop_reason)
                         break
-                    eats += eat_res.eaten
+                    stats.eats += eat_res.eaten
                     runtime.log("体力已恢复，原地重新确认刚才的鱼影。", detail=True)
                     refreshed = reacquire_nearby_fish(runtime, best_fish, retry_candidates)
                     if refreshed is None:
@@ -956,7 +941,7 @@ class CoastalFishingAction(CustomAction):
                     continue
 
                 if not isinstance(loop_outcome, _AimCancelled):
-                    casts += 1
+                    stats.casts += 1
                 if independent_tracker is not None:
                     casting.record_release(
                         runtime, independent_tracker, caught=isinstance(loop_outcome, CastCaught),
@@ -992,15 +977,7 @@ class CoastalFishingAction(CustomAction):
                 if refreshed is None:
                     break
                 recast_used = True
-                bite_tag = "escaped" if isinstance(loop_outcome, CastEscaped) else "miss"
-                if isinstance(loop_outcome, CastEscaped):
-                    escaped += 1
-                else:
-                    misses += 1
-                    if isinstance(loop_outcome, CastMiss) and loop_outcome.after_bite:
-                        hooked_lost += 1
-                    else:
-                        empty_casts += 1
+                bite_tag = stats.record_loss(loop_outcome)
                 _save_cast_progress(stats_tracker)
                 submit_aim_samples(
                     sampler,
@@ -1010,7 +987,7 @@ class CoastalFishingAction(CustomAction):
                     bite_outcome=bite_tag,
                     extra_meta=aim_extra_meta,
                 )
-                runtime.log(f"第 {casts} 竿收竿后重新找到附近鱼影，原地补抛。", detail=True)
+                runtime.log(f"第 {stats.casts} 竿收竿后重新找到附近鱼影，原地补抛。", detail=True)
                 best_fish, pre_aim_frame = refreshed
             return _TargetResult(loop_outcome, aim_res, best_fish, pre_aim_frame, aim_extra_meta, recast_used)
 
@@ -1018,13 +995,13 @@ class CoastalFishingAction(CustomAction):
             ending = fishing_summary_ending(ending, stop_reason)
             reason_tag = "" if ending == "已停止" else format_stop_reason_tag(stop_reason)
             gold_note_end = f"（含金边 {gold_catches} 次）" if gold_catches > 0 else ""
-            eat_note_end = f"，自动进食 {eats} 次" if eats > 0 else ""
+            eat_note_end = f"，自动进食 {stats.eats} 次" if stats.eats > 0 else ""
             fp_note_end = f"，顺手领足迹 {footprints_state.total_claimed} 项" if footprints_state.total_claimed > 0 else ""
             turn_note_end = f"，折返 {turnarounds} 次" if turnarounds > 0 else ""
             harvest_summary = format_harvest_summary(harvest_counts, catches, fish_rarity=tracker.fish_rarity)
             harvest_note = f"；渔获统计：{harvest_summary}" if harvest_summary else ""
             return (
-                f"海岸巡逻自动钓鱼{ending}{reason_tag}：共抛竿 {casts} 次，完成收竿 {catches} 次"
+                f"海岸巡逻自动钓鱼{ending}{reason_tag}：共抛竿 {stats.casts} 次，完成收竿 {catches} 次"
                 f"{gold_note_end}{turn_note_end}{eat_note_end}{fp_note_end}{harvest_note}。"
             )
 
@@ -1406,7 +1383,7 @@ class CoastalFishingAction(CustomAction):
                     # 必须同步将 `walking` 置 False，防止外层误以为仍在按住前进键导致状态失步。
                     if stamina.released:
                         walking = False
-                    eats += stamina.eats_added
+                    stats.eats += stamina.eats_added
                     if stamina.eats_added > 0:
                         walking = False
                         prev_motion_frame = None
@@ -1538,7 +1515,7 @@ class CoastalFishingAction(CustomAction):
                             phase="fish_spotted",
                             phase_label="发现鱼影",
                             detail=f"候选鱼影 ({int(best_fish.cx)},{int(best_fish.cy)}) 距 {int(best_fish.dist_to_player)}px · 确认 {fish_confirm_streak + 1}/2",
-                            cast_no=casts,
+                            cast_no=stats.casts,
                             catches=catches,
                             clear_timer=True,
                             fish_shadow={
@@ -1653,7 +1630,7 @@ class CoastalFishingAction(CustomAction):
                                     phase="aiming",
                                     phase_label="鱼影捕获 · 闭环瞄准",
                                     detail=f"锁定{gold_tag}鱼影 ({int(best_fish.cx)},{int(best_fish.cy)}) 面积 {best_fish.area_px}",
-                                    cast_no=casts + 1,
+                                    cast_no=stats.casts + 1,
                                     catches=catches,
                                     fish_shadow={
                                         "state": "locked",
@@ -1771,7 +1748,7 @@ class CoastalFishingAction(CustomAction):
                                         extra_meta=aim_extra_meta,
                                     )
                                     catches += 1
-                                    last_catch_at = task_time.monotonic()
+                                    stats.last_catch_at = task_time.monotonic()
                                     if record_harvest and loop_outcome.name:
                                         harvest_counts[loop_outcome.name] += 1
                                     stop_ctrl.note_catch()
@@ -1787,35 +1764,21 @@ class CoastalFishingAction(CustomAction):
                                         loop_outcome.name,
                                         rarity=loop_outcome.rarity,
                                         is_radiant=loop_outcome.is_radiant,
-                                        cast_no=casts,
+                                        cast_no=stats.casts,
                                     )
-                                elif isinstance(loop_outcome, CastEscaped):
+                                elif isinstance(loop_outcome, (CastEscaped, CastMiss)):
+                                    bite_tag = stats.record_loss(loop_outcome)
                                     submit_aim_samples(
                                         sampler,
                                         aim_res,
                                         pre_aim_frame=pre_aim_frame,
                                         target=best_fish,
-                                        bite_outcome="escaped",
+                                        bite_outcome=bite_tag,
                                         extra_meta=aim_extra_meta,
                                     )
-                                    escaped += 1
-                                    # Fish swam away: brief cooldown so if it is still nearby we can re-aim quickly.
-                                    skip_fish_until = task_time.monotonic() + 0.45
-                                else:
-                                    submit_aim_samples(
-                                        sampler,
-                                        aim_res,
-                                        pre_aim_frame=pre_aim_frame,
-                                        target=best_fish,
-                                        bite_outcome="miss",
-                                        extra_meta=aim_extra_meta,
-                                    )
-                                    misses += 1
-                                    if isinstance(loop_outcome, CastMiss) and loop_outcome.after_bite:
-                                        hooked_lost += 1
-                                    else:
-                                        empty_casts += 1
-                                    skip_fish_until = task_time.monotonic() + 1.8
+                                    # A nearby escape is worth looking for sooner than a missed cast.
+                                    cooldown = 0.45 if isinstance(loop_outcome, CastEscaped) else 1.8
+                                    skip_fish_until = task_time.monotonic() + cooldown
 
                                 _save_cast_progress(
                                     stats_tracker, loop_outcome.timing if isinstance(loop_outcome, CastCaught) else None,
@@ -2715,7 +2678,7 @@ class CoastalFishingAction(CustomAction):
                             if cd_remain > 0.05
                             else f"巡逻寻鱼中 · 海面 {coast.ocean_ratio * 100:.0f}% ({'左海' if ocean_side == 'left' else '右海'})"
                         ),
-                        cast_no=casts,
+                        cast_no=stats.casts,
                         catches=catches,
                         clear_timer=True,
                         patrol={
@@ -2967,12 +2930,12 @@ class CoastalFishingAction(CustomAction):
                 stats_tracker.finish(
                     status="stopped" if runtime.stopped else "interrupted" if interrupted else "completed",
                     stop_reason=network_error_reason or stop_reason or ("手动停止" if runtime.stopped else ""),
-                    casts=casts,
+                    casts=stats.casts,
                     catches=catches,
                     gold_catches=gold_catches,
-                    eats=eats,
-                    escaped=escaped,
-                    timeouts=misses,
+                    eats=stats.eats,
+                    escaped=stats.escaped,
+                    timeouts=stats.misses,
                     fish=harvest_counts,
                     meta={
                         "target_quality": target_quality,
@@ -3009,10 +2972,10 @@ class CoastalFishingAction(CustomAction):
 
                 record_task_metrics(
                     mode="coastal",
-                    casts=casts,
+                    casts=stats.casts,
                     catches=catches,
                     gold_catches=gold_catches,
-                    eats=eats,
+                    eats=stats.eats,
                     turnarounds=turnarounds,
                     pier_bypasses=pier_bypasses,
                     pier_bypass_mode=pier_bypass_mode,
@@ -3024,14 +2987,14 @@ class CoastalFishingAction(CustomAction):
                     walk_s=round(walk_clock.elapsed, 1),
                     aim_cancels=aim_cancels,
                     cancel_reasons=dict(cancel_reasons),
-                    escaped=escaped,
-                    misses=misses,
-                    hooked_lost=hooked_lost,
-                    empty_casts=empty_casts,
+                    escaped=stats.escaped,
+                    misses=stats.misses,
+                    hooked_lost=stats.hooked_lost,
+                    empty_casts=stats.empty_casts,
                     stop_reason=t_stop_reason,
                     **_build_coastal_telemetry_extra(
                         budget=budget,
-                        aim_s=aim_s,
+                        aim_s=stats.aim_s,
                         cast_strategy_key=cast_strategy.key,
                         motion_lead=motion_lead,
                         cast_aim_adaptive_predict=adaptive_predict,
@@ -3040,7 +3003,7 @@ class CoastalFishingAction(CustomAction):
                     **eat_metrics.summary(),
                 )
             adapter.release()
-            if runtime.stopped and stats_tracker is not None and casts > 0:
+            if runtime.stopped and stats_tracker is not None and stats.casts > 0:
                 runtime.log(_summary("已停止", stats_tracker), after_stop=True)
 
         if interrupted:
