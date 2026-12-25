@@ -77,6 +77,7 @@ def fishNames = tasks.register('fishNames', Exec) {
 }
 def coastalModels = tasks.register('coastalModels', Sync) {
     from fishNames
+    from '../resource/model/coastal/coastal_seg.onnx'
     from '../resource/model/fish/fish_det.onnx', '../resource/model/coastal/reticle_cls.onnx'
     from '../resource/model/ocr/rec.onnx', '../resource/model/ocr/keys.txt'
     from '../resource/image/fishing/cast_bobber_miss.png', '../resource/image/fishing/cast_bobber_hit.png'
