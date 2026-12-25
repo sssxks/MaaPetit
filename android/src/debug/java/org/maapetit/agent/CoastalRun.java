@@ -9,7 +9,6 @@ import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.Log;
 import java.io.File;
-import java.io.FileOutputStream;
 import java.util.Arrays;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -32,10 +31,11 @@ public final class CoastalRun extends Instrumentation {
             String status = switch (mode) {
                 case "probe", "cast" -> live(core, models, mode.equals("cast"));
                 case "replay" -> replay(core, models);
-                default -> throw new IllegalArgumentException("Expected probe, cast or replay");
+                case "catches" -> replayCatches();
+                default -> throw new IllegalArgumentException("Expected probe, cast, replay or catches");
             };
             result.putString("result", status);
-            if (!mode.equals("replay")) remember(status);
+            if (mode.equals("probe") || mode.equals("cast")) remember(status);
         } catch (Exception | LinkageError e) {
             code = Activity.RESULT_CANCELED;
             result.putString("failure", Log.getStackTraceString(e));
@@ -65,7 +65,7 @@ public final class CoastalRun extends Instrumentation {
             if (frame == null) throw new IllegalArgumentException(file.getName());
             try {
                 int flags = core.observe(frame);
-                String predictions = file.getName().startsWith("aim") ? models.detect(frame) : "";
+                String predictions = file.getName().startsWith("aim") ? models.detect(frame).toString() : "";
                 report(file.getName() + " hud=" + flags + " " + predictions);
             } finally {
                 frame.recycle();
@@ -93,7 +93,7 @@ public final class CoastalRun extends Instrumentation {
 
     private String live(CoastalCore core, CoastalModels models, boolean cast) throws Exception {
         UiAutomation ui = getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
-        try (TouchGame game = new TouchGame(ui)) {
+        try (TouchGame game = new TouchGame(ui); CatchSheet sheet = new CatchSheet()) {
             if ("launcher".equals(args.getString("source"))) {
                 // The previous activity may still be rotating or losing focus.
                 SystemClock.sleep(1000);
@@ -112,8 +112,11 @@ public final class CoastalRun extends Instrumentation {
                 int flags;
                 JSONObject predictions;
                 try {
+                    if (previous == CoastalCore.Action.HOLD || previous == CoastalCore.Action.REST) {
+                        sheet.early(frame, SystemClock.uptimeMillis());
+                    }
                     flags = core.observe(frame);
-                    predictions = aiming ? new JSONObject(models.detect(frame)) : null;
+                    predictions = aiming ? models.detect(frame) : null;
                 } finally {
                     frame.recycle();
                 }
@@ -142,9 +145,9 @@ public final class CoastalRun extends Instrumentation {
                     case REST -> game.release();
                     default -> {
                         game.release();
-                        if ("yes".equals(args.getString("evidence")) &&
-                                (action == CoastalCore.Action.FINISHED || action == CoastalCore.Action.NO_REEL)) {
-                            saveResults(game);
+                        if (action == CoastalCore.Action.FINISHED || action == CoastalCore.Action.NO_REEL) {
+                            String name = readResult(game, sheet);
+                            if (name != null) return "钓到" + name;
                         }
                         return switch (action) {
                             case NOT_READY -> "鱼竿未就绪";
@@ -160,30 +163,42 @@ public final class CoastalRun extends Instrumentation {
         }
     }
 
-    private void saveResults(TouchGame game) throws Exception {
-        Bitmap sheet = Bitmap.createBitmap(240, 900, Bitmap.Config.ARGB_8888);
-        try {
-            android.graphics.Canvas canvas = new android.graphics.Canvas(sheet);
-            for (int i = 0; i < 10; i++) {
-                SystemClock.sleep(200);
-                Bitmap frame = game.frame();
-                try {
-                    game.requireGame();
-                    canvas.drawBitmap(frame, new android.graphics.Rect(0,285,240,375),
-                            new android.graphics.Rect(0,90*i,240,90*(i+1)), null);
-                } finally {
-                    frame.recycle();
-                }
+    private String readResult(TouchGame game, CatchSheet sheet) throws Exception {
+        for (int i = 0; i < 10; i++) {
+            SystemClock.sleep(200);
+            Bitmap frame = game.frame();
+            try {
+                game.requireGame();
+                sheet.add(frame);
+            } finally {
+                frame.recycle();
             }
-            File path = new File(getTargetContext().getCacheDir(), "coastal.png");
-            try (FileOutputStream output = new FileOutputStream(path)) {
-                if (!sheet.compress(Bitmap.CompressFormat.PNG, 100, output)) {
-                    throw new java.io.IOException("Could not write result");
-                }
-            }
-            report("cache/coastal.png");
-        } finally {
-            sheet.recycle();
         }
+        if ("yes".equals(args.getString("evidence"))) {
+            sheet.save(new File(getTargetContext().getCacheDir(), "coastal.png"));
+            report("cache/coastal.png");
+        }
+        try (CatchReader reader = new CatchReader(getTargetContext().getAssets())) {
+            return sheet.read(reader);
+        }
+    }
+
+    private String replayCatches() throws Exception {
+        File dir = new File(getTargetContext().getFilesDir(), "coastal-frames");
+        File[] files = dir.listFiles((d, name) -> name.endsWith(".png"));
+        if (files == null || files.length == 0) throw new IllegalArgumentException("Missing toast sheets");
+        Arrays.sort(files);
+        try (CatchReader reader = new CatchReader(getTargetContext().getAssets())) {
+            for (File file : files) {
+                Bitmap image = BitmapFactory.decodeFile(file.getAbsolutePath());
+                if (image == null) throw new IllegalArgumentException(file.getName());
+                try {
+                    report(file.getName() + " catch=" + reader.read(image));
+                } finally {
+                    image.recycle();
+                }
+            }
+        }
+        return files.length + " sheets";
     }
 }

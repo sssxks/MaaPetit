@@ -88,13 +88,13 @@ public final class CoastalModels implements AutoCloseable {
         }
     }
 
-    public synchronized String detect(Bitmap frame) throws OrtException, JSONException {
+    public synchronized JSONObject detect(Bitmap frame) throws OrtException, JSONException {
         if (closed) throw new IllegalStateException("CoastalModels closed");
         if (frame.getWidth() != 1280 || frame.getHeight() != 576)
             throw new IllegalArgumentException("Expected a 1280x576 frame");
         canvas.drawBitmap(frame, SOURCE, VIEW, filter);
         scene.getPixels(pixels, 0, W, 0, 0, W, H);
-        return new JSONObject().put("fish", detectFish()).put("reticle", detectReticle()).toString();
+        return new JSONObject().put("fish", detectFish()).put("reticle", detectReticle());
     }
 
     private static int channel(int color, int shift) {
