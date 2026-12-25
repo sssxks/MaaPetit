@@ -12,7 +12,7 @@ from maa.custom_action import CustomAction
 from maapetit._native import (
     PlacementError as PlacementError, align_to_corners as align_to_corners, corner_indices as corner_indices,
     MAX_PREVIEW_RETRIES, UnreadablePreview, place_flower,
-    Target as Target, MAX_PLACEMENT_SIDE, plan_flowers,
+    Target as Target, MAX_PLACEMENT_SIDE, plan_flowers, select_flower,
     DRAG_BOTTOM, DRAG_SIDE, DRAG_TOP, HEADER_BOTTOM,
     can_preview, clear_of_controls, drag_point as drag_point, flower_inventory,
     layout_points as layout_points, over_load_meter as over_load_meter, reachable, same_tile,
@@ -38,11 +38,8 @@ class TilePreview:
 
 
 def inventory_counts(stacks, required: Mapping[str, int] | None = None):
-    readings = (
-        (stack.name, stack.bud, stack.count)
-        for stack in stacks if required is None or stack.name in required
-    )
-    return flower_inventory(readings, list(required.items()) if required is not None else [])
+    readings = ((stack.name, stack.bud, stack.count) for stack in stacks)
+    return flower_inventory(readings, list(required.items()) if required is not None else None)
 
 
 MAX_TAB_RETRIES = 2
@@ -676,15 +673,12 @@ class FlowerPlacement:
         self.log(f"已识别 {len(stock)} 种花色，共 {sum(stock.values())} 株。")
 
     def find_stack(self, pending: Collection[Target], frame) -> Stack:
-        wanted = dict.fromkeys(t.name for t in pending)
+        wanted = list(dict.fromkeys(t.name for t in pending))
         for page in self.pages(frame, wanted=wanted):
-            available = {}
-            for stack in self.page_stacks(page):
-                if stack.count:
-                    available.setdefault(stack.name, stack)
-            for name in wanted:
-                if name in available:
-                    return available[name]
+            stacks = self.page_stacks(page)
+            index = select_flower(wanted, [(s.name, s.count) for s in stacks])
+            if index is not None:
+                return stacks[index]
         target = next(iter(pending))
         raise PlacementError(f"摆到{target.label}时未找到可用的{target.name}，请检查仓库数量。")
 

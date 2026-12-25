@@ -5,7 +5,7 @@ mod plan;
 use petit_flower::grid::{Point, Shape};
 use std::collections::HashMap;
 
-use petit_flower::Inventory;
+use petit_flower::inventory::{self, Inventory};
 use pyo3::{
     exceptions::PyException,
     prelude::*,
@@ -17,9 +17,9 @@ pyo3::create_exception!(_native, PlacementError, PyException);
 #[pyfunction]
 fn flower_inventory<'py>(
     stacks: &Bound<'py, PyAny>,
-    required: Vec<(String, u64)>,
+    required: Option<Vec<(String, u64)>>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let mut inventory = Inventory::default();
+    let mut inventory = Inventory::new(required.as_deref());
     for item in stacks.try_iter()? {
         let (name, bud, count) = item?.extract()?;
         inventory
@@ -27,9 +27,14 @@ fn flower_inventory<'py>(
             .map_err(PlacementError::new_err)?;
     }
     inventory
-        .totals(&required)
+        .totals()
         .map_err(PlacementError::new_err)?
         .into_py_dict(stacks.py())
+}
+
+#[pyfunction]
+fn select_flower(wanted: Vec<String>, page: Vec<(String, Option<u32>)>) -> Option<usize> {
+    inventory::select(wanted.iter().map(String::as_str), &page)
 }
 
 #[pyfunction]
@@ -55,6 +60,7 @@ fn align_to_corners(
 
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(select_flower, m)?)?;
     grid::register(m)?;
     plan::register(m)?;
     placement::register(m)?;
