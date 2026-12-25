@@ -295,3 +295,76 @@ pub unsafe extern "C" fn maapetit_run_result_v1(
     unsafe { ptr::copy_nonoverlapping(json.as_ptr(), out, json.len()) };
     json.len() as i32
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn patrol_keeps_confirmed_fish_when_the_game_loses_focus() {
+        let run = maapetit_run_patrol_v2(0, 12, 720, 1);
+        assert!(!run.is_null());
+        let pixels = vec![0; 1280 * 576 * 4];
+        let mut mask = vec![0; 320 * 192];
+        mask[..320 * 84].fill(1);
+        let center = [640., 240.];
+        let mut out = [0; 8];
+        // SAFETY: the handle is exclusively owned until free, all slices
+        // below stay live and their lengths are passed in the ABI's units.
+        unsafe {
+            for (time, flags, held, elapsed, command) in [
+                (0, 17, 0, 0, 0),       // first sighting
+                (400, 17, 0, 0, 1),     // swipe to face fish
+                (1600, 17, 0, 0, 2),    // aim
+                (2800, 48, 1, 1200, 4), // release
+                (9000, 66, 0, 6200, 5), // bite with line out
+                (11100, 0, 1, 2100, 4), // no reel animation
+            ] {
+                assert_eq!(
+                    maapetit_run_frame_v1(
+                        run,
+                        time,
+                        flags,
+                        held,
+                        elapsed,
+                        pixels.as_ptr(),
+                        pixels.len() as u32,
+                        mask.as_ptr(),
+                        mask.len() as u32,
+                        center.as_ptr(),
+                        1,
+                        out.as_mut_ptr(),
+                    ),
+                    0
+                );
+                assert_eq!(out[0], command, "at {time} ms");
+            }
+            let fish = "黄脚立";
+            assert_eq!(
+                maapetit_run_landed_v1(
+                    run,
+                    14000,
+                    fish.as_ptr(),
+                    fish.len() as u32,
+                    out.as_mut_ptr()
+                ),
+                0
+            );
+            assert_eq!(maapetit_run_request_v1(run), 0);
+            maapetit_run_interrupt_v1(run);
+            assert_eq!(maapetit_run_request_v1(run), 5);
+            let mut buf = [0; 256];
+            assert_eq!(maapetit_run_result_v1(run, buf.as_mut_ptr(), 1), -1);
+            let len = maapetit_run_result_v1(run, buf.as_mut_ptr(), buf.len() as u32);
+            maapetit_run_free_v1(run);
+            let report: serde_json::Value = serde_json::from_slice(&buf[..len as usize]).unwrap();
+            assert_eq!(
+                report,
+                serde_json::json!({
+                    "reason": "interrupted", "attempts": 1, "bites": 1,
+                    "catches": [fish], "meal_requests": 0
+                })
+            );
+        }
+    }
+}
