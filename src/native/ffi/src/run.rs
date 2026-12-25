@@ -2,7 +2,7 @@
 use petit_hud::navigation::{self, Gesture, Terrain};
 use petit_task::{
     coastal::{Action, Observation},
-    coastal_run::{Command, End, Mode, PatrolLimits, Request, Run},
+    coastal_run::{Command, End, Gear, Mode, PatrolLimits, Request, Run, Scan},
     patrol::Shore,
 };
 use std::{ptr, slice};
@@ -29,10 +29,22 @@ impl Session {
             pier: s.pier,
         });
         let target = petit_hud::targets::nearest(mask, fish);
-        let exhausted = ready && petit_hud::fishing::exhausted(pixels);
-        let command = self
-            .task
-            .scan(now, ready, shore, target, stalled, exhausted)?;
+        let gear = if !ready {
+            Gear::Unavailable
+        } else if petit_hud::fishing::exhausted(pixels) {
+            Gear::Exhausted
+        } else {
+            Gear::Ready
+        };
+        let command = self.task.scan(
+            now,
+            Scan {
+                gear,
+                shore,
+                target,
+                stalled,
+            },
+        )?;
         self.walked = matches!(command, Command::Walk(..));
         Some(command)
     }

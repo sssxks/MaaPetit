@@ -47,6 +47,21 @@ pub enum End {
     Rod(Action),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gear {
+    Unavailable,
+    Ready,
+    Exhausted,
+}
+
+pub struct Scan {
+    pub gear: Gear,
+    pub shore: Option<Shore>,
+    /// Reachable open-water target in normalized viewport coordinates.
+    pub target: Option<[f32; 2]>,
+    pub stalled: bool,
+}
+
 enum Phase {
     Searching,
     Reacquire { lock: TargetLock, remaining: u8 },
@@ -178,17 +193,14 @@ impl Run {
         self.meals_requested
     }
 
-    /// Coordinates are normalized to the model viewport. The adapter supplies
-    /// a reachable open-water target if there is one.
-    pub fn scan(
-        &mut self,
-        now: u64,
-        ready: bool,
-        shore: Option<Shore>,
-        target: Option<[f32; 2]>,
-        stalled: bool,
-        exhausted: bool,
-    ) -> Option<Command> {
+    pub fn scan(&mut self, now: u64, scan: Scan) -> Option<Command> {
+        let Scan {
+            gear,
+            shore,
+            target,
+            stalled,
+        } = scan;
+        let ready = gear == Gear::Ready;
         if !matches!(self.phase, Phase::Searching | Phase::Reacquire { .. }) {
             return None;
         }
@@ -198,18 +210,18 @@ impl Run {
         // The shortcut may be hidden during the eating animation. Never
         // spend again if the first tap left an empty meter on screen.
         match self.energy {
-            Energy::Recovering(start) if !ready || exhausted => {
+            Energy::Recovering(start) if !ready => {
                 return Some(if now.saturating_sub(start) < 5500 {
                     Command::Settle
                 } else {
                     self.stop(End::Exhausted)
                 });
             }
-            Energy::Normal if ready && exhausted => {
+            Energy::Normal if gear == Gear::Exhausted => {
                 self.energy = Energy::CheckEmpty;
                 return Some(Command::Settle);
             }
-            Energy::CheckEmpty if ready && exhausted => {
+            Energy::CheckEmpty if gear == Gear::Exhausted => {
                 if self.meals_left == 0 {
                     return Some(self.stop(End::Exhausted));
                 }
@@ -383,15 +395,16 @@ mod tests {
     fn scan(run: &mut Run, t: u64) -> Command {
         run.scan(
             t,
-            true,
-            Some(Shore {
-                normal: [0., -1.],
-                distance: 0.15,
-                pier: false,
-            }),
-            Some(POINT),
-            false,
-            false,
+            Scan {
+                gear: Gear::Ready,
+                shore: Some(Shore {
+                    normal: [0., -1.],
+                    distance: 0.15,
+                    pier: false,
+                }),
+                target: Some(POINT),
+                stalled: false,
+            },
         )
         .unwrap()
     }
@@ -510,7 +523,17 @@ mod tests {
 
     #[test]
     fn food_is_opt_in_bounded_and_not_repeated_after_a_failed_tap() {
-        let empty = |run: &mut Run, now| run.scan(now, true, None, None, false, true);
+        let empty = |run: &mut Run, now| {
+            run.scan(
+                now,
+                Scan {
+                    gear: Gear::Exhausted,
+                    shore: None,
+                    target: None,
+                    stalled: false,
+                },
+            )
+        };
         let mut run = Run::new(Mode::Patrol, 0);
         assert_eq!(empty(&mut run, 0), Some(Command::Settle));
         assert_eq!(empty(&mut run, 400), Some(Command::Stop));

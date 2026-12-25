@@ -3,7 +3,7 @@
 //! and the last input timestamp is approximated by its dispatch time.
 use petit_task::{
     coastal::Observation,
-    coastal_run::{Command::*, End, Mode, Request, Run},
+    coastal_run::{Command::*, End, Gear, Mode, Request, Run, Scan},
     patrol::Shore,
 };
 
@@ -21,7 +21,15 @@ fn three_cast_shoreline_with_two_tension_releases() {
                 pier: false,
             };
             let got = run
-                .scan($t, true, Some(shore), $fish, false, false)
+                .scan(
+                    $t,
+                    Scan {
+                        gear: Gear::Ready,
+                        shore: Some(shore),
+                        target: $fish,
+                        stalled: false,
+                    },
+                )
                 .unwrap();
             match (got, $expect) {
                 (Walk([x, y], false), Walk([a, b], false)) => {
