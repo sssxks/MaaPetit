@@ -1,4 +1,4 @@
-use petit_task::desktop_navigation::{
+use petit_game::pc::steering::{
     self, Bend, Course, LandmarkMatch, Pace, Progress, StraightTicks, Turn, Water,
 };
 use pyo3::prelude::*;
@@ -34,11 +34,15 @@ fn patrol_motion_stall(
     coast_ahead: bool,
     following_pier: bool,
 ) -> (u32, bool) {
-    desktop_navigation::motion_stall(previous, motion, coast_ahead, following_pier)
+    steering::motion_stall(previous, motion, coast_ahead, following_pier)
 }
 
 #[pyfunction]
 #[pyo3(signature = (ocean_left, error_px, previous_px, *, legacy=false, front_ocean_ratio=0.0, corridor_ratio=0.0, ahead_x_px=None, side_x_px=None))]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Expose named Python keywords and group them into typed steering observations at the boundary"
+)]
 fn patrol_shoreline_turn(
     ocean_left: bool,
     error_px: f64,
@@ -91,6 +95,10 @@ fn patrol_nudge_budget(
 
 #[pyfunction]
 #[pyo3(signature = (*, ocean_ratio, corridor_ratio, straight_ticks, running, can_run, pier_seen=false, bypassing_pier=false, always=false, error_px=None, contour=None, includes_current=false))]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Expose named Python keywords and group them into typed steering observations at the boundary"
+)]
 fn patrol_sprint(
     ocean_ratio: f64,
     corridor_ratio: f64,

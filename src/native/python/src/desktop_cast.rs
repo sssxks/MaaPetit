@@ -1,4 +1,4 @@
-use petit_task::desktop_cast::{Escape, Verify};
+use petit_game::pc::verification::{Escape, Verify};
 use petit_task::target::{Action, Outcome, Reporting, Target};
 use pyo3::{exceptions::PyValueError, prelude::*};
 

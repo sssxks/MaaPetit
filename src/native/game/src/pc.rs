@@ -1,4 +1,7 @@
 //! Desktop patrol detections use the center-cropped 1280 x 720 reference view.
+pub mod steering;
+pub mod verification;
+
 use petit_task::patrol::TargetLock;
 
 #[derive(Default)]
