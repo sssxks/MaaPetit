@@ -125,6 +125,12 @@ impl Patrol {
             };
         }
         self.turns = 0;
+        if fish.is_none() && !stalled && !shore.pier && self.target.pending() {
+            self.target.miss();
+            if self.target.pending() {
+                return Observe;
+            }
+        }
         if !self.leave_spot
             && let Some(point) = fish
         {
@@ -185,6 +191,25 @@ mod tests {
             distance: 0.15,
             pier: false,
         })
+    }
+
+    #[test]
+    fn tolerate_one_missing_detection_only_while_stationary() {
+        let mut p = Patrol::default();
+        let fish = Some([0.5, 0.2]);
+        assert_eq!(p.next(true, coast(), fish, false), Observe);
+        assert_eq!(p.next(true, coast(), None, false), Observe);
+        assert_eq!(p.next(true, coast(), fish, false), Cast([0.5, 0.2]));
+        assert!(matches!(p.next(true, coast(), fish, false), Walk { .. }));
+        assert_eq!(p.next(true, coast(), fish, false), Observe);
+        assert_eq!(p.next(true, coast(), None, false), Observe);
+        assert!(matches!(p.next(true, coast(), None, false), Walk { .. }));
+        assert_eq!(p.next(true, coast(), fish, false), Observe);
+        assert!(matches!(
+            p.next(true, coast(), None, true),
+            Walk { short: true, .. }
+        ));
+        assert_eq!(p.next(true, coast(), fish, false), Observe);
     }
 
     #[test]
