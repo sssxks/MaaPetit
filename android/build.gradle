@@ -16,6 +16,15 @@ def stageAgent = tasks.register('stageAgent', Copy) {
     into libs.map { it.dir('arm64-v8a') }
 }
 
+def atlas = layout.buildDirectory.dir('generated/flowerAtlas')
+def exportAtlas = tasks.register('exportAtlas', Exec) {
+    def exporter = new File(nativeRoot, 'ffi/examples/export_atlas.py')
+    def data = file('../resource/data')
+    inputs.files exporter, new File(data, 'flower_inventory.npz'), new File(data, 'flower_ui.npz')
+    outputs.dir atlas
+    commandLine 'uv', 'run', '--python', '3.12', '--script', exporter, data, atlas.get().asFile
+}
+
 android {
     namespace 'org.maapetit.agent'
     compileSdk 35
@@ -35,11 +44,12 @@ android {
     sourceSets.main {
         java.srcDir '../src/native/ffi/examples'
         jniLibs.srcDir libs
+        assets.srcDir atlas
     }
     packaging { jniLibs.keepDebugSymbols += '**/*.so' }
 }
 
-preBuild.dependsOn stageAgent
+preBuild.dependsOn stageAgent, exportAtlas
 
 dependencies {
     implementation 'net.java.dev.jna:jna:5.17.0@aar'
