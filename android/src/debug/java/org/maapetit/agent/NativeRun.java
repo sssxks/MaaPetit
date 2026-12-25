@@ -15,6 +15,7 @@ final class NativeRun implements AutoCloseable {
         Pointer maapetit_run_new_v1(int patrol, long now);
         int maapetit_run_validate_patrol_v2(int casts, int seconds, int meals);
         Pointer maapetit_run_patrol_v2(long now, int casts, int seconds, int meals);
+        void maapetit_run_interrupt_v1(Pointer p);
         void maapetit_run_free_v1(Pointer p);
         int maapetit_run_request_v1(Pointer p);
         int maapetit_run_frame_v1(Pointer p, long now, int flags, int held, long since,
@@ -87,6 +88,8 @@ final class NativeRun implements AutoCloseable {
         if (out[1] > 0) game.delay(out[1]);
     }
 
+    void interrupt() { API.maapetit_run_interrupt_v1(handle); }
+
     String result(boolean patrol) throws Exception {
         byte[] json = new byte[8192];
         int n = API.maapetit_run_result_v1(handle, json, json.length);
@@ -95,6 +98,7 @@ final class NativeRun implements AutoCloseable {
         var fish = result.getJSONArray("catches");
         String reason = switch (result.getString("reason")) {
             case "complete" -> "完成巡逻";
+            case "interrupted" -> "游戏已离开前台，已停止";
             case "deadline" -> "已到时间";
             case "lost" -> "未找到海岸";
             case "blocked" -> "通行受阻";

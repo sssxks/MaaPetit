@@ -18,8 +18,20 @@ final class TouchGame extends CastSession {
         return root != null && "com.HoYoverse.Planet".equals(String.valueOf(root.getPackageName()));
     }
 
+    static final class LostFocus extends IllegalStateException {
+        LostFocus() { super("请将星布谷地切到前台"); }
+    }
+
     void requireGame() {
-        if (!inForeground()) throw new IllegalStateException("请将星布谷地切到前台");
+        AccessibilityNodeInfo root = ui.getRootInActiveWindow();
+        // An accessibility snapshot may be absent during a window transition.
+        // Wait without injecting input. A known foreign package stops immediately.
+        for (int i = 0; root == null && i < 3; i++) {
+            SystemClock.sleep(50);
+            root = ui.getRootInActiveWindow();
+        }
+        if (root == null || !"com.HoYoverse.Planet".equals(String.valueOf(root.getPackageName())))
+            throw new LostFocus();
     }
 
     @Override void beforeCast(CoastalCore core) {

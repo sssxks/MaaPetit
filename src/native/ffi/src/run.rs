@@ -242,6 +242,16 @@ pub unsafe extern "C" fn maapetit_run_landed_v1(
 }
 
 /// # Safety
+/// Pass a live, exclusively borrowed handle. Release any active input in the host.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_run_interrupt_v1(p: *mut Session) {
+    // SAFETY: caller grants exclusive access to the session for this call.
+    if let Some(s) = unsafe { p.as_mut() } {
+        s.task.interrupt();
+    }
+}
+
+/// # Safety
 /// Live handle and capacity writable bytes not aliasing the handle.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn maapetit_run_result_v1(
@@ -263,6 +273,7 @@ pub unsafe extern "C" fn maapetit_run_result_v1(
         End::LostCoast => "lost",
         End::Blocked => "blocked",
         End::Exhausted => "exhausted",
+        End::Interrupted => "interrupted",
         End::Rod(Action::NotReady) => "not_ready",
         End::Rod(Action::NoFish) => "no_fish",
         End::Rod(Action::NoBite) => "no_bite",

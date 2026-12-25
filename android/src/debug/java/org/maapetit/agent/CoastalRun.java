@@ -175,44 +175,54 @@ public final class CoastalRun extends Instrumentation {
             NativeRun.Patrol patrol) throws Exception {
         long start = game.now();
         try (var task = new NativeRun(patrol, start); var sheet = new CatchSheet()) {
-            NativeRun.Input previous = null;
-            NativeRun.Request lastRequest = null;
-            int lastFlags = -1;
-            while (true) {
-                var request = task.request();
-                if (request == NativeRun.Request.DONE) return task.result(mask != null);
-                if (request == NativeRun.Request.EVIDENCE) {
-                    String name = readResult(game, sheet);
-                    sheet.reset();
-                    report((game.now()-start) + "ms EVIDENCE " + name);
-                    task.dispatch(task.evidence(game.now(), name), game, core, null);
-                    continue;
-                }
-                boolean scan = request == NativeRun.Request.SCAN;
-                Bitmap frame = game.frame();
-                int flags;
-                CoastalModels.Detection scene;
-                byte[] map;
-                try {
-                    if (request == NativeRun.Request.REEL) sheet.early(frame, game.now());
-                    flags = core.observe(frame);
-                    map = scan ? mask.segment(core) : null;
-                    scene = scan || request == NativeRun.Request.AIM ? models.detect(core) : null;
-                } finally {
-                    frame.recycle();
-                }
-                if (scene != null && !scene.fish().isEmpty()) flags |= CoastalCore.FISH;
-                if (scene != null && CoastalCore.aligned(scene)) flags |= CoastalCore.HIT;
-                var input = task.frame(game, flags, scan ? core.pixels() : null, map, scene);
-                if (input != previous || request != lastRequest || flags != lastFlags || scene != null) {
-                    report((game.now()-start) + "ms " + request + " " + input + " flags=" + flags +
-                            (scene == null ? "" : " " + scene.json()));
-                    previous = input;
-                    lastRequest = request;
-                    lastFlags = flags;
-                }
-                task.dispatch(input, game, core, scene);
+            try {
+                return execute(game, core, models, mask, task, sheet, start);
+            } catch (TouchGame.LostFocus stopped) {
+                task.interrupt();
+                return task.result(patrol != null);
             }
+        }
+    }
+
+    private String execute(CastSession game, CoastalCore core, CoastalModels models, CoastMask mask,
+            NativeRun task, CatchSheet sheet, long start) throws Exception {
+        NativeRun.Input previous = null;
+        NativeRun.Request lastRequest = null;
+        int lastFlags = -1;
+        while (true) {
+            var request = task.request();
+            if (request == NativeRun.Request.DONE) return task.result(mask != null);
+            if (request == NativeRun.Request.EVIDENCE) {
+                String name = readResult(game, sheet);
+                sheet.reset();
+                report((game.now()-start) + "ms EVIDENCE " + name);
+                task.dispatch(task.evidence(game.now(), name), game, core, null);
+                continue;
+            }
+            boolean scan = request == NativeRun.Request.SCAN;
+            Bitmap frame = game.frame();
+            int flags;
+            CoastalModels.Detection scene;
+            byte[] map;
+            try {
+                if (request == NativeRun.Request.REEL) sheet.early(frame, game.now());
+                flags = core.observe(frame);
+                map = scan ? mask.segment(core) : null;
+                scene = scan || request == NativeRun.Request.AIM ? models.detect(core) : null;
+            } finally {
+                frame.recycle();
+            }
+            if (scene != null && !scene.fish().isEmpty()) flags |= CoastalCore.FISH;
+            if (scene != null && CoastalCore.aligned(scene)) flags |= CoastalCore.HIT;
+            var input = task.frame(game, flags, scan ? core.pixels() : null, map, scene);
+            if (input != previous || request != lastRequest || flags != lastFlags || scene != null) {
+                report((game.now()-start) + "ms " + request + " " + input + " flags=" + flags +
+                        (scene == null ? "" : " " + scene.json()));
+                previous = input;
+                lastRequest = request;
+                lastFlags = flags;
+            }
+            task.dispatch(input, game, core, scene);
         }
     }
 

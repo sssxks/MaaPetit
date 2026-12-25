@@ -44,6 +44,7 @@ pub enum End {
     LostCoast,
     Blocked,
     Exhausted,
+    Interrupted,
     Rod(Action),
 }
 
@@ -199,6 +200,14 @@ impl Run {
     fn stop(&mut self, reason: End) -> Command {
         self.phase = Phase::Stopped(reason);
         Command::Stop
+    }
+
+    /// The host lost the game or received cancellation. Preserve evidence
+    /// already recorded and make every subsequent observation inert.
+    pub fn interrupt(&mut self) {
+        if self.request() != Request::Done {
+            self.stop(End::Interrupted);
+        }
     }
 
     pub fn meal_requests(&self) -> u8 {
@@ -567,6 +576,22 @@ mod tests {
         assert_eq!(empty(&mut run, 6000), Some(Command::Stop));
         assert_eq!(run.meal_requests(), 1);
         assert_eq!(run.summary().unwrap().0, End::Exhausted);
+    }
+
+    #[test]
+    fn interruption_keeps_confirmed_catches_and_rejects_late_frames() {
+        let mut run = Run::new(Mode::Patrol, 0);
+        face(&mut run, 0);
+        hook(&mut run, 3);
+        run.landed(5000, Some("红衫鱼".into()));
+        run.interrupt();
+        run.interrupt();
+        assert_eq!(run.request(), Request::Done);
+        assert!(run.landed(6000, Some("银鲳".into())).is_none());
+        let (reason, attempts, fish) = run.summary().unwrap();
+        assert_eq!(reason, End::Interrupted);
+        assert_eq!(attempts, 1);
+        assert_eq!(fish, ["红衫鱼"]);
     }
 
     #[test]
