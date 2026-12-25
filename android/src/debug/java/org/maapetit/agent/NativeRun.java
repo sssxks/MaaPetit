@@ -116,7 +116,7 @@ final class NativeRun implements AutoCloseable {
         var names = new java.util.ArrayList<String>();
         for (int i = 0; i < fish.length(); i++) names.add(fish.getString(i));
         int meals = result.getInt("meal_requests");
-        return reason + (meals == 0 ? "" : "，点击快捷食物 " + meals + " 次") + "，尝试 " + result.getInt("attempts") + " 竿，确认 " + fish.length() + " 条" +
+        return reason + (meals == 0 ? "" : "，点击快捷食物 " + meals + " 次") + "，尝试 " + result.getInt("attempts") + " 竿，咬钩 " + result.getInt("bites") + " 次，确认 " + fish.length() + " 条" +
                 (names.isEmpty() ? "" : "（" + String.join("、", names) + "）");
     }
 

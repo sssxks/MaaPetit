@@ -134,18 +134,24 @@ enum Energy {
     Recovering(u64),
 }
 
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct Report {
+    pub attempts: u8,
+    pub bites: u8,
+    pub catches: Vec<String>,
+    pub meal_requests: u8,
+}
+
 pub struct Run {
+    report: Report,
     energy: Energy,
     meals_left: u8,
-    meals_requested: u8,
     max_casts: u8,
     mode: Mode,
     deadline: u64,
     patrol: Patrol,
     target: Target,
     phase: Phase,
-    attempts: u8,
-    catches: Vec<String>,
 }
 
 impl Run {
@@ -163,7 +169,7 @@ impl Run {
             max_casts: limits.casts,
             energy: Energy::Normal,
             meals_left: limits.meals,
-            meals_requested: 0,
+            report: Report::default(),
             deadline: now.saturating_add(u64::from(limits.seconds) * 1000),
             patrol: Patrol::default(),
             target: Target::new(false, Reporting::Summary),
@@ -171,8 +177,6 @@ impl Run {
                 Mode::Single => Phase::Fishing(Cast::Idle),
                 Mode::Patrol => Phase::Searching,
             },
-            attempts: 0,
-            catches: Vec::new(),
         }
     }
 
@@ -189,9 +193,9 @@ impl Run {
         }
     }
 
-    pub fn summary(&self) -> Option<(End, u8, &[String])> {
+    pub fn summary(&self) -> Option<(End, &Report)> {
         if let Phase::Stopped(reason) = self.phase {
-            Some((reason, self.attempts, &self.catches))
+            Some((reason, &self.report))
         } else {
             None
         }
@@ -208,10 +212,6 @@ impl Run {
         if self.request() != Request::Done {
             self.stop(End::Interrupted);
         }
-    }
-
-    pub fn meal_requests(&self) -> u8 {
-        self.meals_requested
     }
 
     pub fn select_target(&self, candidates: impl Iterator<Item = [f32; 2]>) -> Option<[f32; 2]> {
@@ -256,7 +256,7 @@ impl Run {
                     return Some(self.stop(End::Exhausted));
                 }
                 self.meals_left -= 1;
-                self.meals_requested += 1;
+                self.report.meal_requests += 1;
                 self.energy = Energy::Recovering(now);
                 return Some(Command::Eat);
             }
@@ -340,10 +340,14 @@ impl Run {
         if matches!(cast, Cast::Idle) && now >= self.deadline {
             return Some(self.stop(End::Deadline));
         }
+        let waiting = matches!(cast, Cast::Waiting { .. });
         let action = cast.step(now, obs, held, since_input);
+        if waiting && action == Action::Hold {
+            self.report.bites += 1;
+        }
         Some(match action {
             Action::Aim => {
-                self.attempts += 1;
+                self.report.attempts += 1;
                 Command::Aim
             }
             Action::Adjust => Command::Adjust,
@@ -389,7 +393,7 @@ impl Run {
         };
         let command = self.finish_target(now, outcome)?;
         if let Some(name) = name {
-            self.catches.push(name);
+            self.report.catches.push(name);
         }
         Some(command)
     }
@@ -407,7 +411,7 @@ impl Run {
     }
 
     fn resume(&mut self, now: u64) -> Command {
-        if self.mode == Mode::Single || self.attempts >= self.max_casts {
+        if self.mode == Mode::Single || self.report.attempts >= self.max_casts {
             return self.stop(End::Complete);
         }
         if now >= self.deadline {
@@ -526,7 +530,16 @@ mod tests {
                 assert!(matches!(scan(&mut run, 33500), Command::Walk(..)));
             } else {
                 assert_eq!(run.frame(28600, line(), false, 0), Some(Command::Stop));
-                assert_eq!(run.summary(), Some((End::Rod(Action::NoBite), 1, &[][..])));
+                assert_eq!(
+                    run.summary(),
+                    Some((
+                        End::Rod(Action::NoBite),
+                        &Report {
+                            attempts: 1,
+                            ..Report::default()
+                        }
+                    ))
+                );
             }
         }
     }
@@ -548,7 +561,16 @@ mod tests {
         );
         assert_eq!(run.frame(720, line(), false, 0), Some(Command::Settle));
         assert_eq!(run.frame(1800, line(), false, 0), Some(Command::Stop));
-        assert_eq!(run.summary(), Some((End::Rod(Action::NoBite), 0, &[][..])));
+        assert_eq!(
+            run.summary(),
+            Some((
+                End::Rod(Action::NoBite),
+                &Report {
+                    attempts: 0,
+                    ..Report::default()
+                }
+            ))
+        );
     }
 
     #[test]
@@ -567,14 +589,14 @@ mod tests {
         let mut run = Run::new(Mode::Patrol, 0);
         assert_eq!(empty(&mut run, 0), Some(Command::Settle));
         assert_eq!(empty(&mut run, 400), Some(Command::Stop));
-        assert_eq!(run.meal_requests(), 0);
+        assert_eq!(run.report.meal_requests, 0);
         assert!(PatrolLimits::default().with_meals(9).is_none());
         let mut run = Run::patrol(0, PatrolLimits::default().with_meals(2).unwrap());
         assert_eq!(empty(&mut run, 0), Some(Command::Settle));
         assert_eq!(empty(&mut run, 400), Some(Command::Eat));
         assert_eq!(empty(&mut run, 3000), Some(Command::Settle));
         assert_eq!(empty(&mut run, 6000), Some(Command::Stop));
-        assert_eq!(run.meal_requests(), 1);
+        assert_eq!(run.report.meal_requests, 1);
         assert_eq!(run.summary().unwrap().0, End::Exhausted);
     }
 
@@ -588,10 +610,10 @@ mod tests {
         run.interrupt();
         assert_eq!(run.request(), Request::Done);
         assert!(run.landed(6000, Some("银鲳".into())).is_none());
-        let (reason, attempts, fish) = run.summary().unwrap();
+        let (reason, report) = run.summary().unwrap();
         assert_eq!(reason, End::Interrupted);
-        assert_eq!(attempts, 1);
-        assert_eq!(fish, ["红衫鱼"]);
+        assert_eq!((report.attempts, report.bites), (1, 1));
+        assert_eq!(report.catches, ["红衫鱼"]);
     }
 
     #[test]
@@ -614,7 +636,17 @@ mod tests {
             hook(&mut run, t + 3);
             run.landed(t + 5000, None).unwrap();
         }
-        assert_eq!(run.summary(), Some((End::Complete, 12, &[][..])));
+        assert_eq!(
+            run.summary(),
+            Some((
+                End::Complete,
+                &Report {
+                    attempts: 12,
+                    bites: 12,
+                    ..Report::default()
+                }
+            ))
+        );
     }
 
     #[test]
@@ -630,9 +662,9 @@ mod tests {
             run.landed(t + 5000, name.map(String::from)).unwrap();
             assert_eq!(run.landed(t + 5100, Some("duplicate".into())), None);
         }
-        let (end, n, catches) = run.summary().unwrap();
-        assert_eq!((end, n), (End::Complete, 3));
-        assert_eq!(catches, ["鲑鱼", "银鲳"]);
+        let (end, report) = run.summary().unwrap();
+        assert_eq!((end, report.attempts, report.bites), (End::Complete, 3, 3));
+        assert_eq!(report.catches, ["鲑鱼", "银鲳"]);
         assert_eq!(run.request(), Request::Done);
     }
 
@@ -644,7 +676,7 @@ mod tests {
             run.frame(180000, Observation::default(), false, 0),
             Some(Command::Stop)
         );
-        assert_eq!(run.summary().unwrap().1, 0);
+        assert_eq!(run.summary().unwrap().1.attempts, 0);
         let mut run = Run::new(Mode::Patrol, 0);
         face(&mut run, 179500);
         hook(&mut run, 179600);

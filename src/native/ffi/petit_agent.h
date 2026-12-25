@@ -119,8 +119,9 @@ int32_t maapetit_run_frame_v1(petit_run *run, uint64_t now, uint32_t flags,
 /* EVIDENCE: confirmed UTF-8 name up to 256 bytes or zero bytes if unconfirmed. */
 int32_t maapetit_run_landed_v1(petit_run *run, uint64_t now, const uint8_t *name,
     uint32_t len, int32_t out[8]);
-/* DONE: byte count of UTF-8 JSON without NUL (reason, attempts, catches). */
+/* Stop without discarding confirmed catches. Host must cancel any active input. */
 void maapetit_run_interrupt_v1(petit_run *run);
+/* DONE: byte count of UTF-8 JSON without NUL (reason, attempts, bites, catches, meal_requests). */
 int32_t maapetit_run_result_v1(const petit_run *run, uint8_t *out, uint32_t capacity);
 void maapetit_run_free_v1(petit_run *run);
 

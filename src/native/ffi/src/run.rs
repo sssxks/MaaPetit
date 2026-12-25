@@ -264,7 +264,7 @@ pub unsafe extern "C" fn maapetit_run_result_v1(
     }
     // SAFETY: immutable access for the duration of this call.
     let task = &unsafe { &*p }.task;
-    let Some((end, attempts, catches)) = task.summary() else {
+    let Some((end, report)) = task.summary() else {
         return -1;
     };
     let reason = match end {
@@ -280,8 +280,14 @@ pub unsafe extern "C" fn maapetit_run_result_v1(
         End::Rod(Action::Cancelled) => "cancelled",
         End::Rod(_) => "timeout",
     };
-    let json =
-        serde_json::json!({"reason":reason,"attempts":attempts,"catches":catches,"meal_requests":task.meal_requests()}).to_string();
+    let json = serde_json::json!({
+        "reason": reason,
+        "attempts": report.attempts,
+        "bites": report.bites,
+        "catches": report.catches,
+        "meal_requests": report.meal_requests
+    })
+    .to_string();
     if json.len() > capacity as usize {
         return -1;
     }

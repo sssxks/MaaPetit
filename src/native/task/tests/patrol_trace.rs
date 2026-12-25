@@ -208,7 +208,7 @@ fn three_cast_shoreline_with_two_tension_releases() {
     assert!(!held);
     assert_eq!(run.landed(changed + 2200, Some("银鲳".into())), Some(Stop));
 
-    let (end, attempts, fish) = run.summary().unwrap();
-    assert_eq!((end, attempts), (End::Complete, 3));
-    assert_eq!(fish, ["鲑鱼", "沙丁鱼", "银鲳"]);
+    let (end, report) = run.summary().unwrap();
+    assert_eq!((end, report.attempts, report.bites), (End::Complete, 3, 3));
+    assert_eq!(report.catches, ["鲑鱼", "沙丁鱼", "银鲳"]);
 }
