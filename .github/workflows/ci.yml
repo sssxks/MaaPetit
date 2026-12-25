@@ -153,6 +153,8 @@ jobs:
           cache-dependency-glob: uv.lock
       - name: Sync locked Python environment
         run: uv sync --frozen
+      - name: Test native agent and host bindings
+        run: uv run --frozen cargo test --manifest-path src/native/Cargo.toml --workspace --locked
       - name: Run ty type check
         run: uv run --frozen ty check
       - name: Report Python condition warnings
