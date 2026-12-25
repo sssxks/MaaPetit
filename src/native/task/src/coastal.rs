@@ -4,6 +4,7 @@ use crate::fishing::{BiteAction, BiteWait, Reel, ReelAction};
 #[derive(Default)]
 pub struct Observation {
     pub ready: bool,
+    pub line_out: bool,
     pub fish: bool,
     pub hit: bool,
     pub bite: bool,

@@ -31,6 +31,7 @@ pub enum Command {
     Hold,
     Rest,
     Release,
+    Retract,
     Stop,
 }
 
@@ -47,6 +48,8 @@ enum Phase {
     Searching,
     Fishing(Cast),
     Landing,
+    CheckLine,
+    Retracting { start: u64 },
     Stopped(End),
 }
 
@@ -118,7 +121,9 @@ impl Run {
         match &self.phase {
             Phase::Searching => Request::Scan,
             Phase::Fishing(Cast::Idle | Cast::Aiming { .. }) => Request::Aim,
-            Phase::Fishing(Cast::Waiting { .. }) => Request::Bite,
+            Phase::CheckLine | Phase::Retracting { .. } | Phase::Fishing(Cast::Waiting { .. }) => {
+                Request::Bite
+            }
             Phase::Fishing(Cast::Reeling { .. }) => Request::Reel,
             Phase::Landing => Request::Evidence,
             Phase::Stopped(_) | Phase::Fishing(Cast::Stopped(_)) => Request::Done,
@@ -175,6 +180,27 @@ impl Run {
         held: bool,
         since_input: u64,
     ) -> Option<Command> {
+        // A missed bite can leave the bobber in the water. Never walk until
+        // the selector returns. Confirm the rod twice before tapping it once.
+        let can_retract = obs.line_out && !obs.bite && !obs.reel && !obs.ready && !held;
+        match self.phase {
+            Phase::CheckLine if can_retract => {
+                self.phase = Phase::Retracting { start: now };
+                return Some(Command::Retract);
+            }
+            Phase::CheckLine | Phase::Retracting { .. }
+                if obs.ready && !held && !obs.reel && !obs.bite =>
+            {
+                return Some(self.resume(now));
+            }
+            Phase::Retracting { start } if now.saturating_sub(start) < 3000 => {
+                return Some(Command::Wait);
+            }
+            Phase::Retracting { .. } | Phase::CheckLine => {
+                return Some(self.stop(End::Rod(Action::NoBite)));
+            }
+            _ => {}
+        }
         let Phase::Fishing(cast) = &mut self.phase else {
             return None;
         };
@@ -198,6 +224,10 @@ impl Run {
                 Command::Release
             }
             Action::NoFish if self.mode == Mode::Patrol => self.resume(now),
+            Action::NoBite if self.mode == Mode::Patrol && can_retract => {
+                self.phase = Phase::CheckLine;
+                Command::Settle
+            }
             Action::NoFish
             | Action::Cancelled
             | Action::NoBite
@@ -286,6 +316,53 @@ mod tests {
             Some(Command::Release)
         );
         assert_eq!(run.request(), Request::Evidence);
+    }
+
+    #[test]
+    fn missed_bite_requires_two_line_observations_and_idle_confirmation() {
+        let line = || Observation {
+            line_out: true,
+            ..Default::default()
+        };
+        for recovered in [false, true] {
+            let mut run = Run::new(Mode::Patrol, 0);
+            face(&mut run, 0);
+            let idle = || Observation {
+                ready: true,
+                fish: true,
+                ..Default::default()
+            };
+            assert_eq!(run.frame(2, idle(), false, 0), Some(Command::Aim));
+            assert_eq!(
+                run.frame(
+                    1200,
+                    Observation {
+                        hit: true,
+                        ..Default::default()
+                    },
+                    true,
+                    1198
+                ),
+                Some(Command::Release)
+            );
+            assert_eq!(
+                run.frame(25200, line(), false, 24000),
+                Some(Command::Settle)
+            );
+            assert_eq!(
+                run.frame(25600, line(), false, 24400),
+                Some(Command::Retract)
+            );
+            assert_eq!(run.frame(26200, line(), false, 25000), Some(Command::Wait));
+            if recovered {
+                assert_eq!(run.frame(27000, idle(), false, 0), Some(Command::Settle));
+                assert_eq!(run.request(), Request::Scan);
+                assert!(matches!(scan(&mut run, 27500), Command::Walk(..)));
+            } else {
+                assert_eq!(run.frame(28600, line(), false, 0), Some(Command::Stop));
+                assert_eq!(run.summary(), Some((End::Rod(Action::NoBite), 1, &[][..])));
+            }
+        }
     }
 
     #[test]

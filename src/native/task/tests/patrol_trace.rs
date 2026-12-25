@@ -34,6 +34,7 @@ fn three_cast_shoreline_with_two_tension_releases() {
             let f = $flags;
             let obs = Observation {
                 ready: f & 1 != 0,
+                line_out: false,
                 bite: f & 2 != 0,
                 reel: f & 4 != 0,
                 red: f & 8 != 0,

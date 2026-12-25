@@ -155,6 +155,7 @@ pub unsafe extern "C" fn maapetit_cast_step_v1(
     }
     let obs = Observation {
         ready: flags & 1 != 0,
+        line_out: false,
         bite: flags & 2 != 0,
         reel: flags & 4 != 0,
         red: flags & 8 != 0,

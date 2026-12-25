@@ -90,6 +90,7 @@ impl FishingCast {
     ) -> &'static str {
         let obs = Observation {
             ready: hud.0.ready,
+            line_out: hud.0.line_out,
             bite: hud.0.bite,
             reel: hud.0.reel,
             red: hud.0.red,

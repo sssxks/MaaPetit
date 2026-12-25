@@ -126,6 +126,16 @@ fn encode(action: Command) -> [i32; 8] {
         Command::Face(target) => return gesture(navigation::face(target)),
         Command::Aim => (2, 1150),
         Command::Adjust => (3, 470),
+        Command::Retract => {
+            let rod = petit_hud::aim::ROD_BUTTON;
+            return gesture(Gesture {
+                from: rod,
+                to: rod,
+                duration: 60,
+                hold: 0,
+                settle: 600,
+            });
+        }
         Command::Release => (4, 0),
         Command::Wait => (0, 15),
         Command::Hold => (5, 0),
@@ -153,7 +163,7 @@ pub unsafe extern "C" fn maapetit_run_frame_v1(
     count: u32,
     out: *mut i32,
 ) -> i32 {
-    if p.is_null() || out.is_null() || flags > 63 || held > 1 {
+    if p.is_null() || out.is_null() || flags > 127 || held > 1 {
         return -1;
     }
     // SAFETY: caller grants exclusive access to a live handle.
@@ -188,6 +198,7 @@ pub unsafe extern "C" fn maapetit_run_frame_v1(
             now,
             Observation {
                 ready,
+                line_out: flags & 64 != 0,
                 bite: flags & 2 != 0,
                 reel: flags & 4 != 0,
                 red: flags & 8 != 0,
