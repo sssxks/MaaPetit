@@ -1,3 +1,5 @@
+pub mod vision;
+
 use serde_json::json;
 use std::{panic::catch_unwind, ptr, slice};
 

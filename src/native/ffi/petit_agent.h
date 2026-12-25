@@ -15,6 +15,31 @@ uint32_t maapetit_flower_plan_v1(const uint8_t *input, uint32_t len,
 uint32_t maapetit_flower_step_v1(const uint8_t *input, uint32_t len,
                                 uint8_t *output, uint32_t capacity);
 
+/* Coordinates and pitch are in the supplied frame's pixels. The host owns the
+ * immutable pixels and supplies the row stride in bytes, including any padding. */
+enum PetitPixelFormat { PETIT_BGR = 0, PETIT_RGBA = 1, PETIT_BGRA = 2 };
+typedef struct {
+    const uint8_t *data;
+    uint32_t len, width, height, stride, format;
+} PetitImage;
+enum PetitPreviewFlags {
+    PETIT_BLOCKED = 1, PETIT_SHADED = 2, PETIT_METER = 4,
+    PETIT_NAME = 8, PETIT_NEAR_HEADER = 16
+};
+typedef struct {
+    int32_t x, y, grid_x, grid_y;
+    double pitch_x, pitch_y;
+    uint32_t flags;
+} PetitFlowerProbe;
+typedef struct { int32_t x, y; } PetitPoint;
+
+/* 1 = detected, 0 = no evidence, -1 = invalid buffer or arguments.
+ * Only a successful preview writes the output point. */
+int32_t maapetit_flower_preview_v1(const PetitImage *frame, const PetitFlowerProbe *probe,
+                                  PetitPoint *out);
+int32_t maapetit_flower_changed_v1(const PetitImage *before, const PetitImage *after,
+                                  int32_t x, int32_t y);
+
 #ifdef __cplusplus
 }
 #endif
