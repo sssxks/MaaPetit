@@ -24,7 +24,7 @@ impl Fish {
     }
 }
 
-pub fn overlaps([x, y, w, h]: [f32; 4], [ox, oy, ow, oh]: [f32; 4]) -> bool {
+fn overlaps([x, y, w, h]: [f32; 4], [ox, oy, ow, oh]: [f32; 4]) -> bool {
     let dx = (x + w).min(ox + ow) - x.max(ox);
     let dy = (y + h).min(oy + oh) - y.max(oy);
     let intersection = dx.max(0.) * dy.max(0.);

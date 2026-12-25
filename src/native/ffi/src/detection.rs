@@ -38,20 +38,6 @@ pub unsafe extern "C" fn maapetit_fish_boxes_v1(
     boxes.len() as i32
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn maapetit_fish_overlaps_v1(
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    ox: f32,
-    oy: f32,
-    ow: f32,
-    oh: f32,
-) -> i32 {
-    i32::from(detection::overlaps([x, y, w, h], [ox, oy, ow, oh]))
-}
-
 /// Proposal and result use candidate state codes. Zero result rejects the
 /// proposal. Labels follow reticle_cls order. Invalid codes return -1.
 #[unsafe(no_mangle)]
@@ -86,7 +72,7 @@ mod tests {
     #[test]
     fn short_buffers_report_rows_without_partial_writes() {
         let mut input = [0.; 6 * 5040];
-        for (plane, pair) in input.chunks_exact_mut(5040).zip([
+        for (plane, pair) in input.as_chunks_mut::<5040>().0.iter_mut().zip([
             [320., 120.],
             [222., 222.],
             [3., 4.],

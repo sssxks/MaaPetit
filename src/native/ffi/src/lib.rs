@@ -1,4 +1,6 @@
+mod catch;
 mod coastal;
+mod detection;
 mod patrol;
 mod reticle;
 mod run;

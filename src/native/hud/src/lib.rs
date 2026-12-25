@@ -1,4 +1,6 @@
 pub mod aim;
+pub mod catch;
+pub mod detection;
 pub mod fishing;
 pub mod flower;
 pub mod inventory;

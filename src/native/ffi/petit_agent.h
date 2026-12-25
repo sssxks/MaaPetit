@@ -39,6 +39,26 @@ void maapetit_rod_button_v1(int32_t point[2]);
 int32_t maapetit_coastal_drag_v1(int32_t point[2], double rx, double ry,
                                 const double *fish, uint32_t count);
 
+/* Detection outputs use the desktop viewport. Fish tensor is [6,5040].
+ * Returns required number of six-float rows (x, y, w, h, score, gold).
+ * Short buffers are not modified. Negative values indicate errors. */
+int32_t maapetit_fish_boxes_v1(const float *input, uint32_t len, float *out, uint32_t capacity);
+/* States and labels: 0 unknown/none, 1 miss, 2 hit/solid, 3 red. */
+int32_t maapetit_reticle_decide_v1(int32_t state, int32_t label, double confidence);
+
+/* Reader copies UTF-8 assets. Reset before each sheet, then vote once per
+ * readable row using the OCR tensor and source crop width including padding.
+ * The result is borrowed UTF-8 (or null) and must be copied before mutation. */
+typedef struct petit_catch_reader petit_catch_reader;
+petit_catch_reader *maapetit_catch_new_v1(const uint8_t *names, uint32_t names_len,
+                                         const uint8_t *keys, uint32_t keys_len);
+int32_t maapetit_catch_bounds_v1(const uint32_t *band, uint32_t count, int32_t out[4]);
+void maapetit_catch_reset_v1(petit_catch_reader *reader);
+int32_t maapetit_catch_vote_v1(petit_catch_reader *reader, const float *scores,
+    uint32_t count, uint32_t classes, uint32_t width);
+const char *maapetit_catch_result_v1(const petit_catch_reader *reader);
+void maapetit_catch_free_v1(petit_catch_reader *reader);
+
 /* Coast segmentation uses disjoint buffers and aligned float planes.
  * Input: 1280x720 BGRA bytes to 3x192x320 RGB floats.
  * Mask: 3x192x320 logits (land, sea, pier) to 320x192 opened labels.

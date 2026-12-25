@@ -28,8 +28,6 @@ public final class CoastalModels implements AutoCloseable {
     private static final int W = 1280, H = 720;
     interface Agent extends Library {
         int maapetit_fish_boxes_v1(float[] input, int length, float[] out, int capacity);
-        int maapetit_fish_overlaps_v1(float x, float y, float w, float h,
-                                      float ox, float oy, float ow, float oh);
         int maapetit_reticle_decide_v1(int state, int label, double confidence);
     }
 
@@ -123,10 +121,6 @@ public final class CoastalModels implements AutoCloseable {
     }
 
     record Box(float x, float y, float w, float h, float score, boolean gold) {
-        boolean overlaps(Box other) {
-            return API.maapetit_fish_overlaps_v1(x, y, w, h, other.x, other.y, other.w, other.h) != 0;
-        }
-
         double cx() { return Math.rint(x) + Math.max(1, Math.rint(w)) / 2; }
         double cy() { return Math.rint(y) + Math.max(1, Math.rint(h)) / 2; }
         double distance() { return Math.hypot(cx() - 640, cy() - 420); }
