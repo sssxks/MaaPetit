@@ -2,6 +2,7 @@ pub mod cards;
 pub mod digits;
 pub mod grid;
 pub mod inventory;
+pub mod mask;
 pub mod placement;
 pub mod plan;
 pub mod vision;

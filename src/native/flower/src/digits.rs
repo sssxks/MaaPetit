@@ -1,4 +1,6 @@
 //! Read the quantity overlay on a normalized 80×80 inventory card.
+use crate::mask::{Bounds, components};
+
 use crate::vision::Frame;
 
 const WIDTH: usize = 39;
@@ -8,53 +10,6 @@ const GLYPH: usize = 8 * 12;
 
 pub struct Digits {
     samples: Vec<([u8; GLYPH], u8)>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Bounds {
-    x: usize,
-    y: usize,
-    width: usize,
-    height: usize,
-}
-
-fn components(mut mask: [bool; AREA]) -> Vec<Bounds> {
-    let mut boxes = vec![];
-    let mut stack = vec![];
-    for start in 0..AREA {
-        if !mask[start] {
-            continue;
-        }
-        mask[start] = false;
-        stack.push(start);
-        let (mut x0, y0) = (start % WIDTH, start / WIDTH);
-        let (mut x1, mut y1) = (x0, y0);
-        while let Some(i) = stack.pop() {
-            let (x, y) = (i % WIDTH, i / WIDTH);
-            x0 = x0.min(x);
-            x1 = x1.max(x);
-            y1 = y1.max(y);
-            for r in y.saturating_sub(1)..=(y + 1).min(HEIGHT - 1) {
-                for c in x.saturating_sub(1)..=(x + 1).min(WIDTH - 1) {
-                    let j = r * WIDTH + c;
-                    if std::mem::take(&mut mask[j]) {
-                        stack.push(j);
-                    }
-                }
-            }
-        }
-        let height = y1 - y0 + 1;
-        if (9..=15).contains(&height) {
-            boxes.push(Bounds {
-                x: x0,
-                y: y0,
-                width: x1 - x0 + 1,
-                height,
-            });
-        }
-    }
-    boxes.sort_unstable();
-    boxes
 }
 
 /// Area resize of one channel. Preserve the two-tap area interpolation used
@@ -141,7 +96,8 @@ impl Digits {
             mask[i] =
                 (126..=186).contains(&b) && (143..=206).contains(&g) && (149..=215).contains(&r);
         }
-        let boxes = components(mask);
+        let mut boxes = components(&mut mask, WIDTH);
+        boxes.retain(|b| (9..=15).contains(&b.height));
         let last = boxes.last()?;
         if !(52..=64).contains(&(2 * last.x + last.width)) {
             return None;
