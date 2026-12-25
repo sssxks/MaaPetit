@@ -26,7 +26,11 @@ class Phone:
             text=True,
             timeout=4,
         )
-        if " com.HoYoverse.Planet/" not in window or " cur=2400x1080 " not in window:
+        focused = any(
+            "mCurrentFocus=" in line and " com.HoYoverse.Planet/" in line
+            for line in window.splitlines()
+        )
+        if not focused or "cur=2400x1080" not in window.split():
             raise RuntimeError("需要在前台打开星布谷地，横屏分辨率 2400×1080")
 
     def touch(self, point: tuple[int, int] | None):
