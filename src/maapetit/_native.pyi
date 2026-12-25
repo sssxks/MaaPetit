@@ -1,4 +1,10 @@
 from collections.abc import Callable, Iterable
+from typing import Literal
+
+class FishingReel:
+    def update(
+        self, elapsed_ms: int, visible: bool, red: bool, held: bool, since_input_ms: int
+    ) -> Literal["hold", "rest", "finished", "no_reel", "timeout"]: ...
 
 class PlacementError(Exception): ...
 class UnreadablePreview(PlacementError): ...
