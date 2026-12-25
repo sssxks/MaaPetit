@@ -9,6 +9,7 @@ import sys
 
 from maa.custom_action import CustomAction
 
+from maapetit._native import PlacementError as PlacementError, flower_inventory, flower_targets
 from maapetit.agent.client_config import parse_custom_param
 from maapetit.agent.daily.runtime import Runtime
 from maapetit.agent.file_io import read_json, write_json
@@ -21,10 +22,6 @@ from maapetit.agent.navigation.models import NavigationError
 from maapetit.agent.registration import agent_action
 from maapetit.agent.task_control import TaskStopped
 from maapetit.paths import app_root
-
-
-class PlacementError(Exception):
-    """A visual check failed. Leave the construction screen to the player."""
 
 
 @dataclass(frozen=True)
@@ -45,51 +42,19 @@ class Target:
 
 
 def inventory_counts(stacks, required: Counter[str] | None = None):
-    """Overlapping pages repeat cards. A bud and a flowering plant are distinct stacks."""
-    seen = {}
-    uncertain = set()
-    for stack in stacks:
-        if required is not None and stack.name not in required:
-            continue
-        key = stack.name, stack.bud
-        if not stack.count:
-            uncertain.add(key)
-        elif key in seen and seen[key] != stack.count:
-            raise PlacementError(f"{stack.name}的两次库存读数不一致，请重新检测。")
-        else:
-            seen[key] = stack.count
-    incomplete = {key[0] for key in uncertain if key not in seen}
-    totals = Counter()
-    for (name, _), count in seen.items():
-        if name not in incomplete:
-            totals[name] += count
-    if required is not None:
-        problems = []
-        for name, need in required.items():
-            have = totals[name]
-            if name in incomplete:
-                problems.append(f"{name}需 {need} 株，库存数量未读清")
-            elif have < need:
-                problems.append(f"{name}需 {need} 株，识别到 {have} 株，缺 {need-have} 株")
-        if problems:
-            raise PlacementError("库存核对未通过，整阵未摆放。" + "；".join(problems) + "。")
-    return dict(totals)
+    readings = (
+        (stack.name, stack.bud, stack.count)
+        for stack in stacks if required is None or stack.name in required
+    )
+    return flower_inventory(readings, list(required.items()) if required is not None else [])
 
 
 def parse_targets(params, names) -> list[Target]:
-    rows, cols, cells = (params.get(k) for k in ("rows", "cols", "cells"))
-    if (type(rows) is not int or type(cols) is not int or min(rows, cols) < 1
-            or not isinstance(cells, list) or len(cells) != rows * cols
-            or any(c is not None and (not isinstance(c, str) or c not in names) for c in cells)):
-        raise PlacementError("排阵数据或花色无效，请重新计算。")
-    obstacles = params.get("obstacles", [])
-    if not isinstance(obstacles, list) or (obstacles and len(obstacles) != len(cells)):
-        raise PlacementError("地形数据与阵型尺寸不一致，请重新计算。")
-    targets = [Target(c, i % cols, i // cols) for i, c in enumerate(cells)
-               if isinstance(c, str) and not (obstacles and obstacles[i])]
-    if not targets:
-        raise PlacementError("当前阵型没有需要摆放的花。")
-    return targets
+    targets = flower_targets(
+        params.get("rows"), params.get("cols"), params.get("cells"),
+        params.get("obstacles", []), names,
+    )
+    return [Target(*target) for target in targets]
 
 
 MAX_PLACEMENT_SIDE = 15
