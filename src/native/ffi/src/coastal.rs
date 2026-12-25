@@ -2,6 +2,38 @@ use petit_task::coastal::{Action, Cast, Observation};
 use std::{panic::catch_unwind, slice};
 
 /// # Safety
+/// Supply count readable, aligned pairs of f64 coordinates and two aligned
+/// writable i32 coordinates. The buffers must not overlap.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_coastal_drag_v1(
+    point: *mut i32,
+    rx: f64,
+    ry: f64,
+    fish: *const f64,
+    count: u32,
+) -> i32 {
+    if point.is_null() || count > 5040 || (count > 0 && fish.is_null()) {
+        return -1;
+    }
+    if count == 0 {
+        return 0;
+    }
+    // SAFETY: fixed pairs have array layout, count is capped at model capacity.
+    let (point, fish) = unsafe {
+        (
+            &mut *point.cast::<[i32; 2]>(),
+            slice::from_raw_parts(fish.cast::<[f64; 2]>(), count as usize),
+        )
+    };
+    if let Some(next) = petit_hud::aim::drag(*point, [rx, ry], fish) {
+        *point = next;
+        1
+    } else {
+        0
+    }
+}
+
+/// # Safety
 /// The input must be readable, the output writable and the two buffers disjoint
 /// for the specified lengths. No other thread may access output during this call.
 #[unsafe(no_mangle)]

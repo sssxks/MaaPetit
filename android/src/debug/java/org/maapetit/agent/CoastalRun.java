@@ -68,30 +68,22 @@ public final class CoastalRun extends Instrumentation {
             try {
                 int flags = core.observe(frame);
                 boolean detect = "yes".equals(args.getString("all")) || file.getName().startsWith("aim");
-                String predictions = detect ? models.detect(core).json().toString() : "";
+                var scene = detect ? models.detect(core) : null;
+                String predictions = "";
+                if (scene != null) {
+                    var result = scene.json();
+                    if (scene.reticle() != null && scene.reticle().state() == CoastalModels.State.MISS) {
+                        int[] drag = CoastalCore.drag(TouchGame.ROD_X, TouchGame.ROD_Y, scene);
+                        if (drag != null) result.put("drag", new org.json.JSONArray(drag));
+                    }
+                    predictions = result.toString();
+                }
                 report(file.getName() + " hud=" + flags + " " + predictions);
             } finally {
                 frame.recycle();
             }
         }
         return files.length + " frames";
-    }
-
-    private static void adjust(TouchGame game, CoastalModels.Detection scene) {
-        var ring = scene.reticle();
-        if (ring == null || scene.fish().isEmpty()) return;
-        double best = Double.POSITIVE_INFINITY, dx = 0, dy = 0;
-        for (var target : scene.fish()) {
-            double x = target.cx() - ring.cx();
-            double y = target.cy() - ring.cy();
-            double distance = x*x + y*y;
-            if (distance < best) {
-                best = distance;
-                dx = x;
-                dy = y;
-            }
-        }
-        game.adjust(dx, dy);
     }
 
     private String live(CoastalCore core, CoastalModels models, boolean cast) throws Exception {
@@ -140,7 +132,7 @@ public final class CoastalRun extends Instrumentation {
                 }
                 switch (action) {
                     case AIM -> { game.hold(); SystemClock.sleep(1150); }
-                    case ADJUST -> { adjust(game, predictions); SystemClock.sleep(470); }
+                    case ADJUST -> { game.adjust(predictions); SystemClock.sleep(470); }
                     case RELEASE -> { game.release(); aiming = false; }
                     case WAIT -> SystemClock.sleep(15);
                     case HOLD -> game.hold();

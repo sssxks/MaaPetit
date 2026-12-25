@@ -40,6 +40,11 @@ pub struct FishingCast(Cast);
 
 #[pymethods]
 impl FishingCast {
+    #[staticmethod]
+    fn drag(point: [i32; 2], ring: [f64; 2], fish: Vec<[f64; 2]>) -> Option<(i32, i32)> {
+        petit_hud::aim::drag(point, ring, &fish).map(Into::into)
+    }
+
     #[new]
     fn new() -> Self {
         Self(Cast::default())

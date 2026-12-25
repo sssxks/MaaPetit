@@ -45,14 +45,9 @@ class Cast:
         if point is None:
             return
         fish = self.fish.detect(scene)
-        if not fish:
-            return
-        target = min(fish, key=lambda t: (t.cx - ring.cx) ** 2 + (t.cy - ring.cy) ** 2)
-        # Calibrated drag in physical pixels per viewport pixel.
-        x, y = point
-        x = max(1910, min(2350, round(x + (target.cx - ring.cx) * 0.59)))
-        y = max(530, min(971, round(y + (target.cy - ring.cy) * 0.61)))
-        self.phone.touch((x, y))
+        target = FishingCast.drag(point, (ring.cx, ring.cy), [(f.cx, f.cy) for f in fish])
+        if target is not None:
+            self.phone.touch(target)
 
     def save_result(self, result: Path, crops: list[Frame]) -> None:
         for _ in range(10):

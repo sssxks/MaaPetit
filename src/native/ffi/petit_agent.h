@@ -16,6 +16,11 @@ int32_t maapetit_coastal_observe_v1(const uint8_t *bgra, uint32_t len);
  * bytes. Returns 0 on success and -1 for invalid dimensions or null buffers. */
 int32_t maapetit_coastal_view_v1(const uint8_t *bgra, uint32_t len,
                                   uint8_t *dst, uint32_t capacity);
+/* point is the current physical touch (x,y), updated in place. Fish and ring
+ * coordinates are in the 1280x720 view. Returns 1 for a target, 0 if absent,
+ * or -1 for an invalid buffer. Supply twice count doubles, up to 5040 fish. */
+int32_t maapetit_coastal_drag_v1(int32_t point[2], double rx, double ry,
+                                const double *fish, uint32_t count);
 
 /* One cast per handle. Use a single owner, monotonic milliseconds and held=0/1.
  * Step returns an action or -1. On any terminal action (>=6) or error release

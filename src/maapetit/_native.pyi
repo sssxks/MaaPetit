@@ -13,6 +13,10 @@ class FishingHud:
     def red(self) -> bool: ...
 
 class FishingCast:
+    @staticmethod
+    def drag(
+        point: tuple[int, int], ring: tuple[float, float], fish: list[tuple[float, float]]
+    ) -> tuple[int, int] | None: ...
     def step(
         self,
         now_ms: int,

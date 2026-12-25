@@ -11,6 +11,7 @@ final class CoastalCore implements AutoCloseable {
     interface Agent extends Library {
         int maapetit_coastal_observe_v1(int[] bgra, int length);
         int maapetit_coastal_view_v1(int[] bgra, int length, int[] view, int capacity);
+        int maapetit_coastal_drag_v1(int[] point, double rx, double ry, double[] fish, int count);
         Pointer maapetit_cast_new_v1();
         int maapetit_cast_step_v1(Pointer cast, long now, int flags, int held, long sinceInput);
         void maapetit_cast_free_v1(Pointer cast);
@@ -41,6 +42,22 @@ final class CoastalCore implements AutoCloseable {
         if (AGENT.maapetit_coastal_view_v1(pixels, pixels.length * 4, output, output.length * 4) != 0) {
             throw new IllegalStateException("Invalid frame size");
         }
+    }
+
+    static int[] drag(int x, int y, CoastalModels.Detection scene) {
+        var ring = scene.reticle();
+        if (ring == null || scene.fish().isEmpty()) return null;
+        int[] point = {x, y};
+        double[] centers = new double[scene.fish().size() * 2];
+        int i = 0;
+        for (var fish : scene.fish()) {
+            centers[i++] = fish.cx();
+            centers[i++] = fish.cy();
+        }
+        int accepted = AGENT.maapetit_coastal_drag_v1(point, ring.cx(), ring.cy(),
+                centers, scene.fish().size());
+        if (accepted < 0) throw new IllegalStateException("Invalid fish coordinates");
+        return accepted == 1 ? point : null;
     }
 
     Action step(long now, int flags, boolean held, long sinceInput) {

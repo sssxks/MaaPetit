@@ -9,6 +9,7 @@ import android.view.accessibility.AccessibilityNodeInfo;
 
 /** Calibrated for the default 2400x1080 landscape HUD. */
 final class TouchGame implements AutoCloseable {
+    static final int ROD_X = 2135, ROD_Y = 790;
     private final UiAutomation ui;
     private long downAt, changedAt;
     private int x, y;
@@ -51,18 +52,20 @@ final class TouchGame implements AutoCloseable {
     void hold() {
         if (held) return;
         requireGame();
-        x = 2135;
-        y = 790;
+        x = ROD_X;
+        y = ROD_Y;
         downAt = SystemClock.uptimeMillis();
         held = true;
         send(MotionEvent.ACTION_DOWN);
     }
 
-    void adjust(double dx, double dy) {
+    void adjust(CoastalModels.Detection scene) {
         if (!held) throw new IllegalStateException("Drag without touch");
+        int[] point = CoastalCore.drag(x, y, scene);
+        if (point == null || (x == point[0] && y == point[1])) return;
         requireGame();
-        x = Math.max(1910, Math.min(2350, (int) Math.round(x + dx * .59)));
-        y = Math.max(530, Math.min(971, (int) Math.round(y + dy * .61)));
+        x = point[0];
+        y = point[1];
         send(MotionEvent.ACTION_MOVE);
     }
 
