@@ -13,7 +13,7 @@ pub enum Intent {
     Observe,
     Walk { direction: [f32; 2], short: bool },
     FaceSea(f32),
-    Cast,
+    Cast([f32; 2]),
     LostCoast,
     Blocked,
     NotReady,
@@ -65,7 +65,7 @@ impl Patrol {
                 && (point[0] - old[0]).hypot(point[1] - old[1]) < 0.12
             {
                 self.leave_spot = true;
-                return Cast;
+                return Cast(point);
             }
             self.target = Some(point);
             return Observe;
@@ -117,7 +117,7 @@ mod tests {
             }
         );
         assert_eq!(p.next(true, coast(), fish, false), Observe);
-        assert_eq!(p.next(true, coast(), fish, false), Cast);
+        assert_eq!(p.next(true, coast(), fish, false), Cast(fish.unwrap()));
         assert!(matches!(p.next(true, coast(), fish, false), Walk { .. }));
         assert_eq!(p.next(true, coast(), fish, false), Observe);
         assert_eq!(p.next(false, coast(), fish, false), NotReady);

@@ -1,0 +1,285 @@
+//! The host answers one request at a time. This module owns the lifetime of
+//! each cast, including the evidence needed before recording a catch.
+use crate::coastal::{Action, Cast, Observation};
+use crate::patrol::{Intent, Patrol, Shore};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Single,
+    Patrol,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Request {
+    Scan,
+    Aim,
+    Bite,
+    Reel,
+    Evidence,
+    Done,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Command {
+    Settle,
+    Walk([f32; 2], bool),
+    Turn(f32),
+    Face([f32; 2]),
+    Aim,
+    Adjust,
+    Wait,
+    Hold,
+    Rest,
+    Release,
+    Stop,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    Complete,
+    Deadline,
+    LostCoast,
+    Blocked,
+    Rod(Action),
+}
+
+enum Phase {
+    Searching,
+    Fishing(Cast),
+    Landing,
+    Stopped(End),
+}
+
+pub struct Run {
+    mode: Mode,
+    deadline: u64,
+    patrol: Patrol,
+    phase: Phase,
+    attempts: u8,
+    catches: Vec<String>,
+}
+
+impl Run {
+    pub fn new(mode: Mode, now: u64) -> Self {
+        Self {
+            mode,
+            deadline: now.saturating_add(180_000),
+            patrol: Patrol::default(),
+            phase: match mode {
+                Mode::Single => Phase::Fishing(Cast::Idle),
+                Mode::Patrol => Phase::Searching,
+            },
+            attempts: 0,
+            catches: Vec::new(),
+        }
+    }
+
+    pub fn request(&self) -> Request {
+        match &self.phase {
+            Phase::Searching => Request::Scan,
+            Phase::Fishing(Cast::Idle | Cast::Aiming { .. }) => Request::Aim,
+            Phase::Fishing(Cast::Waiting { .. }) => Request::Bite,
+            Phase::Fishing(Cast::Reeling { .. }) => Request::Reel,
+            Phase::Landing => Request::Evidence,
+            Phase::Stopped(_) | Phase::Fishing(Cast::Stopped(_)) => Request::Done,
+        }
+    }
+
+    pub fn summary(&self) -> Option<(End, u8, &[String])> {
+        if let Phase::Stopped(reason) = self.phase {
+            Some((reason, self.attempts, &self.catches))
+        } else {
+            None
+        }
+    }
+
+    fn stop(&mut self, reason: End) -> Command {
+        self.phase = Phase::Stopped(reason);
+        Command::Stop
+    }
+
+    /// Coordinates are normalized to the model viewport. The adapter supplies
+    /// a reachable open-water target if there is one.
+    pub fn scan(
+        &mut self,
+        now: u64,
+        ready: bool,
+        shore: Option<Shore>,
+        target: Option<[f32; 2]>,
+        stalled: bool,
+    ) -> Option<Command> {
+        if !matches!(self.phase, Phase::Searching) {
+            return None;
+        }
+        if now >= self.deadline {
+            return Some(self.stop(End::Deadline));
+        }
+        Some(match self.patrol.next(ready, shore, target, stalled) {
+            Intent::Observe => Command::Settle,
+            Intent::Walk { direction, short } => Command::Walk(direction, short),
+            Intent::FaceSea(angle) => Command::Turn(angle),
+            Intent::Cast(point) => {
+                self.phase = Phase::Fishing(Cast::Idle);
+                Command::Face(point)
+            }
+            Intent::LostCoast => self.stop(End::LostCoast),
+            Intent::Blocked => self.stop(End::Blocked),
+            Intent::NotReady => self.stop(End::Rod(Action::NotReady)),
+        })
+    }
+
+    pub fn frame(
+        &mut self,
+        now: u64,
+        obs: Observation,
+        held: bool,
+        since_input: u64,
+    ) -> Option<Command> {
+        let Phase::Fishing(cast) = &mut self.phase else {
+            return None;
+        };
+        // Finish a cast already in flight, but never start one past the deadline.
+        if matches!(cast, Cast::Idle) && now >= self.deadline {
+            return Some(self.stop(End::Deadline));
+        }
+        let action = cast.step(now, obs, held, since_input);
+        Some(match action {
+            Action::Aim => {
+                self.attempts += 1;
+                Command::Aim
+            }
+            Action::Adjust => Command::Adjust,
+            Action::Release => Command::Release,
+            Action::Wait => Command::Wait,
+            Action::Rest => Command::Rest,
+            Action::Hold => Command::Hold,
+            Action::Finished | Action::NoReel => {
+                self.phase = Phase::Landing;
+                Command::Release
+            }
+            Action::NoFish if self.mode == Mode::Patrol => self.resume(now),
+            Action::NoFish
+            | Action::Cancelled
+            | Action::NoBite
+            | Action::NotReady
+            | Action::Timeout => self.stop(End::Rod(action)),
+        })
+    }
+
+    pub fn landed(&mut self, now: u64, name: Option<String>) -> Option<Command> {
+        if !matches!(self.phase, Phase::Landing) {
+            return None;
+        }
+        if let Some(name) = name.filter(|s| !s.trim().is_empty()) {
+            self.catches.push(name);
+        }
+        Some(self.resume(now))
+    }
+
+    fn resume(&mut self, now: u64) -> Command {
+        if self.mode == Mode::Single || self.attempts >= 3 {
+            return self.stop(End::Complete);
+        }
+        if now >= self.deadline {
+            return self.stop(End::Deadline);
+        }
+        self.phase = Phase::Searching;
+        Command::Settle
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const POINT: [f32; 2] = [0.5, 0.3];
+    fn scan(run: &mut Run, t: u64) -> Command {
+        run.scan(
+            t,
+            true,
+            Some(Shore {
+                normal: [0., -1.],
+                distance: 0.15,
+                pier: false,
+            }),
+            Some(POINT),
+            false,
+        )
+        .unwrap()
+    }
+    fn face(run: &mut Run, t: u64) {
+        assert_eq!(scan(run, t), Command::Settle);
+        assert_eq!(scan(run, t + 1), Command::Face(POINT));
+    }
+    fn hook(run: &mut Run, t: u64) {
+        let obs = Observation {
+            ready: true,
+            fish: true,
+            ..Default::default()
+        };
+        assert_eq!(run.frame(t, obs, false, 0), Some(Command::Aim));
+        assert_eq!(
+            run.frame(
+                t + 1200,
+                Observation {
+                    hit: true,
+                    ..Default::default()
+                },
+                true,
+                1200
+            ),
+            Some(Command::Release)
+        );
+        assert_eq!(
+            run.frame(
+                t + 2500,
+                Observation {
+                    bite: true,
+                    ..Default::default()
+                },
+                false,
+                1300
+            ),
+            Some(Command::Hold)
+        );
+        assert_eq!(
+            run.frame(t + 4600, Observation::default(), true, 2100),
+            Some(Command::Release)
+        );
+        assert_eq!(run.request(), Request::Evidence);
+    }
+
+    #[test]
+    fn three_casts_require_fresh_evidence_and_movement() {
+        let mut run = Run::new(Mode::Patrol, 0);
+        for (i, name) in [Some("鲑鱼"), None, Some("银鲳")].into_iter().enumerate() {
+            let t = i as u64 * 10000;
+            if i > 0 {
+                assert!(matches!(scan(&mut run, t), Command::Walk(..)));
+            }
+            face(&mut run, t + 1);
+            hook(&mut run, t + 3);
+            run.landed(t + 5000, name.map(String::from)).unwrap();
+            assert_eq!(run.landed(t + 5100, Some("duplicate".into())), None);
+        }
+        let (end, n, catches) = run.summary().unwrap();
+        assert_eq!((end, n), (End::Complete, 3));
+        assert_eq!(catches, ["鲑鱼", "银鲳"]);
+        assert_eq!(run.request(), Request::Done);
+    }
+
+    #[test]
+    fn deadline_between_verification_and_press_and_during_landing() {
+        let mut run = Run::new(Mode::Patrol, 0);
+        face(&mut run, 179998);
+        assert_eq!(
+            run.frame(180000, Observation::default(), false, 0),
+            Some(Command::Stop)
+        );
+        assert_eq!(run.summary().unwrap().1, 0);
+        let mut run = Run::new(Mode::Patrol, 0);
+        face(&mut run, 179500);
+        hook(&mut run, 179600);
+        assert_eq!(run.landed(185000, Some("鲑鱼".into())), Some(Command::Stop));
+        assert_eq!(run.summary().unwrap().0, End::Deadline);
+    }
+}

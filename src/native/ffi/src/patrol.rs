@@ -62,7 +62,7 @@ pub unsafe extern "C" fn maapetit_patrol_step_v1(
         Intent::Observe => (0, [0.; 2]),
         Intent::Walk { direction, short } => (if short { 2 } else { 1 }, direction),
         Intent::FaceSea(angle) => (3, [angle, 0.]),
-        Intent::Cast => (4, [0.; 2]),
+        Intent::Cast(_) => (4, [0.; 2]),
         Intent::LostCoast => (5, [0.; 2]),
         Intent::Blocked => (6, [0.; 2]),
         Intent::NotReady => (7, [0.; 2]),
