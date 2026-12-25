@@ -1,0 +1,19 @@
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:background="#F9F8F1" android:fillViewport="true" android:fitsSystemWindows="true">
+    <LinearLayout android:orientation="horizontal" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:paddingHorizontal="24dp"
+        android:paddingVertical="10dp" android:gravity="center_vertical">
+        <LinearLayout android:orientation="vertical" android:layout_width="0dp"
+            android:layout_weight="1" android:layout_height="wrap_content">
+            <include layout="@layout/coast_title"/>
+        </LinearLayout>
+        <LinearLayout android:orientation="vertical" android:layout_width="0dp"
+            android:layout_weight="1.15" android:layout_height="wrap_content"
+            android:layout_marginStart="32dp">
+            <include layout="@layout/coast_info"/>
+            <Space android:layout_width="match_parent" android:layout_height="10dp"/>
+            <include layout="@layout/coast_actions"/>
+        </LinearLayout>
+    </LinearLayout>
+</ScrollView>

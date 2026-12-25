@@ -1,4 +1,24 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <queries>
+        <package android:name="com.HoYoverse.Planet" />
+    </queries>
+    <application android:label="MaaPetit" tools:replace="android:label">
+        <provider android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:multiprocess="false" android:enabled="true" android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+        <activity android:name=".FlowerActivity">
+            <intent-filter tools:node="removeAll" />
+        </activity>
+        <activity android:name=".CoastActivity" android:exported="true"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
     <instrumentation android:name="org.maapetit.agent.CoastalRun"
         android:targetPackage="org.maapetit.flower.preview"
         android:label="MaaPetit coastal field test" />

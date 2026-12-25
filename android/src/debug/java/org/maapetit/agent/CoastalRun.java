@@ -35,11 +35,18 @@ public final class CoastalRun extends Instrumentation {
                 default -> throw new IllegalArgumentException("Expected probe, cast or replay");
             };
             result.putString("result", status);
+            if (!mode.equals("replay")) remember(status);
         } catch (Exception | LinkageError e) {
             code = Activity.RESULT_CANCELED;
             result.putString("failure", Log.getStackTraceString(e));
+            Log.e("MaaPetit", "Coastal test failed", e);
+            remember(e instanceof IllegalStateException ? e.getMessage() : "启动失败，详见调试日志");
         }
         finish(code, result);
+    }
+
+    private void remember(String message) {
+        getTargetContext().getSharedPreferences("coastal", 0).edit().putString("last", message).commit();
     }
 
     private void report(String text) {
@@ -87,6 +94,16 @@ public final class CoastalRun extends Instrumentation {
     private String live(CoastalCore core, CoastalModels models, boolean cast) throws Exception {
         UiAutomation ui = getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
         try (TouchGame game = new TouchGame(ui)) {
+            if ("launcher".equals(args.getString("source"))) {
+                // The previous activity may still be rotating or losing focus.
+                SystemClock.sleep(1000);
+                long deadline = SystemClock.uptimeMillis() + 5000;
+                while (!game.inForeground() && SystemClock.uptimeMillis() < deadline) {
+                    SystemClock.sleep(200);
+                }
+                game.requireGame();
+                SystemClock.sleep(1200);
+            }
             boolean aiming = true;
             CoastalCore.Action previous = null;
             long started = SystemClock.uptimeMillis();
@@ -104,7 +121,11 @@ public final class CoastalRun extends Instrumentation {
                 JSONObject ring = aiming ? predictions.optJSONObject("reticle") : null;
                 if (aiming && fish.length() > 0) flags |= CoastalCore.FISH;
                 if (ring != null && "hit".equals(ring.optString("state"))) flags |= CoastalCore.HIT;
-                if (!cast) return "hud=" + flags + " " + predictions;
+                if (!cast) {
+                    report("hud=" + flags + " " + predictions);
+                    return "鱼影 " + fish.length() + " 条，鱼竿" +
+                            ((flags & CoastalCore.READY) != 0 ? "已就绪" : "未就绪");
+                }
                 long now = SystemClock.uptimeMillis();
                 CoastalCore.Action action = core.step(now, flags, game.held(), now - game.changedAt());
                 if (action != previous || aiming) {
@@ -125,11 +146,17 @@ public final class CoastalRun extends Instrumentation {
                                 (action == CoastalCore.Action.FINISHED || action == CoastalCore.Action.NO_REEL)) {
                             saveResults(game);
                         }
-                        return action.name();
+                        return switch (action) {
+                            case NOT_READY -> "鱼竿未就绪";
+                            case NO_FISH -> "未发现鱼影";
+                            case NO_BITE -> "未等到咬钩，请检查鱼竿";
+                            case NO_REEL, FINISHED -> "已提竿，渔获待确认";
+                            default -> "收线超时，请检查鱼竿";
+                        };
                     }
                 }
             }
-            return "SESSION_TIMEOUT";
+            return "本次运行超时";
         }
     }
 

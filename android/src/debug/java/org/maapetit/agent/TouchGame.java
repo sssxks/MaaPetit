@@ -16,20 +16,22 @@ final class TouchGame implements AutoCloseable {
 
     TouchGame(UiAutomation ui) { this.ui = ui; }
 
-    void requireGame() {
+    boolean inForeground() {
         AccessibilityNodeInfo root = ui.getRootInActiveWindow();
-        if (root == null || !"com.HoYoverse.Planet".equals(String.valueOf(root.getPackageName()))) {
-            throw new IllegalStateException("Open the game in the foreground");
-        }
+        return root != null && "com.HoYoverse.Planet".equals(String.valueOf(root.getPackageName()));
+    }
+
+    void requireGame() {
+        if (!inForeground()) throw new IllegalStateException("请将星布谷地切到前台");
     }
 
     Bitmap frame() {
         requireGame();
         Bitmap image = ui.takeScreenshot();
-        if (image == null) throw new IllegalStateException("No screen capture");
+        if (image == null) throw new IllegalStateException("截图失败");
         try {
             if (image.getWidth() != 2400 || image.getHeight() != 1080) {
-                throw new IllegalStateException("Expected 2400x1080 landscape");
+                throw new IllegalStateException("需要 2400×1080 横屏画面");
             }
             Bitmap small = Bitmap.createScaledBitmap(image, 1280, 576, true);
             if (small.getConfig() != Bitmap.Config.HARDWARE) return small;

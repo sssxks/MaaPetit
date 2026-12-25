@@ -1,0 +1,11 @@
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:background="#F9F8F1" android:fillViewport="true" android:fitsSystemWindows="true">
+    <LinearLayout android:orientation="vertical" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:padding="20dp">
+        <include layout="@layout/coast_title"/>
+        <include layout="@layout/coast_info"/>
+        <Space android:layout_width="match_parent" android:layout_height="18dp" android:layout_weight="1"/>
+        <include layout="@layout/coast_actions"/>
+    </LinearLayout>
+</ScrollView>

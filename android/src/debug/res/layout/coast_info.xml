@@ -1,0 +1,11 @@
+<merge xmlns:android="http://schemas.android.com/apk/res/android">
+    <TextView style="@style/CoastText" android:text="上次运行" />
+    <TextView android:id="@+id/result" style="@style/CoastText" android:textSize="19sp"
+        android:layout_marginTop="4dp" android:textStyle="bold" android:textColor="#193C35"/>
+    <View android:layout_width="match_parent" android:layout_height="1dp"
+        android:layout_marginVertical="16dp" android:background="#DDE3D8"/>
+    <TextView android:id="@+id/state" style="@style/CoastText" android:textColor="#193C35"
+        android:textStyle="bold" android:textSize="16sp"/>
+    <TextView style="@style/CoastText" android:layout_marginTop="8dp"
+        android:text="先在岸边装备鱼竿，俯视水面。启动后将切回游戏，识别到鱼影才会抛竿。每次最多一竿，消耗游戏体力。"/>
+</merge>
