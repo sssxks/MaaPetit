@@ -32,6 +32,10 @@ adb shell am instrument -w -e mode cast $runner
 | `-e mode replay` | 1280×576 的 `.jpg` 或 `.frame.png`，每帧输出 HUD 标志位。文件名以 `aim` 开头时也运行鱼影与准星模型，追加 `-e all yes` 对全部帧运行模型。 |
 | `-e mode catches` | 其他 `.png`，每个文件对应一竿，由若干张 240×90 的提示区域纵向拼接。输出鱼名或 `null`。 |
 
+要比较手机与电脑的模型输出，请先统一解码，使用 `.frame.png` 无损帧。两端各自解码 JPEG 可能导致临界分数和分类不同。`replay` 模式下追加 `-e format png -e all yes` 可只测无损帧。输出中 `hudUs`、`detectUs` 为微秒，前者含位图取像素和 HUD 识别，后者含视口转换、模型输入、推理和后处理，不含文件解码、截图和触控。追加 `-e threads 2` 可对比 ONNX Runtime 线程数，默认由运行时选择。`-e profile yes` 会在应用缓存生成 Android 方法采样文件 `coastal.trace`，采样可能改变耗时。
+
+整竿回放使用 `-e mode sequence`，输入目录是应用私有的 `files/coastal-sequence`，文件名为八位相对毫秒数，例如 `00000000.png`、`00001150.png`，每帧 1280×576。保留提竿后的获得提示和足够的尾帧供识别。此模式在虚拟时钟上执行与真机相同的决策流程，把触控写入测试输出，不连接系统截图或输入服务。回放不会修改首页的上次运行结果。
+
 ### 电脑端 Python 对照入口
 
 在电脑仓库根目录运行。电脑需要 uv、FFmpeg、ADB 和项目的鱼影及准星模型。已验证小米 Civi 3、Android 15、2400×1080 横屏和默认按键布局。只连接一台已授权调试的手机，或用 `ANDROID_SERIAL` 指定设备。ADB 未加入 PATH 时给命令加 `--adb 路径`。

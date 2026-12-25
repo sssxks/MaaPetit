@@ -8,12 +8,8 @@ import android.view.MotionEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 
 /** Calibrated for the default 2400x1080 landscape HUD. */
-final class TouchGame implements AutoCloseable {
-    static final int ROD_X = 2135, ROD_Y = 790;
+final class TouchGame extends CastSession {
     private final UiAutomation ui;
-    private long downAt, changedAt;
-    private int x, y;
-    private boolean held;
 
     TouchGame(UiAutomation ui) { this.ui = ui; }
 
@@ -46,48 +42,16 @@ final class TouchGame implements AutoCloseable {
         }
     }
 
-    boolean held() { return held; }
-    long changedAt() { return changedAt; }
+    @Override long now() { return SystemClock.uptimeMillis(); }
+    @Override void delay(long millis) { SystemClock.sleep(millis); }
 
-    void hold() {
-        if (held) return;
-        requireGame();
-        x = ROD_X;
-        y = ROD_Y;
-        downAt = SystemClock.uptimeMillis();
-        held = true;
-        send(MotionEvent.ACTION_DOWN);
-    }
-
-    void adjust(CoastalModels.Detection scene) {
-        if (!held) throw new IllegalStateException("Drag without touch");
-        int[] point = CoastalCore.drag(x, y, scene);
-        if (point == null || (x == point[0] && y == point[1])) return;
-        requireGame();
-        x = point[0];
-        y = point[1];
-        send(MotionEvent.ACTION_MOVE);
-    }
-
-    void release() {
-        if (!held) return;
-        send(MotionEvent.ACTION_UP);
-        held = false;
-    }
-
-    private void send(int action) {
+    @Override void emit(long downAt, int action, int x, int y) {
         MotionEvent event = MotionEvent.obtain(downAt, SystemClock.uptimeMillis(), action, x, y, 0);
         event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
         try {
             if (!ui.injectInputEvent(event, true)) throw new IllegalStateException("Touch rejected");
-            changedAt = SystemClock.uptimeMillis();
         } finally {
             event.recycle();
         }
-    }
-
-    @Override public void close() {
-        if (held) send(MotionEvent.ACTION_CANCEL);
-        held = false;
     }
 }

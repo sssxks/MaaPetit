@@ -24,24 +24,38 @@ public final class CoastalRun extends Instrumentation {
     @Override public void onStart() {
         Bundle result = new Bundle();
         int code = Activity.RESULT_OK;
+        String mode = args.getString("mode", "probe");
+        boolean field = mode.equals("probe") || mode.equals("cast");
         try (CoastalCore core = new CoastalCore();
-             CoastalModels models = new CoastalModels(getTargetContext().getAssets())) {
-            String mode = args.getString("mode", "probe");
+             CoastalModels models = new CoastalModels(getTargetContext().getAssets(), threads())) {
             String status = switch (mode) {
                 case "probe", "cast" -> live(core, models, mode.equals("cast"));
+                case "sequence" -> {
+                    File dir = new File(getTargetContext().getFilesDir(), "coastal-sequence");
+                    try (var recording = new RecordedCast(dir, this::report)) {
+                        yield run(recording, core, models, true);
+                    }
+                }
                 case "replay" -> replay(core, models);
                 case "catches" -> replayCatches();
-                default -> throw new IllegalArgumentException("Expected probe, cast, replay or catches");
+                default -> throw new IllegalArgumentException("Expected probe, cast, replay, sequence or catches");
             };
             result.putString("result", status);
-            if (mode.equals("probe") || mode.equals("cast")) remember(status);
+            if (field) remember(status);
         } catch (Exception | LinkageError e) {
             code = Activity.RESULT_CANCELED;
             result.putString("failure", Log.getStackTraceString(e));
             Log.e("MaaPetit", "Coastal test failed", e);
-            remember(e instanceof IllegalStateException ? e.getMessage() : "启动失败，详见调试日志");
+            if (field) remember(e instanceof IllegalStateException ? e.getMessage() : "启动失败，详见调试日志");
         }
         finish(code, result);
+    }
+
+    private int threads() {
+        if (!"replay".equals(args.getString("mode"))) return 0;
+        int count = Integer.parseInt(args.getString("threads", "0"));
+        if (count < 0 || count > 8) throw new IllegalArgumentException("Expected 0 to 8 threads");
+        return count;
     }
 
     private void remember(String message) {
@@ -93,7 +107,7 @@ public final class CoastalRun extends Instrumentation {
                     result.put("hudUs", (hud - start) / 1000);
                     result.put("detectUs", (end - hud) / 1000);
                     if (scene.reticle() != null && scene.reticle().state() == CoastalModels.State.MISS) {
-                        int[] drag = CoastalCore.drag(TouchGame.ROD_X, TouchGame.ROD_Y, scene);
+                        int[] drag = CoastalCore.drag(CastSession.ROD_X, CastSession.ROD_Y, scene);
                         if (drag != null) result.put("drag", new org.json.JSONArray(drag));
                     }
                     predictions = result.toString();
@@ -108,7 +122,7 @@ public final class CoastalRun extends Instrumentation {
 
     private String live(CoastalCore core, CoastalModels models, boolean cast) throws Exception {
         UiAutomation ui = getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
-        try (TouchGame game = new TouchGame(ui); CatchSheet sheet = new CatchSheet()) {
+        try (TouchGame game = new TouchGame(ui)) {
             if ("launcher".equals(args.getString("source"))) {
                 // The previous activity may still be rotating or losing focus.
                 SystemClock.sleep(1000);
@@ -119,16 +133,23 @@ public final class CoastalRun extends Instrumentation {
                 game.requireGame();
                 SystemClock.sleep(1200);
             }
+            return run(game, core, models, cast);
+        }
+    }
+
+    private String run(CastSession game, CoastalCore core, CoastalModels models, boolean cast)
+            throws Exception {
+        try (CatchSheet sheet = new CatchSheet()) {
             boolean aiming = true;
             CoastalCore.Action previous = null;
-            long started = SystemClock.uptimeMillis();
-            while (SystemClock.uptimeMillis() - started < 70000) {
+            long started = game.now();
+            while (game.now() - started < 70000) {
                 Bitmap frame = game.frame();
                 int flags;
                 CoastalModels.Detection predictions;
                 try {
                     if (previous == CoastalCore.Action.HOLD || previous == CoastalCore.Action.REST) {
-                        sheet.early(frame, SystemClock.uptimeMillis());
+                        sheet.early(frame, game.now());
                     }
                     flags = core.observe(frame);
                     predictions = aiming ? models.detect(core) : null;
@@ -143,7 +164,7 @@ public final class CoastalRun extends Instrumentation {
                     return "鱼影 " + predictions.fish().size() + " 条，鱼竿" +
                             ((flags & CoastalCore.READY) != 0 ? "已就绪" : "未就绪");
                 }
-                long now = SystemClock.uptimeMillis();
+                long now = game.now();
                 CoastalCore.Action action = core.step(now, flags, game.held(), now - game.changedAt());
                 if (action != previous || aiming) {
                     report((now - started) + "ms " + action + " flags=" + flags
@@ -151,10 +172,10 @@ public final class CoastalRun extends Instrumentation {
                     previous = action;
                 }
                 switch (action) {
-                    case AIM -> { game.hold(); SystemClock.sleep(1150); }
-                    case ADJUST -> { game.adjust(predictions); SystemClock.sleep(470); }
+                    case AIM -> { game.hold(); game.delay(1150); }
+                    case ADJUST -> { game.adjust(predictions); game.delay(470); }
                     case RELEASE -> { game.release(); aiming = false; }
-                    case WAIT -> SystemClock.sleep(15);
+                    case WAIT -> game.delay(15);
                     case HOLD -> game.hold();
                     case REST -> game.release();
                     default -> {
@@ -177,9 +198,9 @@ public final class CoastalRun extends Instrumentation {
         }
     }
 
-    private String readResult(TouchGame game, CatchSheet sheet) throws Exception {
+    private String readResult(CastSession game, CatchSheet sheet) throws Exception {
         for (int i = 0; i < 10; i++) {
-            SystemClock.sleep(200);
+            game.delay(200);
             Bitmap frame = game.frame();
             try {
                 game.requireGame();

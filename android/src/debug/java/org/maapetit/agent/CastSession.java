@@ -1,0 +1,57 @@
+package org.maapetit.agent;
+
+import android.graphics.Bitmap;
+import android.view.MotionEvent;
+
+/** A single clock and touch lifetime for both recorded and live games. */
+abstract class CastSession implements AutoCloseable {
+    static final int ROD_X = 2135, ROD_Y = 790;
+    private long downAt, changedAt;
+    private int x, y;
+    private boolean held;
+
+    abstract Bitmap frame();
+    abstract long now();
+    abstract void delay(long millis);
+    abstract void requireGame();
+    abstract void emit(long down, int action, int x, int y);
+
+    boolean held() { return held; }
+    long changedAt() { return changedAt; }
+
+    void hold() {
+        if (held) return;
+        requireGame();
+        x = ROD_X;
+        y = ROD_Y;
+        downAt = now();
+        held = true;
+        send(MotionEvent.ACTION_DOWN);
+    }
+
+    void adjust(CoastalModels.Detection scene) {
+        if (!held) throw new IllegalStateException("Drag without touch");
+        int[] point = CoastalCore.drag(x, y, scene);
+        if (point == null || (x == point[0] && y == point[1])) return;
+        requireGame();
+        x = point[0];
+        y = point[1];
+        send(MotionEvent.ACTION_MOVE);
+    }
+
+    void release() {
+        if (!held) return;
+        send(MotionEvent.ACTION_UP);
+        held = false;
+    }
+
+    private void send(int action) {
+        emit(downAt, action, x, y);
+        changedAt = now();
+    }
+
+    @Override public void close() {
+        if (held) send(MotionEvent.ACTION_CANCEL);
+        held = false;
+    }
+}
