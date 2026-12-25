@@ -20,7 +20,9 @@ fn three_cast_shoreline_with_two_tension_releases() {
                 distance: $d,
                 pier: false,
             };
-            let got = run.scan($t, true, Some(shore), $fish, false).unwrap();
+            let got = run
+                .scan($t, true, Some(shore), $fish, false, false)
+                .unwrap();
             match (got, $expect) {
                 (Walk([x, y], false), Walk([a, b], false)) => {
                     assert!((x - a).hypot(y - b) < 0.00001);

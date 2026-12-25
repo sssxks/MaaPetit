@@ -103,6 +103,9 @@ petit_run *maapetit_run_new_v1(int32_t patrol, uint64_t now);
  * or NULL from new. Use maapetit_run_free_v1 for either constructor. */
 int32_t maapetit_run_validate_patrol_v1(uint32_t casts, uint32_t seconds);
 petit_run *maapetit_run_patrol_v1(uint64_t now, uint32_t casts, uint32_t seconds);
+/* v2 opts into at most 0..8 equipped-food taps. v1 never consumes food. */
+int32_t maapetit_run_validate_patrol_v2(uint32_t casts, uint32_t seconds, uint32_t meals);
+petit_run *maapetit_run_patrol_v2(uint64_t now, uint32_t casts, uint32_t seconds, uint32_t meals);
 int32_t maapetit_run_request_v1(const petit_run *run);
 /* out[8] = input, settle_ms, from_x, from_y, to_x, to_y, duration_ms, hold_ms.
  * SCAN requires packed 1280x576 BGRA, 320x192 labels and up to 4096 (x,y)

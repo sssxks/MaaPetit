@@ -25,6 +25,18 @@ impl Gesture {
     }
 }
 
+/// Tap the equipped food once. No inventory or purchase interaction.
+pub fn eat() -> Gesture {
+    let button = [2175, 390];
+    Gesture {
+        from: button,
+        to: button,
+        duration: 60,
+        hold: 0,
+        settle: 3000,
+    }
+}
+
 /// Walk along a finite, nonzero screen-space vector (positive y points down).
 pub fn walk([x, y]: [f32; 2], short: bool) -> Gesture {
     let length = f64::from(x).hypot(f64::from(y));

@@ -33,6 +33,7 @@ pub enum Command {
     Rest,
     Release,
     Retract,
+    Eat,
     Stop,
 }
 
@@ -42,6 +43,7 @@ pub enum End {
     Deadline,
     LostCoast,
     Blocked,
+    Exhausted,
     Rod(Action),
 }
 
@@ -59,6 +61,7 @@ enum Phase {
 pub struct PatrolLimits {
     casts: u8,
     seconds: u16,
+    meals: u8,
 }
 
 impl Default for PatrolLimits {
@@ -66,11 +69,20 @@ impl Default for PatrolLimits {
         Self {
             casts: 3,
             seconds: 180,
+            meals: 0,
         }
     }
 }
 
 impl PatrolLimits {
+    pub fn with_meals(mut self, meals: u32) -> Option<Self> {
+        if meals > 8 {
+            return None;
+        }
+        self.meals = meals as u8;
+        Some(self)
+    }
+
     pub fn new(casts: Option<u32>, seconds: Option<u32>) -> Option<Self> {
         let defaults = Self::default();
         let casts = casts.unwrap_or(u32::from(defaults.casts));
@@ -81,11 +93,23 @@ impl PatrolLimits {
         Some(Self {
             casts: casts as u8,
             seconds: seconds as u16,
+            meals: 0,
         })
     }
 }
 
+#[derive(Default)]
+enum Energy {
+    #[default]
+    Normal,
+    CheckEmpty,
+    Recovering(u64),
+}
+
 pub struct Run {
+    energy: Energy,
+    meals_left: u8,
+    meals_requested: u8,
     max_casts: u8,
     mode: Mode,
     deadline: u64,
@@ -109,6 +133,9 @@ impl Run {
         Self {
             mode,
             max_casts: limits.casts,
+            energy: Energy::Normal,
+            meals_left: limits.meals,
+            meals_requested: 0,
             deadline: now.saturating_add(u64::from(limits.seconds) * 1000),
             patrol: Patrol::default(),
             target: Target::new(false, Reporting::Summary),
@@ -147,6 +174,10 @@ impl Run {
         Command::Stop
     }
 
+    pub fn meal_requests(&self) -> u8 {
+        self.meals_requested
+    }
+
     /// Coordinates are normalized to the model viewport. The adapter supplies
     /// a reachable open-water target if there is one.
     pub fn scan(
@@ -156,12 +187,38 @@ impl Run {
         shore: Option<Shore>,
         target: Option<[f32; 2]>,
         stalled: bool,
+        exhausted: bool,
     ) -> Option<Command> {
         if !matches!(self.phase, Phase::Searching | Phase::Reacquire { .. }) {
             return None;
         }
         if now >= self.deadline {
             return Some(self.stop(End::Deadline));
+        }
+        // The shortcut may be hidden during the eating animation. Never
+        // spend again if the first tap left an empty meter on screen.
+        match self.energy {
+            Energy::Recovering(start) if !ready || exhausted => {
+                return Some(if now.saturating_sub(start) < 5500 {
+                    Command::Settle
+                } else {
+                    self.stop(End::Exhausted)
+                });
+            }
+            Energy::Normal if ready && exhausted => {
+                self.energy = Energy::CheckEmpty;
+                return Some(Command::Settle);
+            }
+            Energy::CheckEmpty if ready && exhausted => {
+                if self.meals_left == 0 {
+                    return Some(self.stop(End::Exhausted));
+                }
+                self.meals_left -= 1;
+                self.meals_requested += 1;
+                self.energy = Energy::Recovering(now);
+                return Some(Command::Eat);
+            }
+            _ => self.energy = Energy::Normal,
         }
         // After retraction the camera can have rotated. Require two fresh
         // sightings at this spot, never compare with pre-cast coordinates.
@@ -334,6 +391,7 @@ mod tests {
             }),
             Some(POINT),
             false,
+            false,
         )
         .unwrap()
     }
@@ -448,6 +506,23 @@ mod tests {
         assert_eq!(run.frame(720, line(), false, 0), Some(Command::Settle));
         assert_eq!(run.frame(1800, line(), false, 0), Some(Command::Stop));
         assert_eq!(run.summary(), Some((End::Rod(Action::NoBite), 0, &[][..])));
+    }
+
+    #[test]
+    fn food_is_opt_in_bounded_and_not_repeated_after_a_failed_tap() {
+        let empty = |run: &mut Run, now| run.scan(now, true, None, None, false, true);
+        let mut run = Run::new(Mode::Patrol, 0);
+        assert_eq!(empty(&mut run, 0), Some(Command::Settle));
+        assert_eq!(empty(&mut run, 400), Some(Command::Stop));
+        assert_eq!(run.meal_requests(), 0);
+        assert!(PatrolLimits::default().with_meals(9).is_none());
+        let mut run = Run::patrol(0, PatrolLimits::default().with_meals(2).unwrap());
+        assert_eq!(empty(&mut run, 0), Some(Command::Settle));
+        assert_eq!(empty(&mut run, 400), Some(Command::Eat));
+        assert_eq!(empty(&mut run, 3000), Some(Command::Settle));
+        assert_eq!(empty(&mut run, 6000), Some(Command::Stop));
+        assert_eq!(run.meal_requests(), 1);
+        assert_eq!(run.summary().unwrap().0, End::Exhausted);
     }
 
     #[test]

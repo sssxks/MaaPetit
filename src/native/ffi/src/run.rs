@@ -29,7 +29,10 @@ impl Session {
             pier: s.pier,
         });
         let target = petit_hud::targets::nearest(mask, fish);
-        let command = self.task.scan(now, ready, shore, target, stalled)?;
+        let exhausted = ready && petit_hud::fishing::exhausted(pixels);
+        let command = self
+            .task
+            .scan(now, ready, shore, target, stalled, exhausted)?;
         self.walked = matches!(command, Command::Walk(..));
         Some(command)
     }
@@ -64,6 +67,31 @@ pub extern "C" fn maapetit_run_validate_patrol_v1(casts: u32, seconds: u32) -> i
 #[unsafe(no_mangle)]
 pub extern "C" fn maapetit_run_patrol_v1(now: u64, casts: u32, seconds: u32) -> *mut Session {
     let Some(limits) = limits(casts, seconds) else {
+        return ptr::null_mut();
+    };
+    session(Run::patrol(now, limits))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn maapetit_run_validate_patrol_v2(casts: u32, seconds: u32, meals: u32) -> i32 {
+    if limits(casts, seconds)
+        .and_then(|l| l.with_meals(meals))
+        .is_some()
+    {
+        0
+    } else {
+        -1
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn maapetit_run_patrol_v2(
+    now: u64,
+    casts: u32,
+    seconds: u32,
+    meals: u32,
+) -> *mut Session {
+    let Some(limits) = limits(casts, seconds).and_then(|l| l.with_meals(meals)) else {
         return ptr::null_mut();
     };
     session(Run::patrol(now, limits))
@@ -126,6 +154,7 @@ fn encode(action: Command) -> [i32; 8] {
         Command::Face(target) => return gesture(navigation::face(target)),
         Command::Aim => (2, 1150),
         Command::Adjust => (3, 470),
+        Command::Eat => return gesture(navigation::eat()),
         Command::Retract => {
             let rod = petit_hud::aim::ROD_BUTTON;
             return gesture(Gesture {
@@ -262,7 +291,8 @@ pub unsafe extern "C" fn maapetit_run_result_v1(
         return -1;
     }
     // SAFETY: immutable access for the duration of this call.
-    let Some((end, attempts, catches)) = (unsafe { &*p }).task.summary() else {
+    let task = &unsafe { &*p }.task;
+    let Some((end, attempts, catches)) = task.summary() else {
         return -1;
     };
     let reason = match end {
@@ -270,6 +300,7 @@ pub unsafe extern "C" fn maapetit_run_result_v1(
         End::Deadline => "deadline",
         End::LostCoast => "lost",
         End::Blocked => "blocked",
+        End::Exhausted => "exhausted",
         End::Rod(Action::NotReady) => "not_ready",
         End::Rod(Action::NoFish) => "no_fish",
         End::Rod(Action::NoBite) => "no_bite",
@@ -277,7 +308,7 @@ pub unsafe extern "C" fn maapetit_run_result_v1(
         End::Rod(_) => "timeout",
     };
     let json =
-        serde_json::json!({"reason":reason,"attempts":attempts,"catches":catches}).to_string();
+        serde_json::json!({"reason":reason,"attempts":attempts,"catches":catches,"meal_requests":task.meal_requests()}).to_string();
     if json.len() > capacity as usize {
         return -1;
     }
