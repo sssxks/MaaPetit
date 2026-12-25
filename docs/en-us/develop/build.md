@@ -2,6 +2,10 @@
 
 This guide covers setting up a Windows x64 build machine, compiling the Tauri desktop client, assembling the locked Python + MaaFramework runtime, and syncing binaries locally.
 
+## Agent development
+
+The first `uv sync` builds `maapetit._native` using Rust and the host linker. After editing `src/native/`, stop running agents and run `uv sync` again at the repository root. The flower logic lives in `src/native/flower` and its Python bindings in `src/native/python`.
+
 ## Build Environment Requirements
 
 - **Operating System**: Windows 10 or Windows 11 x64.

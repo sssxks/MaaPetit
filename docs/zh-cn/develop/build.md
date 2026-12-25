@@ -17,7 +17,8 @@ pnpm run dev:app
 ```
 
 - `debug` 构建会自动定位仓库根目录，并在缺少 `maafw/` 与 `python/` 时按约定回退到 `.venv/` 中的 `maa/bin` 与 Python 解释器。
-- 修改 `src/maapetit/` 下的 Python 代码无需重启桌面端（任务停止后重跑即生效）；前端走 Vite HMR；Rust 修改自动增量重编重启。
+- 修改 `src/maapetit/` 下的 Python 代码无需重启桌面端（任务停止后重跑即生效）；前端走 Vite HMR；桌面端 Rust 修改自动增量重编重启。
+- 首次运行 `uv sync` 需要 Rust 工具链和本机链接器。修改 `src/native/` 后，停止正在运行的 Agent，再从仓库根目录运行 `uv sync` 重建 `maapetit._native`。摆花核心位于 `src/native/flower`，Python 绑定位于 `src/native/python`。
 - Windows 下若《星布谷地》以管理员权限运行，请从管理员终端（或 `sudo pnpm run dev:app`）启动以获取截屏与输入权限。
 - 离线验证：Python `uv run --frozen ty check` 与 `uv run --frozen pytest` · 前端 `cd client && pnpm test` · Rust `cargo test --manifest-path client/src-tauri/Cargo.toml --lib` · 清单校验 `uv run --no-project python scripts/release.py check`。
 
