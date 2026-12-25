@@ -1,4 +1,5 @@
-use petit_task::desktop_cast::{self as task, Action, Outcome, Verify};
+use petit_task::desktop_cast::{Escape, Verify};
+use petit_task::target::{Action, Outcome, Reporting, Target};
 use pyo3::{exceptions::PyValueError, prelude::*};
 
 fn action(value: Result<Action, &'static str>) -> PyResult<&'static str> {
@@ -19,13 +20,13 @@ fn action(value: Result<Action, &'static str>) -> PyResult<&'static str> {
 }
 
 #[pyclass]
-struct DesktopCast(task::DesktopCast);
+struct DesktopCast(Target);
 
 #[pymethods]
 impl DesktopCast {
     #[new]
     fn new(retrying_range: bool) -> Self {
-        Self(task::DesktopCast::new(retrying_range))
+        Self(Target::new(retrying_range, Reporting::Adaptive))
     }
 
     #[getter]
@@ -88,7 +89,7 @@ impl DesktopCast {
 }
 
 #[pyclass]
-struct DesktopEscape(task::Escape);
+struct DesktopEscape(Escape);
 
 #[pymethods]
 impl DesktopEscape {
