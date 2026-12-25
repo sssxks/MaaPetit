@@ -6,6 +6,7 @@ import ai.onnxruntime.OrtException;
 import ai.onnxruntime.OrtSession;
 import android.content.res.AssetManager;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Rect;
@@ -32,6 +33,7 @@ public final class CoastalModels implements AutoCloseable {
     private final Paint filter = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final int[] pixels = new int[W * H];
     private final Model fish, reticle;
+    private final Template[] templates;
     private boolean closed;
 
     private static final class Model implements AutoCloseable {
@@ -69,6 +71,7 @@ public final class CoastalModels implements AutoCloseable {
     }
 
     public CoastalModels(AssetManager assets) throws IOException, OrtException {
+        templates = loadTemplates(assets);
         fish = new Model(assets, "fish_det.onnx", 640, 384);
         try {
             reticle = new Model(assets, "reticle_cls.onnx", 96, 96);
@@ -189,101 +192,58 @@ public final class CoastalModels implements AutoCloseable {
         return result;
     }
 
-    // Four-bit correlation weights derived from resource/image/fishing/cast_bobber_{miss,hit}.png.
-    // Each row is 30 samples. No extra Android assets are needed.
-    private static final String[] BOBBERS = {
-        "000000000000000000000000000000" +
-        "000000000000000010000000000000" +
-        "000000000000008bba500000000000" +
-        "00000000000004b8adb10000000000" +
-        "000000000000079119d30000000000" +
-        "000000000000097006d40000000000" +
-        "0000000000002b5004d70000000000" +
-        "0000000000004c4002d90000000000" +
-        "0000000000008d2000ba1000000000" +
-        "000000000006cc00009c6000000000" +
-        "0000000004cfd600004aca30000000" +
-        "000000006dfc30000004bdb5000000" +
-        "00000004ee600000000006dd400000" +
-        "0000001be70000000000008eb20000" +
-        "0000008e800000000000001afa0000" +
-        "000000cd1000000000000005eb0000" +
-        "000003e80000000000000000ad2000" +
-        "000006e700000000000000009d4000" +
-        "000005ec6000000000000005cc2000" +
-        "000006eec9200000000004acdb1000" +
-        "000006ecccb964222358bdccab3000" +
-        "000005d9479abbcccdddca548b1000" +
-        "000000ba1000234665420000990000" +
-        "0000008c4000000000000004b90000" +
-        "0000001aa300000000000019a20000" +
-        "00000006c80000000000007c500000" +
-        "000000008d930000000028c8000000" +
-        "0000000019dc52000006bd91000000" +
-        "00000000007cec9779dfd800000000" +
-        "000000000003aeffffdc3000000000" +
-        "000000000000003553000000000000" +
-        "000000000000000000000000000000" +
-        "000000000000000000000000000000" +
-        "000000000000000000000000000000" +
-        "000000000000000000000000000000" +
-        "000000000000000000000000000000",
-        "000000000000000000000367730001" +
-        "000000000000000000000036773010" +
-        "000000000000000000000003688300" +
-        "00000000000008cba5000000478710" +
-        "0000000000004eeeec200000158860" +
-        "0000000000007eb6bd700000025870" +
-        "000000000000ad608d900000002686" +
-        "000000000000ac406db00000000477" +
-        "000000000001bb203cc20000000258" +
-        "000000000005c9100cc50000000036" +
-        "00000000003bc7000ac80000000015" +
-        "0000000019bcb40005cb8000000004" +
-        "00000004bdc84000007bca30000002" +
-        "0000001bdb5000000006aca1000001" +
-        "0000008db2000000000029c9000000" +
-        "000001cd60000000000004ab700000" +
-        "000006d9000000000000006c900000" +
-        "00000ad6000000000000002bc10000" +
-        "00000cc30000000000000009c50000" +
-        "00000ac9500000000000017bc50000" +
-        "000008ccb841000000026abcc30000" +
-        "00000acbba9864334679abbcc50000" +
-        "000009c53567888999a9999bd40000" +
-        "000006d7000013455554215cd10000" +
-        "000002cc500000000000008cb00000" +
-        "0000008db2000000000005bc700000" +
-        "0000001dda20000000004bd9000020" +
-        "00000007dda200000005adc3000000" +
-        "000000005cdc6422369cdb40000000" +
-        "0000000005cedcbbbddda300000000" +
-        "000000010008accdcba50000000000" +
-        "000000000000013431000000000000" +
-        "000000000000000000000000000000" +
-        "320000000000000000000000000000" +
-        "100000000000000000000000000000" +
-        "000000000000000001000000000000",
-    };
+    private static final int TEMPLATE_WIDTH = 30, TEMPLATE_HEIGHT = 36;
+
+    private static Template[] loadTemplates(AssetManager assets) throws IOException {
+        double[] scales = {0.80, 0.88, 0.96, 1, 1.08, 1.16};
+        String[] paths = {"cast_bobber_miss.png", "cast_bobber_hit.png"};
+        Template[] templates = new Template[paths.length * scales.length];
+        int index = 0;
+        for (String path : paths) {
+            int[] pattern = loadPattern(assets, path);
+            for (double scale : scales) templates[index++] = new Template(pattern, scale);
+        }
+        return templates;
+    }
+
+    private static int[] loadPattern(AssetManager assets, String path) throws IOException {
+        try (InputStream stream = assets.open(path)) {
+            Bitmap bitmap = BitmapFactory.decodeStream(stream);
+            if (bitmap == null) throw new IOException("Cannot decode " + path);
+            try {
+                if (bitmap.getWidth() != TEMPLATE_WIDTH || bitmap.getHeight() != TEMPLATE_HEIGHT)
+                    throw new IOException("Expected a 30x36 template in " + path);
+                int[] pattern = new int[TEMPLATE_WIDTH * TEMPLATE_HEIGHT];
+                bitmap.getPixels(pattern, 0, TEMPLATE_WIDTH, 0, 0, TEMPLATE_WIDTH, TEMPLATE_HEIGHT);
+                // Quantize grayscale to the original four-bit levels before interpolation.
+                for (int i = 0; i < pattern.length; i++)
+                    pattern[i] = Math.min(15, (channel(pattern[i], 0) + 5) / 11);
+                return pattern;
+            } finally {
+                bitmap.recycle();
+            }
+        }
+    }
 
     private static final class Template {
         final int width, height, offset, minRadius, maxRadius;
         final int[] weights;
         final double mean, norm;
 
-        Template(String pattern, double scale) {
-            width = (int) Math.rint(30 * scale);
-            height = (int) Math.rint(36 * scale);
+        Template(int[] pattern, double scale) {
+            width = (int) Math.rint(TEMPLATE_WIDTH * scale);
+            height = (int) Math.rint(TEMPLATE_HEIGHT * scale);
             offset = (int) Math.rint(8 * scale);
             minRadius = (int) Math.rint(48 * scale);
             maxRadius = (int) Math.rint(72 * scale);
             weights = new int[width * height];
             int sum = 0, squares = 0;
             for (int i = 0; i < weights.length; i++) {
-                double x = Math.max(0, (i % width + 0.5) * 30 / width - 0.5);
-                double y = Math.max(0, (i / width + 0.5) * 36 / height - 0.5);
+                double x = Math.max(0, (i % width + 0.5) * TEMPLATE_WIDTH / width - 0.5);
+                double y = Math.max(0, (i / width + 0.5) * TEMPLATE_HEIGHT / height - 0.5);
                 int left = (int) x, top = (int) y;
-                int right = Math.min(left + 1, 29), bottom = Math.min(top + 1, 35);
+                int right = Math.min(left + 1, TEMPLATE_WIDTH - 1);
+                int bottom = Math.min(top + 1, TEMPLATE_HEIGHT - 1);
                 double dx = x - left, dy = y - top;
                 double a = sample(pattern, left, top) * (1 - dx) + sample(pattern, right, top) * dx;
                 double b = sample(pattern, left, bottom) * (1 - dx) + sample(pattern, right, bottom) * dx;
@@ -296,8 +256,8 @@ public final class CoastalModels implements AutoCloseable {
             norm = squares - mean * sum;
         }
 
-        private static int sample(String pattern, int x, int y) {
-            return Character.digit(pattern.charAt(y * 30 + x), 16);
+        private static int sample(int[] pattern, int x, int y) {
+            return pattern[y * TEMPLATE_WIDTH + x];
         }
 
         double correlation(int[] hp, int center) {
@@ -315,13 +275,6 @@ public final class CoastalModels implements AutoCloseable {
             double variance = squares - (double) sum * sum / weights.length;
             return variance > 0 ? (dot - mean * sum) / Math.sqrt(variance * norm) : 0;
         }
-    }
-
-    private static final ArrayList<Template> TEMPLATES = new ArrayList<>();
-    static {
-        for (String pattern : BOBBERS)
-            for (double scale : new double[]{0.80, 0.88, 0.96, 1, 1.08, 1.16})
-                TEMPLATES.add(new Template(pattern, scale));
     }
 
     private final int[] highpass = new int[W * H];
@@ -406,7 +359,7 @@ public final class CoastalModels implements AutoCloseable {
                 int i = y * W + x;
                 if (highpass[i] > 20 || !stroke(i - 13, 1, 7) || !stroke(i + 6, 1, 7)
                         || !stroke(i - 17 * W, W, 8)) continue;
-                for (Template t : TEMPLATES) {
+                for (Template t : templates) {
                     double match = t.correlation(highpass, i);
                     if (match >= score) {
                         best = i;
