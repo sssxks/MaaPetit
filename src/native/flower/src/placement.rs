@@ -34,7 +34,7 @@ pub struct Observation {
     pub stack: Stack,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Placed,
     Skipped,
@@ -43,46 +43,129 @@ pub enum Outcome {
     Unconfirmed { remaining: Option<u32> },
 }
 
-/// A successful recall means the *same* stack has been verified and the
-/// checkpoint cleared. An error aborts the sequence without another input.
+/// The only operations that can be requested from a game adapter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Drag { retry: u8 },
+    CheckRecall,
+    Observe { attempt: u8 },
+    Done(Outcome),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Event {
+    Dragged(Drag),
+    /// Same card, growth stage and count were verified after cancellation.
+    Recalled,
+    Observed(Observation),
+}
+
+enum Stage {
+    Drag(u8),
+    RecallUnreadable(u8),
+    RecallBlocked,
+    Observe(u8),
+    Done(Outcome),
+}
+
+pub struct Placement {
+    before: NonZeroU32,
+    stage: Stage,
+}
+
+impl Placement {
+    pub fn new(before: NonZeroU32) -> Self {
+        Self {
+            before,
+            stage: Stage::Drag(0),
+        }
+    }
+
+    pub fn action(&self) -> Action {
+        match self.stage {
+            Stage::Drag(retry) => Action::Drag { retry },
+            Stage::RecallUnreadable(_) | Stage::RecallBlocked => Action::CheckRecall,
+            Stage::Observe(attempt) => Action::Observe { attempt },
+            Stage::Done(outcome) => Action::Done(outcome),
+        }
+    }
+
+    /// A release is irreversible. From that point onward we can only inspect
+    /// more evidence or terminate, even if the caller sends a stale event.
+    pub fn advance(&mut self, event: Event) -> Result<(), &'static str> {
+        use Stage::{Done, Drag as Ready, Observe, RecallBlocked, RecallUnreadable};
+        self.stage = match (&self.stage, event) {
+            (Ready(_), Event::Dragged(Drag::Cancelled)) => Done(Outcome::Cancelled),
+            (Ready(_), Event::Dragged(Drag::Blocked)) => RecallBlocked,
+            (Ready(n), Event::Dragged(Drag::Unreadable)) => RecallUnreadable(*n),
+            (Ready(_), Event::Dragged(Drag::Released)) => Observe(0),
+            (RecallBlocked, Event::Recalled) => Done(Outcome::Skipped),
+            (RecallUnreadable(n), Event::Recalled) if *n < PREVIEW_RETRIES => Ready(n + 1),
+            (RecallUnreadable(_), Event::Recalled) => Done(Outcome::NoPreview),
+            (Observe(attempt), Event::Observed(Observation { tile, stack })) => {
+                let remaining = match stack {
+                    Stack::Count(n) => Some(n),
+                    Stack::Missing if self.before.get() == 1 => Some(0),
+                    Stack::Missing | Stack::Unreadable => None,
+                };
+                if !matches!(tile, Tile::Unchanged) && remaining == Some(self.before.get() - 1) {
+                    Done(Outcome::Placed)
+                } else if *attempt == 0 {
+                    Observe(1)
+                } else {
+                    Done(Outcome::Unconfirmed { remaining })
+                }
+            }
+            _ => return Err("摆放事件与当前进度不符，请核对该格。"),
+        };
+        Ok(())
+    }
+}
+
+/// Synchronous hosts can use callbacks. Event-driven hosts use the same
+/// transitions one observation at a time.
 pub fn place<E>(
     before: NonZeroU32,
     mut drag: impl FnMut(u8) -> Result<Drag, E>,
     mut recall: impl FnMut() -> Result<(), E>,
     mut observe: impl FnMut(u8) -> Result<Observation, E>,
 ) -> Result<Outcome, E> {
-    for retry in 0..=PREVIEW_RETRIES {
-        match drag(retry)? {
-            Drag::Cancelled => return Ok(Outcome::Cancelled),
-            Drag::Blocked => {
+    let mut placement = Placement::new(before);
+    loop {
+        let event = match placement.action() {
+            Action::Drag { retry } => Event::Dragged(drag(retry)?),
+            Action::CheckRecall => {
                 recall()?;
-                return Ok(Outcome::Skipped);
+                Event::Recalled
             }
-            Drag::Unreadable => recall()?,
-            Drag::Released => {
-                // Once released we can re-read the evidence, never repeat the input.
-                let mut remaining = None;
-                for attempt in 0..2 {
-                    let Observation { tile, stack } = observe(attempt)?;
-                    remaining = match stack {
-                        Stack::Count(count) => Some(count),
-                        Stack::Missing if before.get() == 1 => Some(0),
-                        Stack::Missing | Stack::Unreadable => None,
-                    };
-                    if !matches!(tile, Tile::Unchanged) && remaining == Some(before.get() - 1) {
-                        return Ok(Outcome::Placed);
-                    }
-                }
-                return Ok(Outcome::Unconfirmed { remaining });
-            }
-        }
+            Action::Observe { attempt } => Event::Observed(observe(attempt)?),
+            Action::Done(outcome) => return Ok(outcome),
+        };
+        placement
+            .advance(event)
+            .expect("callback matches the requested action");
     }
-    Ok(Outcome::NoPreview)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_recall_cannot_turn_a_release_into_a_retry() {
+        let mut placement = Placement::new(NonZeroU32::MIN);
+        placement.advance(Event::Dragged(Drag::Released)).unwrap();
+        assert!(placement.advance(Event::Recalled).is_err());
+        assert_eq!(placement.action(), Action::Observe { attempt: 0 });
+        placement
+            .advance(Event::Observed(Observation {
+                stack: Stack::Missing,
+                tile: Tile::Changed,
+            }))
+            .unwrap();
+        assert!(placement.advance(Event::Dragged(Drag::Unreadable)).is_err());
+        assert_eq!(placement.action(), Action::Done(Outcome::Placed));
+    }
 
     #[test]
     fn recall_failure_aborts_before_new_input() {
