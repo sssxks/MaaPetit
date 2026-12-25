@@ -94,6 +94,7 @@ from maapetit.agent.fishing_shared import (
     CastStamina,
     CastStopped,
     FallbackEatBlocked,
+    FallbackEatRecovered,
     FallbackEatStopped,
     FallbackEatUnconfirmed,
     FishingEatMetrics,
@@ -847,7 +848,7 @@ class CoastalFishingAction(CustomAction):
                     **_hs_kwargs(horizontal_scale_of(runtime)),
                 )
 
-        def _cast_once(best_fish: FishShadow, ocean_side: str) -> tuple[AimResult, CastReelOutcome | _AimCancelled] | None:
+        def _perform_aim(best_fish: FishShadow, ocean_side: str) -> AimResult:
             stats.begin_aim(task_time.monotonic())
             if cast_strategy.key == "flick_cast":
                 adaptive_tracker.begin_flick(runtime, "coastal")
@@ -859,15 +860,10 @@ class CoastalFishingAction(CustomAction):
                     stats.aim_s += max(0.0, task_time.monotonic() - _aim_t0)
             if cast_strategy.key == "flick_cast":
                 adaptive_tracker.finish_flick(runtime, aim_res)
-            if aim_res.status == "stopped" or runtime.stopped:
-                return None
-            if aim_res.status == "cancelled":
-                if aim_res.cancel_reason in ("duration_reached", "no_catch_reached"):
-                    return aim_res, CastDurationReached()
-                return aim_res, _AimCancelled()
-            if aim_res.status == "stamina":
-                return aim_res, CastStamina(frame=aim_res.frame)
-            return aim_res, self._finish_cast_and_reel(
+            return aim_res
+
+        def _reel(aim_res: AimResult) -> CastReelOutcome:
+            return self._finish_cast_and_reel(
                 runtime,
                 adapter,
                 fishing_vision,
@@ -901,24 +897,27 @@ class CoastalFishingAction(CustomAction):
         ) -> _TargetResult | None:
             """Follow one verified fish through stamina recovery and at most one local recast."""
             exhausted_recoveries = 0
-            recast_used = retrying_range
+            cast = casting.DesktopCast(retrying_range)
             aim_res: AimResult | None = None
             aim_extra_meta: dict[str, str] = {}
             loop_outcome: CastReelOutcome | _AimCancelled | _CastLoopStop | _CastTargetLost
+            action = cast.advance()
             while True:
-                if _timed_stop_pending():
-                    loop_outcome = CastDurationReached()
-                    break
-                attempt = _cast_once(best_fish, ocean_side)
-                if attempt is None:
-                    return None
-                aim_res, loop_outcome = attempt
-                if isinstance(loop_outcome, (CastDurationReached, CastNetworkFailed, CastNetworkRecovered)):
-                    break
-                if isinstance(loop_outcome, CastStamina):
-                    if _timed_stop_pending():
-                        loop_outcome = CastDurationReached()
-                        break
+                if action in ("aim", "eat", "search"):
+                    action = cast.advance(expired=_timed_stop_pending())
+                if action == "aim":
+                    aim_res = _perform_aim(best_fish, ocean_side)
+                    action = cast.aim(aim_res.status, runtime.stopped, aim_res.cancel_reason)
+                    if action == "eat":
+                        loop_outcome = CastStamina(frame=aim_res.frame)
+                    elif action == "record":
+                        loop_outcome = _AimCancelled()
+                elif action == "reel":
+                    assert aim_res is not None
+                    loop_outcome = _reel(aim_res)
+                    action = casting.observe_reel(cast, loop_outcome)
+                elif action == "eat":
+                    assert isinstance(loop_outcome, CastStamina)
                     with timed("eat"):
                         eat_res = try_fallback_eat(
                             runtime,
@@ -935,70 +934,80 @@ class CoastalFishingAction(CustomAction):
                             dialogue_detector=detector,
                         )
                     exhausted_recoveries = eat_res.next_recoveries
-                    if isinstance(eat_res, FallbackEatStopped) or runtime.stopped:
-                        return None
+                    action = cast.ate(
+                        isinstance(eat_res, FallbackEatRecovered),
+                        isinstance(eat_res, FallbackEatStopped) or runtime.stopped,
+                    )
                     if isinstance(eat_res, (FallbackEatUnconfirmed, FallbackEatBlocked)):
                         loop_outcome = _CastLoopStop(eat_res.stop_reason)
-                        break
-                    stats.eats += eat_res.eaten
-                    runtime.log("体力已恢复，原地重新确认刚才的鱼影。", detail=True)
+                    elif action == "refresh":
+                        assert isinstance(eat_res, FallbackEatRecovered)
+                        stats.eats += eat_res.eaten
+                        runtime.log("体力已恢复，原地重新确认刚才的鱼影。", detail=True)
+                elif action == "refresh":
                     refreshed = reacquire_nearby_fish(runtime, best_fish, observations.retry_candidates)
-                    if refreshed is None:
-                        loop_outcome = _CastTargetLost()
-                        break
-                    best_fish, pre_aim_frame = refreshed
-                    continue
-
-                if not isinstance(loop_outcome, _AimCancelled):
-                    stats.casts += 1
-                if independent_tracker is not None:
-                    casting.record_release(
-                        runtime, independent_tracker, caught=isinstance(loop_outcome, CastCaught),
+                    action = cast.found(refreshed is not None)
+                    if refreshed is not None:
+                        best_fish, pre_aim_frame = refreshed
+                elif action == "record":
+                    stats.casts += int(cast.counted)
+                    if independent_tracker is not None:
+                        casting.record_release(runtime, independent_tracker, caught=cast.caught)
+                    action = cast.advance(stopped=runtime.stopped)
+                    if action == "stop":
+                        continue
+                    aim_extra_meta = {
+                        "target_quality": target_quality,
+                        "cast_strategy": cast_strategy.key,
+                        "ocean_side": ocean_side,
+                        "ocean_mode": adaptive_tracker.last_ocean_mode,
+                    }
+                elif action == "adapt":
+                    assert aim_res is not None
+                    adapt_note = adaptive_tracker.record_aim_outcome(
+                        aim_res,
+                        candidate=best_fish,
+                        now=task_time.monotonic(),
                     )
-                if isinstance(loop_outcome, CastStopped) or (runtime.stopped and not isinstance(loop_outcome, CastCaught)):
+                    if adapt_note:
+                        runtime.log(adapt_note, detail=True)
+                    action = cast.advance()
+                elif action == "search":
+                    assert isinstance(loop_outcome, (CastEscaped, CastMiss))
+                    refreshed = reacquire_nearby_fish(
+                        runtime, best_fish, observations.retry_candidates,
+                        first_frame=loop_outcome.frame, search_radius_px=RECAST_SEARCH_RADIUS_PX,
+                    )
+                    action = cast.found(refreshed is not None)
+                elif action == "save_loss":
+                    assert refreshed is not None and aim_res is not None
+                    assert isinstance(loop_outcome, (CastEscaped, CastMiss))
+                    bite_tag = stats.record_loss(loop_outcome)
+                    _save_cast_progress(stats_tracker)
+                    submit_aim_samples(
+                        sampler,
+                        aim_res,
+                        pre_aim_frame=pre_aim_frame,
+                        target=best_fish,
+                        bite_outcome=bite_tag,
+                        extra_meta=aim_extra_meta,
+                    )
+                    runtime.log(f"第 {stats.casts} 竿收竿后重新找到附近鱼影，原地补抛。", detail=True)
+                    best_fish, pre_aim_frame = refreshed
+                    action = cast.advance()
+                elif action == "stop":
                     return None
-                aim_extra_meta = {
-                    "target_quality": target_quality,
-                    "cast_strategy": cast_strategy.key,
-                    "ocean_side": ocean_side,
-                    "ocean_mode": adaptive_tracker.last_ocean_mode,
-                }
-                if isinstance(loop_outcome, CastCaught) and (loop_outcome.stopped or runtime.stopped):
+                elif action == "deadline":
+                    loop_outcome = CastDurationReached()
                     break
-                adapt_note = adaptive_tracker.record_aim_outcome(
-                    aim_res,
-                    candidate=best_fish,
-                    now=task_time.monotonic(),
-                )
-                if adapt_note:
-                    runtime.log(adapt_note, detail=True)
-                if (
-                    recast_used
-                    or not isinstance(loop_outcome, (CastEscaped, CastMiss))
-                    or loop_outcome.frame is None
-                    or _timed_stop_pending()
-                ):
+                elif action == "lost":
+                    loop_outcome = _CastTargetLost()
                     break
-                refreshed = reacquire_nearby_fish(
-                    runtime, best_fish, observations.retry_candidates,
-                    first_frame=loop_outcome.frame, search_radius_px=RECAST_SEARCH_RADIUS_PX,
-                )
-                if refreshed is None:
+                elif action == "done":
                     break
-                recast_used = True
-                bite_tag = stats.record_loss(loop_outcome)
-                _save_cast_progress(stats_tracker)
-                submit_aim_samples(
-                    sampler,
-                    aim_res,
-                    pre_aim_frame=pre_aim_frame,
-                    target=best_fish,
-                    bite_outcome=bite_tag,
-                    extra_meta=aim_extra_meta,
-                )
-                runtime.log(f"第 {stats.casts} 竿收竿后重新找到附近鱼影，原地补抛。", detail=True)
-                best_fish, pre_aim_frame = refreshed
-            return _TargetResult(loop_outcome, aim_res, best_fish, pre_aim_frame, aim_extra_meta, recast_used)
+                else:
+                    raise AssertionError(action)
+            return _TargetResult(loop_outcome, aim_res, best_fish, pre_aim_frame, aim_extra_meta, cast.recast_used)
 
         def _summary(ending: str, tracker: FishingSessionTracker) -> str:
             ending = fishing_summary_ending(ending, stop_reason)

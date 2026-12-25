@@ -1,3 +1,4 @@
+mod desktop_cast;
 mod desktop_navigation;
 mod fishing;
 mod grid;
@@ -70,6 +71,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "RED_RELEASE_S",
         petit_task::fishing::RELEASE_MS as f64 / 1000.,
     )?;
+    desktop_cast::register(m)?;
     m.add_class::<fishing::BiteWait>()?;
     m.add_class::<fishing::FishingReel>()?;
     m.add_class::<fishing::FishingHud>()?;

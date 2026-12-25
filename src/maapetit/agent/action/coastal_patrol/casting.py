@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from maapetit.agent import video_annotations
 from maapetit.agent.client_events import emit_radiant_catch
@@ -18,6 +19,13 @@ from maapetit.agent.coastal_vision import (
 from maapetit.agent.daily.runtime import Runtime
 from maapetit.agent.fishing_shared import (
     CastCaught,
+    CastDurationReached,
+    CastEscaped,
+    CastMiss,
+    CastNetworkFailed,
+    CastNetworkRecovered,
+    CastStamina,
+    CastStopped,
     CastReelOutcome,
     _never_expired,
     finish_cast_and_reel,
@@ -39,6 +47,29 @@ from maapetit.agent.protocols import (
 from .host import CoastalPatrolHost
 from .steering import _hs_kwargs
 from .state import _COASTAL_CAST_REEL_POLICY
+
+
+if TYPE_CHECKING:
+    class DesktopCast:
+        recast_used: bool
+        counted: bool
+        caught: bool
+
+        def __init__(self, retrying_range: bool) -> None: ...
+        def advance(self, *, stopped: bool = False, expired: bool = False) -> str: ...
+        def aim(self, status: str, stopped: bool, reason: str | None) -> str: ...
+        def reel(self, status: str, *, stopped: bool = False, has_frame: bool = False) -> str: ...
+        def ate(self, recovered: bool, stopped: bool) -> str: ...
+        def found(self, found: bool) -> str: ...
+
+    class DesktopEscape:
+        def due(self, now: float, start: float) -> bool: ...
+        def sample(self, nearby: bool) -> bool: ...
+
+    class DesktopVerify:
+        def observe(self, matched: bool) -> str: ...
+else:
+    from maapetit._native import DesktopCast, DesktopEscape, DesktopVerify
 
 
 def _dismiss_stuck_map_overlay(runtime: Runtime, frame: Frame) -> bool:
@@ -78,6 +109,7 @@ def _verify_fish_multi_angle(
         shadows differently from a real submerged fish silhouette), checks that a real
         fish shadow persists in open deep ocean, and returns `(verified_fish, yaw_applied)`.
         """
+    verify = DesktopVerify()
     adapter.check()
     # 1. Confirm after walking momentum settles.
     runtime.sleep(0.15)
@@ -96,15 +128,17 @@ def _verify_fish_multi_angle(
     first = match_fish_shadow(
         f1, (candidate.cx, candidate.cy), max_distance=95.0, is_gold=candidate.is_gold,
     )
-    if first is None:
+    if verify.observe(first is not None) == "rejected":
         return (None, 0)
 
     # 2. Shift viewing angle slightly toward the ocean side to confirm from a second angle.
     # Allow one brief re-capture (0.10s) if breaking surf momentarily hides the fish on frame2.
     yaw_dx = -65 if ocean_side == "left" else 65
     _nav_ctrl.relative_camera(runtime.controller, yaw_dx, 0)
-    for attempt in range(2):
-        runtime.sleep(0.12 if attempt == 0 else 0.10)
+    assert first is not None
+    delay = 0.12
+    while True:
+        runtime.sleep(delay)
         if runtime.stopped:
             return (None, yaw_dx)
         frame2 = runtime.capture()
@@ -122,8 +156,12 @@ def _verify_fish_multi_angle(
         verified = match_fish_shadow(
             f2, (first.cx, first.cy), max_distance=150.0, is_gold=first.is_gold,
         )
-        if verified is not None:
+        decision = verify.observe(verified is not None)
+        if decision == "accepted":
             return (verified, yaw_dx)
+        if decision == "restore":
+            break
+        delay = 0.10
 
     # No fish confirmed at second angle -> restore original coastline yaw and keep patrolling.
     _nav_ctrl.relative_camera(runtime.controller, -yaw_dx, 0)
@@ -152,37 +190,25 @@ def _finish_cast_and_reel(
     network_guard: NetworkReconnectGuard,
 ) -> CastReelOutcome:
     """Confirm cast, wait for golden hook bite, reel in, and settle catch dialogue/OCR."""
-    no_nearby_fish_streak = 0
-    last_escape_check_at: float | None = None
+    escape = DesktopEscape()
 
     def _reset_escape() -> None:
-        nonlocal no_nearby_fish_streak
-        no_nearby_fish_streak = 0
+        escape.sample(True)
 
     def _check_coastal_escape(frame: Frame, now_b: float, bite_start: float) -> bool:
-        nonlocal no_nearby_fish_streak, last_escape_check_at
         if drop_xy is None:
             return False
         video_annotations.publish_focus(video_annotations.Focus.FLOAT, drop_xy)
-        if last_escape_check_at is None:
-            last_escape_check_at = bite_start
-        # Real bites on hooked fish arrive in ~4.5-7.5s. If >= 7.5s pass and no fish shadow
-        # remains anywhere near the bobber drop point for 3 checks, the fish swam away -> retract early.
-        if (now_b - bite_start) < 7.5 or (now_b - last_escape_check_at) < 0.45:
+        if not escape.due(now_b, bite_start):
             return False
-        last_escape_check_at = now_b
         dx0, dy0 = drop_xy
         ocean_b = segment_open_ocean(frame, tracker=tracker, **_hs_kwargs(horizontal_scale_of(runtime)))
         detected_b = detect_fish_shadows(
             frame, ocean_mask=ocean_b, max_y=COASTAL_FISH_MAX_Y, tracker=tracker,
             **_hs_kwargs(horizontal_scale_of(runtime)),
         )
-        nearby = [f for f in detected_b if ((f.cx - dx0) ** 2 + (f.cy - dy0) ** 2) ** 0.5 <= 185.0]
-        if not nearby:
-            no_nearby_fish_streak += 1
-            return no_nearby_fish_streak >= 3
-        no_nearby_fish_streak = 0
-        return False
+        nearby = any((f.cx - dx0) ** 2 + (f.cy - dy0) ** 2 <= 185.0 ** 2 for f in detected_b)
+        return escape.sample(nearby)
 
     outcome = finish_cast_and_reel(
         runtime,
@@ -211,6 +237,22 @@ def _finish_cast_and_reel(
     ):
         emit_radiant_catch(mode="coastal", fish_name=outcome.name, cast_index=cast_idx)
     return outcome
+
+
+def observe_reel(cast: DesktopCast, outcome: CastReelOutcome) -> str:
+    match outcome:
+        case CastCaught():
+            return cast.reel("caught", stopped=outcome.stopped)
+        case CastMiss() | CastEscaped():
+            return cast.reel("loss", has_frame=outcome.frame is not None)
+        case CastStopped():
+            return cast.reel("stopped")
+        case CastStamina():
+            return cast.reel("stamina")
+        case CastDurationReached():
+            return cast.reel("deadline")
+        case CastNetworkFailed() | CastNetworkRecovered():
+            return cast.reel("network")
 
 
 def record_release(runtime: Runtime, tracker: CoastalAdaptiveTracker, *, caught: bool) -> None:
