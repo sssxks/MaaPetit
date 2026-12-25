@@ -7,38 +7,16 @@ from functools import lru_cache
 import cv2
 import numpy as np
 
+from maapetit._native import Grid as Grid, over_load_meter
 from maapetit.agent import video_annotations
 
 from maapetit.paths import app_root
 
 DATA = app_root() / "resource" / "data"
 FLOWER_TAB_ROI = (25, 536, 495, 610)
-HEADER_BOTTOM = 70
 BOTTOM_SHADE_Y = 600  # Inventory gradient in the normalized 720p drag view.
 MIN_GRID_JUNCTIONS = 9
 Point = tuple[int, int]
-
-
-def over_load_meter(point: Point) -> bool:
-    x, y = point
-    return 900 <= x <= 1025 and y < HEADER_BOTTOM
-
-
-@dataclass(frozen=True)
-class Grid:
-    center: Point
-    right: tuple[float, float]
-    down: tuple[float, float]
-    perspective: float = 0.0
-
-    def point(self, col: int, row: int) -> Point:
-        scale = 1 / (1 - self.perspective*row)
-        return (round(self.center[0] + (self.right[0]*col + self.down[0]*row)*scale),
-                round(self.center[1] + (self.right[1]*col + self.down[1]*row)*scale))
-
-    @property
-    def pitch(self) -> float:
-        return float(np.hypot(*self.right))
 
 
 def _intersections(area):

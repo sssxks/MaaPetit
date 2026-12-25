@@ -1,3 +1,5 @@
+mod grid;
+
 use petit_flower::grid::{Point, Shape};
 use std::collections::{HashMap, HashSet};
 
@@ -99,6 +101,7 @@ fn align_to_corners(
 
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    grid::register(m)?;
     m.add_function(wrap_pyfunction!(corner_indices, m)?)?;
     m.add_function(wrap_pyfunction!(align_to_corners, m)?)?;
     m.add("PlacementError", m.py().get_type::<PlacementError>())?;

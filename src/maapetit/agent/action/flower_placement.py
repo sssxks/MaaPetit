@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable, Collection
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from math import ceil, dist, remainder
 import sys
 
@@ -11,14 +11,16 @@ from maa.custom_action import CustomAction
 
 from maapetit._native import (
     PlacementError as PlacementError, align_to_corners as align_to_corners, corner_indices as corner_indices,
-    flower_inventory, flower_targets,
+    DRAG_BOTTOM, DRAG_SIDE, DRAG_TOP, HEADER_BOTTOM,
+    can_preview, clear_of_controls, drag_point as drag_point, flower_inventory, flower_targets,
+    layout_points as layout_points, over_load_meter as over_load_meter, reachable, same_tile,
 )
 from maapetit.agent.client_config import parse_custom_param
 from maapetit.agent.daily.runtime import Runtime
 from maapetit.agent.file_io import read_json, write_json
 from maapetit.agent.flower_vision import (
-    BOTTOM_SHADE_Y, HEADER_BOTTOM, Grid, Point, Stack, camera_moved, drop_visible, grid_near,
-    over_load_meter, preview_center, vision_for,
+    BOTTOM_SHADE_Y, Grid, Point, Stack, camera_moved, drop_visible, grid_near,
+    preview_center, vision_for,
 )
 from maapetit.agent.game_view import REFERENCE_VIEWPORT, DisplayProfile, GameViewport
 from maapetit.agent.navigation.models import NavigationError
@@ -64,9 +66,6 @@ MAX_PLACEMENT_SIDE = 15
 MAX_PREVIEW_RETRIES = 2
 MAX_TAB_RETRIES = 2
 DRAG_CLEARANCE_PX = 100
-DRAG_SIDE = 60
-DRAG_TOP = 50
-DRAG_BOTTOM = 670
 SCREEN_CENTER = (640, 360)  # The inventory and toolbar disappear while dragging.
 MAP_CENTER = (640, 256)  # Between the construction toolbar and inventory, in 1280×720.
 
@@ -87,90 +86,6 @@ def drag_top_limit(client_height: int, viewport: GameViewport = REFERENCE_VIEWPO
     # within the same tile. A letterboxed viewport still has 16:9 geometry.
     top = HEADER_BOTTOM if viewport.detected_profile == DisplayProfile.FULLSCREEN else DRAG_TOP
     return max(top, drag_margin(client_height, viewport))
-
-
-def drag_point(point: Point, drag_top: int = DRAG_TOP, drag_bottom: int = DRAG_BOTTOM) -> Point:
-    """Keep a held flower away from the camera scroll zones in 1280×720."""
-    x, y = point
-    y = max(drag_top, min(drag_bottom, y))
-    # Move inward past either label only if reachable() confirms the same tile.
-    if over_load_meter((x, y-1)):
-        # Choose the nearer edge. At 1080p y=70 can round back into the meter.
-        if HEADER_BOTTOM + 1 - y <= x - 895:
-            y = HEADER_BOTTOM + 1
-        else:
-            x = 895
-    elif y < HEADER_BOTTOM and 240 <= x < 248:
-        x = 248  # Allow 5 px of grid fit error at the name boundary (245).
-    return max(DRAG_SIDE, min(1280-DRAG_SIDE, x)), y
-
-
-def same_tile(center: Point, point: Point, grid: Grid) -> bool:
-    # Leave room for cursor rounding and slight perspective at the map edges.
-    return (abs(center[0]-point[0]) <= .38*grid.right[0]
-            and abs(center[1]-point[1]) <= .38*grid.down[1])
-
-
-def reachable(center: Point, pointer: Point, grid: Grid) -> bool:
-    # In the 1280×720 drag view, only the E/R hints extend below the item name.
-    x, y = pointer
-    name = x < 245 and y < HEADER_BOTTOM
-    shortcuts = x < 120 and y < 130
-    if name or shortcuts or over_load_meter(pointer):
-        return False
-    return same_tile(center, pointer, grid)
-
-
-def can_preview(point: Point, grid: Grid, drag_top: int = DRAG_TOP, drag_bottom: int = DRAG_BOTTOM) -> bool:
-    cursor = drag_point(point, drag_top, drag_bottom)
-    # The central pitch can overestimate the distance to the top row. With
-    # extra clearance on smaller windows, reserve the full tolerance for
-    # pointer rounding and nudge before dragging instead of probing farther.
-    x, y = point
-    if drag_top == DRAG_TOP and cursor[1] == drag_top and y < drag_top and drag_top-y <= .44*grid.down[1]:
-        return reachable((x, drag_top), cursor, grid)
-    return reachable(point, cursor, grid)
-
-
-def clear_of_controls(point: Point, pitch: float) -> bool:
-    x, y = point
-    top = max(24, round(pitch * .45)) if 390 <= x <= 875 else 110
-    return 45 <= x <= 1160 and top <= y <= 488
-
-
-def layout_points(grid: Grid, rows: int, cols: int, drag_top: int = DRAG_TOP, drag_bottom: int = DRAG_BOTTOM) -> list[Point]:
-    """Fit the layout as close as possible to the center of the drag view."""
-    pitch = grid.pitch
-    radius = ceil(1280 / min(pitch, grid.down[1]))
-    margin = round(grid.down[1] * .5)
-    visible: dict[Point, Point] = {}
-    for row in range(-radius, radius + 1):
-        for col in range(-radius, radius + 1):
-            x, y = grid.point(col, row)
-            if not can_preview((x, y), grid, drag_top, drag_bottom):
-                continue
-            if margin <= y < 720-margin:
-                visible[col, row] = (x, y)
-
-    def distance_to_center(origin):
-        x, y = visible[origin]
-        u, v = grid.point(origin[0] + cols - 1, origin[1] + rows - 1)
-        return dist(((x + u) / 2, (y + v) / 2), SCREEN_CENTER)
-
-    if rows * cols > len(visible):
-        return []
-    fallback = []
-    for left, top in sorted(visible, key=distance_to_center):
-        if (left + cols - 1, top + rows - 1) not in visible:
-            continue
-        keys = [(left + c, top + r) for r in range(rows) for c in range(cols)]
-        if all(k in visible for k in keys):
-            points = [visible[k] for k in keys]
-            if drag_top >= HEADER_BOTTOM or not any(over_load_meter(p) for p in points):
-                return points
-            if not fallback:
-                fallback = points
-    return fallback
 
 
 class FlowerPlacement:
@@ -261,7 +176,7 @@ class FlowerPlacement:
                 first = round((middle-y)/grid.down[1] - (rows-1)/2)
                 edges = (grid.point(0, first)[1], grid.point(0, first+rows-1)[1])
                 shift = round(middle - sum(edges)/2)
-            centered = replace(grid, center=(x, y + shift))
+            centered = Grid((x, y + shift), grid.right, grid.down, grid.perspective)
             if not shift or not layout_points(centered, rows, cols, self.drag_top, self.drag_bottom):
                 return
             self.log("正在微调镜头，让上下边缘的格子完整显示。")
