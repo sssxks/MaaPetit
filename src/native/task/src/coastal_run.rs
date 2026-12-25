@@ -1,7 +1,8 @@
 //! The host answers one request at a time. This module owns the lifetime of
 //! each cast, including the evidence needed before recording a catch.
 use crate::coastal::{Action, Cast, Observation};
-use crate::patrol::{Intent, Patrol, Shore};
+use crate::patrol::{Intent, Patrol, Shore, TargetLock};
+use crate::target::{Action as Next, Outcome, Reporting, Target};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -46,6 +47,7 @@ pub enum End {
 
 enum Phase {
     Searching,
+    Reacquire { lock: TargetLock, remaining: u8 },
     Fishing(Cast),
     Landing,
     CheckLine { start: u64, seen: bool },
@@ -88,6 +90,7 @@ pub struct Run {
     mode: Mode,
     deadline: u64,
     patrol: Patrol,
+    target: Target,
     phase: Phase,
     attempts: u8,
     catches: Vec<String>,
@@ -108,6 +111,7 @@ impl Run {
             max_casts: limits.casts,
             deadline: now.saturating_add(u64::from(limits.seconds) * 1000),
             patrol: Patrol::default(),
+            target: Target::new(false, Reporting::Summary),
             phase: match mode {
                 Mode::Single => Phase::Fishing(Cast::Idle),
                 Mode::Patrol => Phase::Searching,
@@ -119,7 +123,7 @@ impl Run {
 
     pub fn request(&self) -> Request {
         match &self.phase {
-            Phase::Searching => Request::Scan,
+            Phase::Searching | Phase::Reacquire { .. } => Request::Scan,
             Phase::Fishing(Cast::Idle | Cast::Aiming { .. }) => Request::Aim,
             Phase::CheckLine { .. }
             | Phase::Retracting { .. }
@@ -153,17 +157,39 @@ impl Run {
         target: Option<[f32; 2]>,
         stalled: bool,
     ) -> Option<Command> {
-        if !matches!(self.phase, Phase::Searching) {
+        if !matches!(self.phase, Phase::Searching | Phase::Reacquire { .. }) {
             return None;
         }
         if now >= self.deadline {
             return Some(self.stop(End::Deadline));
+        }
+        // After retraction the camera can have rotated. Require two fresh
+        // sightings at this spot, never compare with pre-cast coordinates.
+        if let Phase::Reacquire { lock, remaining } = &mut self.phase {
+            if ready && shore.is_some_and(|s| !s.pier && s.normal[1] < -0.74) {
+                if let Some(point) = target {
+                    if lock.observe(point) {
+                        self.target.found(true).ok()?;
+                        self.phase = Phase::Fishing(Cast::Idle);
+                        return Some(Command::Face(point));
+                    }
+                } else {
+                    lock.miss();
+                }
+                *remaining -= 1;
+                if *remaining > 0 {
+                    return Some(Command::Settle);
+                }
+            }
+            self.target.found(false).ok()?;
+            self.phase = Phase::Searching;
         }
         Some(match self.patrol.next(ready, shore, target, stalled) {
             Intent::Observe => Command::Settle,
             Intent::Walk { direction, short } => Command::Walk(direction, short),
             Intent::FaceSea(angle) => Command::Turn(angle),
             Intent::Cast(point) => {
+                self.target = Target::new(false, Reporting::Summary);
                 self.phase = Phase::Fishing(Cast::Idle);
                 Command::Face(point)
             }
@@ -187,7 +213,7 @@ impl Run {
             Phase::CheckLine { .. } | Phase::Retracting { .. }
                 if obs.ready && !held && !obs.reel && !obs.bite =>
             {
-                return Some(self.resume(now));
+                return self.finish_target(now, Outcome::Loss { has_frame: true });
             }
             Phase::CheckLine { start, seen } if now.saturating_sub(start) < 1800 => {
                 if seen && can_retract {
@@ -222,7 +248,10 @@ impl Run {
                 Command::Aim
             }
             Action::Adjust => Command::Adjust,
-            Action::Release => Command::Release,
+            Action::Release => {
+                self.target.observe(Outcome::Released, false).ok()?;
+                Command::Release
+            }
             Action::Wait => Command::Wait,
             Action::Rest => Command::Rest,
             Action::Hold => Command::Hold,
@@ -231,7 +260,9 @@ impl Run {
                 Command::Release
             }
             Action::NoFish if self.mode == Mode::Patrol => self.resume(now),
-            Action::Cancelled if self.mode == Mode::Patrol && !held => self.resume(now),
+            Action::Cancelled if self.mode == Mode::Patrol && !held => {
+                return self.finish_target(now, Outcome::Loss { has_frame: false });
+            }
             Action::NoBite if self.mode == Mode::Patrol && !held => {
                 self.phase = Phase::CheckLine {
                     start: now,
@@ -251,10 +282,29 @@ impl Run {
         if !matches!(self.phase, Phase::Landing) {
             return None;
         }
-        if let Some(name) = name.filter(|s| !s.trim().is_empty()) {
+        let name = name.filter(|s| !s.trim().is_empty());
+        let outcome = if name.is_some() {
+            Outcome::Caught { stopped: false }
+        } else {
+            Outcome::Unconfirmed
+        };
+        let command = self.finish_target(now, outcome)?;
+        if let Some(name) = name {
             self.catches.push(name);
         }
-        Some(self.resume(now))
+        Some(command)
+    }
+
+    fn finish_target(&mut self, now: u64, outcome: Outcome) -> Option<Command> {
+        let next = self.target.observe(outcome, false).ok()?;
+        let command = self.resume(now);
+        if next == Next::Search && command != Command::Stop {
+            self.phase = Phase::Reacquire {
+                lock: TargetLock::default(),
+                remaining: 3,
+            };
+        }
+        Some(command)
     }
 
     fn resume(&mut self, now: u64) -> Command {
@@ -368,7 +418,11 @@ mod tests {
             if recovered {
                 assert_eq!(run.frame(27000, idle(), false, 0), Some(Command::Settle));
                 assert_eq!(run.request(), Request::Scan);
-                assert!(matches!(scan(&mut run, 27500), Command::Walk(..)));
+                assert_eq!(scan(&mut run, 27500), Command::Settle);
+                assert_eq!(scan(&mut run, 27900), Command::Face(POINT));
+                hook(&mut run, 28000);
+                assert_eq!(run.landed(33000, None), Some(Command::Settle));
+                assert!(matches!(scan(&mut run, 33500), Command::Walk(..)));
             } else {
                 assert_eq!(run.frame(28600, line(), false, 0), Some(Command::Stop));
                 assert_eq!(run.summary(), Some((End::Rod(Action::NoBite), 1, &[][..])));
