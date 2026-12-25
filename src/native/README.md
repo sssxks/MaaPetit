@@ -5,8 +5,9 @@
 | 目录 | 职责 | 入口 |
 | --- | --- | --- |
 | `flower` | 预留、续摆、库存去重、网格投影、落位状态机、图标及数字识别 | [单格流程](flower/src/placement.rs)、[识别器](flower/src/cards.rs) |
-| `task` | 解析工作台参数，把快照与观测记录转换为领域输入 | [整阵](task/src/flower.rs)、[单格](task/src/placement.rs) |
-| `hud` | 建造界面的卡片栏、遮挡区域、拖动边界和提起路径 | [建造界面](hud/src/flower.rs)、[卡片定位](hud/src/inventory.rs) |
+| `task` | 任务参数、目标复核、钓鱼与摆花状态机 | [钓鱼目标](task/src/target.rs)、 [整阵](task/src/flower.rs)、[单格](task/src/placement.rs) |
+| `game` | 把界面观测转换为任务输入，处理平台相关的视角、坐标和动作映射 | [PC](game/src/pc.rs)、[触屏](game/src/touch.rs) |
+| `hud` | 画面识别、布局与手势标定 | [海岸](hud/src/shore.rs)、 [建造界面](hud/src/flower.rs)、[卡片定位](hud/src/inventory.rs) |
 | `python` | PyO3 扩展 `maapetit._native`，连接 NumPy 和同步输入回调 | [桌面任务](../maapetit/agent/action/flower_placement.py) |
 | `ffi` | 调用方持有内存的 C ABI、触屏坐标映射和 JVM 示例 | [C 头文件](ffi/petit_agent.h)、[Java](ffi/examples/FlowerPlan.java)、[Android 样例](../../android/README.md) |
 
@@ -24,15 +25,19 @@
 
 ### 巡逻与平台边界
 
-[Run](task/src/coastal_run.rs) 组合 [Patrol](task/src/patrol.rs) 和 [Cast](task/src/coastal.rs)，持有当前阶段、截止时间、实际提起鱼竿的次数和确认过的鱼名。每次只请求一种观测，调用方根据返回的动作完成输入后再提交下一帧。收线结束后单独请求渔获证据，读取完成后再决定继续还是停止。用 [三竿现场记录](task/tests/patrol_trace.rs) 可以在没有手机和图像的环境里回归流程。
+两端先用 [TargetLock](task/src/patrol.rs) 做连续观测。多个目标交换排名时优先复核上次选中的鱼。确认目标后，共用 [Target](task/src/target.rs) 决定本次抛竿的结果、是否需要重新搜索和补抛。每个目标至多原地补抛一次。没有鱼名证据的结果保持待确认。桌面端订阅中间记录以更新自适应瞄准，手机端只需要最终结果。
 
-| 边界 | 输入和职责 |
+| 边界 | 代码和职责 |
 | --- | --- |
-| Rust 任务 | 接受海岸方向、距离、码头、目标和鱼竿状态。给出移动、转向、朝向目标、控竿和停止等意图。任务 crate 不依赖 HUD、ONNX 或系统 API。 |
-| Rust 游戏适配 | [海岸分割与几何](hud/src/shore.rs)、[可达鱼影](hud/src/targets.rs)、[鱼影和准星分类](hud/src/detection.rs)、[渔获文字判定](hud/src/catch.rs) 提供观测。[触屏导航](hud/src/navigation.rs) 和 [瞄准](hud/src/aim.rs) 处理布局与手势。 |
-| 绑定与 Android 宿主 | [C ABI](ffi/src/run.rs) 组合任务和适配器。[NativeRun](../../android/src/debug/java/org/maapetit/agent/NativeRun.java) 负责句柄、缓冲区、输入派发和结果展示。Android 提供截图、时钟、前台校验、位图操作、模型执行与触控。 |
+| 任务规则 | `petit-task` 接受可达目标、海岸方向、距离、码头、鱼竿状态和渔获证据，给出语义动作。这里不依赖游戏界面、ONNX、系统 API 和外部语言绑定。 |
+| PC 游戏适配 | [PC 目标观测](game/src/pc.rs)、[转向和步速](game/src/pc/steering.rs)、[多视角复核](game/src/pc/verification.rs) 处理参考视口、相机运动和控制器标定。 |
+| 触屏游戏适配 | [触屏适配](game/src/touch.rs) 组装 `Scan` 并将动作转换成手势。它使用 [海岸分割](hud/src/shore.rs)、[可达目标](hud/src/targets.rs)、[触屏导航](hud/src/navigation.rs) 和 [瞄准](hud/src/aim.rs)。 |
+| 桌面宿主 | [PcCastSession](../maapetit/agent/action/coastal_patrol/session.py) 通过 PyO3 驱动单个目标，负责输入、采样、学习和统计。[PcPatrolUi](../maapetit/agent/action/coastal_patrol/ui.py) 处理弹窗和体力检查。 |
+| 手机宿主 | [C ABI](ffi/src/run.rs) 管理句柄和数据转换。[NativeRun](../../android/src/debug/java/org/maapetit/agent/NativeRun.java) 负责 JNA 缓冲区、输入派发和结果展示。Android 提供截图、时钟、前台校验、位图操作、模型执行与触控。 |
 
-桌面正式巡逻仍由 [coastal_fishing.py](../maapetit/agent/action/coastal_fishing.py) 编排，使用 [PC 观测接口](../maapetit/agent/action/coastal_patrol/observations.py) 和原有追踪、补抛、绕障策略。Android 的近岸巡逻使用上述 Rust 任务。桌面与 Android 共用咬钩及收线规则，电脑端 ADB 测试入口仍仅执行单竿。修改规则后运行 [跨端对照测试](../../tests/test_android_coastal.py) 和桌面回归，再重新构建 APK。
+整场巡逻仍有两条入口。手机由 [Run](task/src/coastal_run.rs) 组合 [Patrol](task/src/patrol.rs) 和 [Cast](task/src/coastal.rs)，管理时间和次数上限、超时收竿、体力补给与终止。桌面由 [coastal_fishing.py](../maapetit/agent/action/coastal_fishing.py) 保留全局巡逻、复杂绕障、网络恢复和后台任务协调。电脑端 [ADB 测试入口](../../android/coastal.py) 只测试一次触屏抛竿。
+
+修改规则后，使用 [三竿现场记录](task/tests/patrol_trace.rs) 回归动作序列，使用 [PC 单竿回归](../../tests/test_coastal_cast_session.py) 和 [触屏对照测试](../../tests/test_android_coastal.py) 检查宿主接线。现场记录是观测和动作的回放，验证模型推理还需在手机上做[画面回放](../../android/README.md)。
 
 [手机 HUD](hud/src/fishing.rs) 读取 1280×576 紧密排列的 BGRA。鱼影和准星模型使用中间的 1024×576 画面，[缩放](hud/src/viewport.rs) 到桌面模型的 1280×720 视口。游戏触点仍在 2400×1080 物理坐标中。卷线轮消失和咬钩后没有卷线轮均不直接代表捕获成功。
 
