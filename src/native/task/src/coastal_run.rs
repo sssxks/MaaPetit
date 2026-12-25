@@ -90,8 +90,18 @@ impl Default for PatrolLimits {
 }
 
 impl PatrolLimits {
+    pub const MAX: Self = Self {
+        casts: 12,
+        seconds: 720,
+        meals: 8,
+    };
+
+    pub fn values(self) -> [u32; 3] {
+        [self.casts.into(), self.seconds.into(), self.meals.into()]
+    }
+
     pub fn with_meals(mut self, meals: u32) -> Option<Self> {
-        if meals > 8 {
+        if meals > u32::from(Self::MAX.meals) {
             return None;
         }
         self.meals = meals as u8;
@@ -102,7 +112,9 @@ impl PatrolLimits {
         let defaults = Self::default();
         let casts = casts.unwrap_or(u32::from(defaults.casts));
         let seconds = seconds.unwrap_or(u32::from(defaults.seconds));
-        if !(1..=12).contains(&casts) || !(1..=720).contains(&seconds) {
+        if !(1..=u32::from(Self::MAX.casts)).contains(&casts)
+            || !(1..=u32::from(Self::MAX.seconds)).contains(&seconds)
+        {
             return None;
         }
         Some(Self {

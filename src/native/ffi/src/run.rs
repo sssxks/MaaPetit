@@ -23,6 +23,20 @@ fn limits(casts: u32, seconds: u32) -> Option<PatrolLimits> {
     )
 }
 
+/// # Safety
+/// Pass six aligned writable integers for defaults and maxima.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_patrol_limits_v1(out: *mut u32) -> i32 {
+    if out.is_null() {
+        return -1;
+    }
+    // SAFETY: the host supplies six writable elements for the duration of this call.
+    let values = unsafe { &mut *out.cast::<[u32; 6]>() };
+    values[..3].copy_from_slice(&PatrolLimits::default().values());
+    values[3..].copy_from_slice(&PatrolLimits::MAX.values());
+    0
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn maapetit_run_validate_patrol_v1(casts: u32, seconds: u32) -> i32 {
     if limits(casts, seconds).is_some() {

@@ -98,6 +98,8 @@ enum petit_input {
     INPUT_HOLD, INPUT_REST, INPUT_STOP
 };
 petit_run *maapetit_run_new_v1(int32_t patrol, uint64_t now);
+/* Defaults then maxima, each in order: casts, seconds, equipped-food taps. */
+int32_t maapetit_patrol_limits_v1(uint32_t out[6]);
 /* Patrol only. casts 1..12, seconds 1..720. Zero selects the respective
  * default (3, 180). Invalid limits return -1 from validate (0 on success)
  * or NULL from new. Use maapetit_run_free_v1 for either constructor. */
