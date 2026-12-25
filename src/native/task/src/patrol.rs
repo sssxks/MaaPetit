@@ -117,7 +117,7 @@ mod tests {
             }
         );
         assert_eq!(p.next(true, coast(), fish, false), Observe);
-        assert_eq!(p.next(true, coast(), fish, false), Cast(fish.unwrap()));
+        assert_eq!(p.next(true, coast(), fish, false), Cast([0.5, 0.2]));
         assert!(matches!(p.next(true, coast(), fish, false), Walk { .. }));
         assert_eq!(p.next(true, coast(), fish, false), Observe);
         assert_eq!(p.next(false, coast(), fish, false), NotReady);

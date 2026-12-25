@@ -31,7 +31,7 @@ pub fn walk([x, y]: [f32; 2], short: bool) -> Gesture {
     if !length.is_finite() || length == 0. {
         return Gesture::idle(STICK);
     }
-    // TouchCoast multiplies in float before dividing by the double length.
+    // The original controller multiplies in float before dividing by the double length.
     let offset = |v: f32| {
         let scaled = 225. * v;
         if scaled.is_finite() {
@@ -198,7 +198,7 @@ mod tests {
         assert!(!terrain.stalled(&frame, false));
         assert!(!terrain.stalled(&frame[..frame.len() - 1], true));
         assert!(terrain.stalled(&frame, true));
-        for pixel in frame.chunks_exact_mut(4) {
+        for pixel in frame.as_chunks_mut::<4>().0 {
             pixel.copy_from_slice(&[255, 247, 255, 0]);
         }
         assert!(!terrain.stalled(&frame, true));
