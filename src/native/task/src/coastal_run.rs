@@ -50,7 +50,38 @@ enum Phase {
     Stopped(End),
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct PatrolLimits {
+    casts: u8,
+    seconds: u16,
+}
+
+impl Default for PatrolLimits {
+    fn default() -> Self {
+        Self {
+            casts: 3,
+            seconds: 180,
+        }
+    }
+}
+
+impl PatrolLimits {
+    pub fn new(casts: Option<u32>, seconds: Option<u32>) -> Option<Self> {
+        let defaults = Self::default();
+        let casts = casts.unwrap_or(u32::from(defaults.casts));
+        let seconds = seconds.unwrap_or(u32::from(defaults.seconds));
+        if !(1..=12).contains(&casts) || !(1..=720).contains(&seconds) {
+            return None;
+        }
+        Some(Self {
+            casts: casts as u8,
+            seconds: seconds as u16,
+        })
+    }
+}
+
 pub struct Run {
+    max_casts: u8,
     mode: Mode,
     deadline: u64,
     patrol: Patrol,
@@ -61,9 +92,18 @@ pub struct Run {
 
 impl Run {
     pub fn new(mode: Mode, now: u64) -> Self {
+        Self::start(mode, now, PatrolLimits::default())
+    }
+
+    pub fn patrol(now: u64, limits: PatrolLimits) -> Self {
+        Self::start(Mode::Patrol, now, limits)
+    }
+
+    fn start(mode: Mode, now: u64, limits: PatrolLimits) -> Self {
         Self {
             mode,
-            deadline: now.saturating_add(180_000),
+            max_casts: limits.casts,
+            deadline: now.saturating_add(u64::from(limits.seconds) * 1000),
             patrol: Patrol::default(),
             phase: match mode {
                 Mode::Single => Phase::Fishing(Cast::Idle),
@@ -177,7 +217,7 @@ impl Run {
     }
 
     fn resume(&mut self, now: u64) -> Command {
-        if self.mode == Mode::Single || self.attempts >= 3 {
+        if self.mode == Mode::Single || self.attempts >= self.max_casts {
             return self.stop(End::Complete);
         }
         if now >= self.deadline {
@@ -246,6 +286,29 @@ mod tests {
             Some(Command::Release)
         );
         assert_eq!(run.request(), Request::Evidence);
+    }
+
+    #[test]
+    fn patrol_limits() {
+        for (casts, seconds) in [(0, 1), (1, 0), (13, 720), (12, 721), (257, 65537)] {
+            assert!(PatrolLimits::new(Some(casts), Some(seconds)).is_none());
+        }
+        let mut run = Run::patrol(100, PatrolLimits::new(None, Some(1)).unwrap());
+        assert_eq!(scan(&mut run, 1099), Command::Settle);
+        assert_eq!(scan(&mut run, 1100), Command::Stop);
+        assert_eq!(run.summary().unwrap().0, End::Deadline);
+
+        let mut run = Run::patrol(0, PatrolLimits::new(Some(12), Some(720)).unwrap());
+        for i in 0..12 {
+            let t = 60000 * i;
+            if i > 0 {
+                assert!(matches!(scan(&mut run, t), Command::Walk(..)));
+            }
+            face(&mut run, t + 1);
+            hook(&mut run, t + 3);
+            run.landed(t + 5000, None).unwrap();
+        }
+        assert_eq!(run.summary(), Some((End::Complete, 12, &[][..])));
     }
 
     #[test]

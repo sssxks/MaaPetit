@@ -2,7 +2,7 @@
 use petit_hud::navigation::{self, Gesture, Terrain};
 use petit_task::{
     coastal::{Action, Observation},
-    coastal_run::{Command, End, Mode, Request, Run},
+    coastal_run::{Command, End, Mode, PatrolLimits, Request, Run},
     patrol::Shore,
 };
 use std::{ptr, slice};
@@ -42,15 +42,43 @@ pub extern "C" fn maapetit_run_new_v1(patrol: i32, now: u64) -> *mut Session {
     } else {
         Mode::Patrol
     };
+    session(Run::new(mode, now))
+}
+
+fn limits(casts: u32, seconds: u32) -> Option<PatrolLimits> {
+    PatrolLimits::new(
+        (casts != 0).then_some(casts),
+        (seconds != 0).then_some(seconds),
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn maapetit_run_validate_patrol_v1(casts: u32, seconds: u32) -> i32 {
+    if limits(casts, seconds).is_some() {
+        0
+    } else {
+        -1
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn maapetit_run_patrol_v1(now: u64, casts: u32, seconds: u32) -> *mut Session {
+    let Some(limits) = limits(casts, seconds) else {
+        return ptr::null_mut();
+    };
+    session(Run::patrol(now, limits))
+}
+
+fn session(task: Run) -> *mut Session {
     Box::into_raw(Box::new(Session {
-        task: Run::new(mode, now),
+        task,
         terrain: Terrain::default(),
         walked: false,
     }))
 }
 
 /// # Safety
-/// Free a handle from maapetit_run_new_v1 exactly once after all calls finish.
+/// Free a handle from either run constructor exactly once after all calls finish.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn maapetit_run_free_v1(p: *mut Session) {
     if !p.is_null() {
