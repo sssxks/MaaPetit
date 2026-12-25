@@ -5,7 +5,7 @@ use pyo3::prelude::*;
 
 #[pyclass(name = "Grid", module = "maapetit._native", frozen, eq)]
 #[derive(PartialEq)]
-struct PyGrid(Grid);
+pub(super) struct PyGrid(pub Grid);
 
 #[pymethods]
 impl PyGrid {

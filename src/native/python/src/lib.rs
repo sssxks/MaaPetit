@@ -1,6 +1,7 @@
 mod grid;
 mod placement;
 mod plan;
+mod vision;
 
 use petit_flower::grid::{Point, Shape};
 use std::collections::HashMap;
@@ -62,6 +63,7 @@ fn align_to_corners(
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(select_flower, m)?)?;
     grid::register(m)?;
+    vision::register(m)?;
     plan::register(m)?;
     placement::register(m)?;
     m.add_function(wrap_pyfunction!(corner_indices, m)?)?;

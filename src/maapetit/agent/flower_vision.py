@@ -7,14 +7,16 @@ from functools import lru_cache
 import cv2
 import numpy as np
 
-from maapetit._native import Grid as Grid, over_load_meter
+from maapetit._native import (
+    BOTTOM_SHADE_Y as BOTTOM_SHADE_Y, Grid as Grid, drop_visible as drop_visible,
+    preview_center as preview_center,
+)
 from maapetit.agent import video_annotations
 
 from maapetit.paths import app_root
 
 DATA = app_root() / "resource" / "data"
 FLOWER_TAB_ROI = (25, 536, 495, 610)
-BOTTOM_SHADE_Y = 600  # Inventory gradient in the normalized 720p drag view.
 MIN_GRID_JUNCTIONS = 9
 Point = tuple[int, int]
 
@@ -129,117 +131,6 @@ def camera_moved(before, current) -> bool:
             if score > .66:
                 shifts.append(((dx-38)*2, (dy-38)*2))
     return len(shifts) >= 3 and bool(np.abs(np.median(shifts, axis=0)).max() >= 4)
-
-
-def _preview_span(mask, width: float, height: float, left: int, top: int, *,
-                  require_outline=False) -> Point | None:
-    # Require both pairs of opposing edges to span a full coarse square.
-    bounds: list[tuple[int, int]] = []
-    for axis, length, span in ((0, width, height), (1, height, width)):
-        edges = np.flatnonzero(mask.sum(axis=axis) >= .42*span)
-        if len(edges) < 2 or not .82*length <= edges[-1]-edges[0] <= 1.12*length:
-            return None
-        bounds.append((int(edges[0]), int(edges[-1])))
-    (x0, x1), (y0, y1) = bounds
-    if require_outline:
-        # The relaxed green mask can also match foliage. Require a hollow
-        # square with at least one edge's worth of pixels in each corner.
-        tile = mask[y0:y1+1, x0:x1+1]
-        size = round(min(tile.shape)/8)
-        ends = (slice(size), slice(-size, None))
-        if tile.mean() > .5 or any(tile[y, x].sum() < size for x in ends for y in ends):
-            return None
-    return left+(x0+x1+1)//2, top+(y0+y1+1)//2
-
-
-def _edge_preview(mask, grid: Grid, left: int, top: int) -> bool:
-    """Check all four edges when the HUD or ground markings obscure a tile."""
-    x, y = grid.center
-    w, h = round(grid.right[0]/2), round(grid.down[1]/2)
-    cx, cy = x-left, y-top
-    tile = mask[cy-h:cy+h+1, cx-w:cx+w+1]
-    if tile.shape != (2*h+1, 2*w+1):
-        return False
-    # Reject isolated petals, the neighboring preview and broad patches of grass.
-    filled = tile.sum()
-    if filled < .4*tile.size or mask.sum()-filled > .22*tile.size:
-        return False
-    cols, rows = tile.mean(axis=0), tile.mean(axis=1)
-    west, east = cols[:5].max(), cols[-5:].max()
-    north, south = rows[:5].max(), rows[-5:].max()
-    if over_load_meter(grid.center):
-        # The label can cover an upper corner on small tiles. Require strong
-        # support along the bottom and opposite side before accepting that case.
-        if south >= .75 and max(west, east) >= .75 and min(west, east) >= .42 and north >= .22:
-            return True
-        weak, middle, _ = sorted((west, east, north))
-        return bool(south >= .60 and middle >= .50 and weak >= .25)
-    # Shading at the bottom or a yellow ground marking anywhere can
-    # obscure the lower edge. Require strong support on the other three.
-    if min(west, east, north) >= .60:
-        return bool(south >= (.22 if y >= BOTTOM_SHADE_Y else .32))
-    # At the top a long item label can hide most of the left edge.
-    return bool(west >= (.22 if x <= 275 and y < 100 else .42) and min(east, north, south) >= .42)
-
-
-def preview_center(frame, expected: Point, grid: Grid, *, blocked=False) -> Point | None:
-    """Locate the green outline or the red striped square for a blocked drop."""
-    x, y = expected
-    width, height = grid.right[0], grid.down[1]
-    radius = round(max(width, height) * .9)
-    left, top = max(0, x-radius), max(0, y-radius)
-    crop = frame[top:y+radius+1, left:x+radius+1]
-    b, g, r = crop.astype(np.int16).transpose(2, 0, 1)
-    at_bottom = y >= BOTTOM_SHADE_Y
-    if blocked:
-        # The conflict overlay fills the square. A few red petals or a thin line do not.
-        mask = (r >= 128) & (r-g >= 52) & (r-b >= 60)
-    else:
-        # The bottom is shaded and the outline can blend with yellow ground markings.
-        # The inventory gradient remains at the bottom even with the bar hidden.
-        green = (10*b <= 3*g) & (r <= g) & (5*r >= 2*g)
-        mask = green & (g >= 128)
-    center = None if blocked and mask.sum() < .4*width*height else _preview_span(mask, width, height, left, top)
-    if center is None and at_bottom and not blocked:
-        # Only relax the threshold if the bright outline is incomplete. Otherwise
-        # shaded grass around a small preview can merge into the square.
-        center = _preview_span(green & (g >= 104), width, height, left, top)
-    if center is None and not blocked:
-        # Pale paving and cool/emerald ground bleed blue through the translucent
-        # green preview, raising B/G above 0.30. Require a hollow green outline
-        # over blue-tinted ground, trying the brighter border threshold first so
-        # a fainter translucent green fill does not turn the square solid.
-        blue_ground = (b >= (36 if at_bottom else 48)) & (5*b >= 2*g)
-        if blue_ground.mean() >= .35:
-            ratio_ok = (10*b <= 7*g) & (5*r >= 2*g)
-            levels = ((185, 55, 35), (128, 55, 35), (104, 38, 26)) if at_bottom else ((185, 55, 35), (128, 55, 35))
-            for min_g, min_gb, min_gr in levels:
-                outline = ratio_ok & (g >= min_g) & (g-b >= min_gb) & (g-r >= min_gr)
-                center = _preview_span(outline, width, height, left, top, require_outline=True)
-                if center is not None:
-                    break
-    # A yellow patch above the top row can pull the measured outline up
-    # even when its overall span looks plausible. Recheck on the local grid.
-    if center and not (y < 100 and abs(center[1]-y) > .20*height):
-        return center if abs(center[0]-x) <= .32*width and abs(center[1]-y) <= .32*height else None
-    # On the second look preview_tile fits a fresh grid at the target. Never
-    # infer a partial outline from a distant grid projected across the map.
-    if abs(grid.center[0]-x) > .32*width or abs(grid.center[1]-y) > .32*height:
-        return None
-    if at_bottom:
-        mask = ((r >= 96) & (r-g >= 39) & (r-b >= 45)) if blocked else green & (g >= 80)
-    return grid.center if _edge_preview(mask, grid, left, top) else None
-
-
-def drop_visible(before, after, center: Point) -> bool:
-    """Compare the same target with the pointer off the map in both frames."""
-    x, y = center
-    # Stay within the center of one coarse square. Suppress thin grid lines and
-    # isolated speckles, leaving the solid part of a new plant or bud.
-    area = np.s_[y-16:y+16, x-16:x+16]
-    diff = cv2.absdiff(before[area], after[area]).max(axis=2)
-    solid = cv2.erode(diff, np.ones((3, 3), np.uint8))
-    return bool((solid > 25).mean() >= .05)
 
 
 @dataclass(frozen=True)
