@@ -11,7 +11,7 @@
     <string name="coast_hint">先走到海岸边，装备鱼竿，面朝大海俯视水面。启动后会切回游戏，抛竿会消耗体力。切出游戏即可停止巡逻。</string>
     <string name="probe">只识别鱼影</string>
     <string name="cast">抛一竿</string>
-    <string name="patrol">近岸巡逻（最多 3 竿或 3 分钟）</string>
+    <string name="patrol">设置近岸巡逻</string>
     <string name="connect">连接 Shizuku</string>
     <string name="start_service">请先启动 Shizuku，再返回此页</string>
     <string name="allow_service">请在 Shizuku 的授权应用中允许 MaaPetit</string>
@@ -21,4 +21,15 @@
     <string name="authorize">等待 Shizuku 授权</string>
     <string name="offline">Shizuku 未连接</string>
     <string name="empty">暂无记录</string>
+    <string name="patrol_setup">近岸巡逻</string>
+    <string name="patrol_casts">最多 %1$d 竿</string>
+    <string name="patrol_minutes">最多 %1$d 分钟</string>
+    <string name="patrol_no_food">不补充体力</string>
+    <string name="patrol_food">最多用 %1$d 份</string>
+    <string name="patrol_hint">抛竿会消耗体力。开启补给后，体力耗尽时会使用已装备的快捷食物。</string>
+    <string name="patrol_start">开始巡逻</string>
+    <string name="patrol_back">返回</string>
+    <string name="casts_label">抛竿次数</string>
+    <string name="minutes_label">巡逻时间</string>
+    <string name="food_label">快捷食物</string>
 </resources>

@@ -9,6 +9,7 @@ import android.os.RemoteException;
 import android.view.View;
 import android.widget.Button;
 import android.widget.TextView;
+import android.widget.SeekBar;
 import java.text.DateFormat;
 import java.util.Date;
 import rikka.shizuku.Shizuku;
@@ -65,7 +66,8 @@ public final class CoastActivity extends Activity {
         });
         findViewById(R.id.probe).setOnClickListener(v -> begin(Mode.PROBE));
         findViewById(R.id.cast).setOnClickListener(v -> begin(Mode.CAST));
-        findViewById(R.id.patrol).setOnClickListener(v -> begin(Mode.PATROL));
+        findViewById(R.id.patrol).setOnClickListener(v -> configurePatrol());
+        findViewById(R.id.back).setOnClickListener(v -> refresh());
         Shizuku.addBinderReceivedListenerSticky(connected);
         Shizuku.addBinderDeadListener(disconnected);
         Shizuku.addRequestPermissionResultListener(permission);
@@ -76,7 +78,38 @@ public final class CoastActivity extends Activity {
         refresh();
     }
 
+    private SeekBar option(int id, int labelId, int template, int value, int min, int max) {
+        SeekBar bar = findViewById(id);
+        TextView label = findViewById(labelId);
+        bar.setMin(min);
+        bar.setMax(max);
+        bar.setProgress(value);
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar view, int progress, boolean fromUser) {
+                label.setText(progress == 0 ? getString(R.string.patrol_no_food) : getString(template, progress));
+            }
+            public void onStartTrackingTouch(SeekBar view) {}
+            public void onStopTrackingTouch(SeekBar view) {}
+        });
+        label.setText(value == 0 ? getString(R.string.patrol_no_food) : getString(template, value));
+        return bar;
+    }
+
+    private void configurePatrol() {
+        int[] limits = NativeRun.limits();
+        SeekBar casts = option(R.id.casts, R.id.casts_label, R.string.patrol_casts, limits[0], 1, limits[3]);
+        SeekBar minutes = option(R.id.minutes, R.id.minutes_label, R.string.patrol_minutes, limits[1]/60, 1, limits[4]/60);
+        SeekBar food = option(R.id.food, R.id.food_label, R.string.patrol_food, limits[2], 0, limits[5]);
+        actions.setVisibility(View.GONE);
+        findViewById(R.id.summary).setVisibility(View.GONE);
+        findViewById(R.id.patrol_options).setVisibility(View.VISIBLE);
+        findViewById(R.id.start_patrol).setOnClickListener(v -> begin(Mode.PATROL,
+                new NativeRun.Patrol(casts.getProgress(), minutes.getProgress()*60, food.getProgress())));
+    }
+
     private void refresh() {
+        findViewById(R.id.summary).setVisibility(View.VISIBLE);
+        findViewById(R.id.patrol_options).setVisibility(View.GONE);
         boolean up = Shizuku.pingBinder();
         boolean allowed = up && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED;
         connect.setVisibility(allowed ? View.GONE : View.VISIBLE);
@@ -95,6 +128,10 @@ public final class CoastActivity extends Activity {
     }
 
     private void begin(Mode mode) {
+        begin(mode, null);
+    }
+
+    private void begin(Mode mode, NativeRun.Patrol patrol) {
         Intent game = getPackageManager().getLaunchIntentForPackage("com.HoYoverse.Planet");
         if (game == null || !Shizuku.pingBinder()) {
             state.setText(R.string.no_game);
@@ -114,7 +151,11 @@ public final class CoastActivity extends Activity {
             startActivity(game);
             // Instrumentation restarts this app. Its UiAutomation connection is
             // owned by am, so am must outlive the launcher's binder connection.
-            String command = "/system/bin/am instrument -w -e mode " + mode.argument
+            // Only validated decimal integers and fixed mode names enter the shell command.
+            String options = patrol == null ? "" : " -e casts " + patrol.casts()
+                    + " -e seconds " + patrol.seconds()
+                    + (patrol.meals() == 0 ? "" : " -e meals " + patrol.meals());
+            String command = "/system/bin/am instrument -w -e mode " + mode.argument + options
                     + " -e source launcher org.maapetit.flower.preview/org.maapetit.agent.CoastalRun"
                     + " </dev/null >/dev/null 2>&1 &";
             server.newProcess(new String[]{"/system/bin/sh", "-c", command}, null, null);

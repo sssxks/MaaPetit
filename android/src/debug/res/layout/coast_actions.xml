@@ -9,4 +9,5 @@
         </LinearLayout>
         <Button android:id="@+id/patrol" style="@style/CoastButton" android:text="@string/patrol"/>
     </LinearLayout>
+    <include layout="@layout/patrol_options"/>
 </merge>

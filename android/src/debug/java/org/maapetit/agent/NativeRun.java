@@ -11,6 +11,7 @@ final class NativeRun implements AutoCloseable {
     enum Request { SCAN, AIM, BITE, REEL, EVIDENCE, DONE }
     enum Input { DELAY, SWIPE, AIM, ADJUST, RELEASE, HOLD, REST, STOP }
     interface Agent extends Library {
+        int maapetit_patrol_limits_v1(int[] limits);
         Pointer maapetit_run_new_v1(int patrol, long now);
         int maapetit_run_validate_patrol_v2(int casts, int seconds, int meals);
         Pointer maapetit_run_patrol_v2(long now, int casts, int seconds, int meals);
@@ -24,6 +25,12 @@ final class NativeRun implements AutoCloseable {
     private static final Agent API = Native.load("petit_agent", Agent.class);
     private final int[] out = new int[8];
     private Pointer handle;
+
+    static int[] limits() {
+        int[] limits = new int[6];
+        if (API.maapetit_patrol_limits_v1(limits) != 0) throw new IllegalStateException("无法加载巡逻参数");
+        return limits;
+    }
 
     record Patrol(int casts, int seconds, int meals) {
         Patrol {
