@@ -1717,17 +1717,22 @@ class TestManualStopSummary(unittest.TestCase):
         action._finish_cast_and_reel = _finish
         # Note: `_run_until_stopped` stubs `is_tool_visible` -> True, proving the social popup check
         # still intercepts and clears the modal even if backdrop-blurred Tab passes template threshold.
-        self._run_until_stopped(
-            cf_mod, action, {},
-            pitch_to_top_down=_pitch,
-            has_fishing_blocking_popup_cue=lambda _f: popup_state["active"],
+        with patch.multiple(
+            "maapetit.agent.action.coastal_patrol.ui",
             dismiss_fishing_blocking_popup=_dismiss,
-            segment_open_ocean=lambda *_a, **_kw: no_sea,
-            segment_coastal_scene=lambda *_a, **_kw: (no_sea, no_sea),
-            detect_ocean_side=lambda *_a, **_kw: "left",
-            detect_fish_shadows=lambda *_a, **_kw: [fish],
-            aim_and_cast_reticle=lambda *_a, **_kw: cv_mod.AimResult("hit_cast", self.frame, (640, 300)),
-        )
+            pitch_to_top_down=_pitch,
+        ):
+            self._run_until_stopped(
+                cf_mod, action, {},
+                pitch_to_top_down=_pitch,
+                has_fishing_blocking_popup_cue=lambda _f: popup_state["active"],
+                dismiss_fishing_blocking_popup=_dismiss,
+                segment_open_ocean=lambda *_a, **_kw: no_sea,
+                segment_coastal_scene=lambda *_a, **_kw: (no_sea, no_sea),
+                detect_ocean_side=lambda *_a, **_kw: "left",
+                detect_fish_shadows=lambda *_a, **_kw: [fish],
+                aim_and_cast_reticle=lambda *_a, **_kw: cv_mod.AimResult("hit_cast", self.frame, (640, 300)),
+            )
         self.assertEqual(popup_state["dismissed"], 1)
         # Startup pitch + post-catch 1 pitch + post-popup recovery pitch + post-catch 2 pitch >= 4.
         self.assertGreaterEqual(popup_state["pitches"], 4)

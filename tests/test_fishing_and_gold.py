@@ -449,7 +449,7 @@ class TestFishingHarvestAndRodEquip(unittest.TestCase):
         import re
 
         root = Path(__file__).resolve().parents[1] / "src" / "maapetit" / "agent" / "action"
-        for rel in ("inland_lake_fishing.py", "coastal_fishing.py", "bazaar_bridge_fishing.py"):
+        for rel in ("inland_lake_fishing.py", "coastal_patrol/ui.py", "bazaar_bridge_fishing.py"):
             src = (root / rel).read_text(encoding="utf-8")
             if rel == "inland_lake_fishing.py":
                 src += "\n" + (root / "inland" / "overlays.py").read_text(encoding="utf-8")
