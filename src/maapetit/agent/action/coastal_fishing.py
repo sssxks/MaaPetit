@@ -266,7 +266,7 @@ class CoastalFishingAction(CustomAction):
             extract_shore_features=extract_shore_features,
             progress=match_shore_progress,
             coastal_scene_motion=coastal_scene_motion,
-            dialogue=detector.detect,
+            dialogue=lambda frame: detector.detect(frame),
             incoming_call=detect_incoming_call_popup,
             popup=has_fishing_blocking_popup_cue,
             is_idle_hud=is_idle_hud,
