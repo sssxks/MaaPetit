@@ -9,6 +9,7 @@ import java.nio.ByteOrder;
 /** Ownership and pixel layout for petit_agent.h. Shared frame storage. */
 final class CoastalCore {
     interface Agent extends Library {
+        void maapetit_rod_button_v1(int[] point);
         int maapetit_coastal_observe_v1(int[] bgra, int length);
         int maapetit_coastal_view_v1(int[] bgra, int length, int[] view, int capacity);
         int maapetit_coastal_drag_v1(int[] point, double rx, double ry, double[] fish, int count);
@@ -46,6 +47,12 @@ final class CoastalCore {
         int code = AGENT.maapetit_coastal_input_v1(pixels, pixels.length * 4,
                 cx, cy, Native.getDirectBufferPointer(input), input.capacity());
         if (code != 0) throw new IllegalArgumentException("Invalid model input shape");
+    }
+
+    static int[] rodButton() {
+        int[] point = new int[2];
+        AGENT.maapetit_rod_button_v1(point);
+        return point;
     }
 
     static int[] drag(int x, int y, CoastalModels.Detection scene) {

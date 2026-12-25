@@ -176,3 +176,13 @@ pub unsafe extern "C" fn maapetit_cast_free_v1(cast: *mut Cast) {
         drop(unsafe { Box::from_raw(cast) });
     }
 }
+
+/// # Safety
+/// Supply two writable integers for the current touch layout.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_rod_button_v1(point: *mut i32) {
+    if !point.is_null() {
+        // SAFETY: caller provides aligned storage for a physical touch point.
+        unsafe { point.cast::<[i32; 2]>().write(petit_hud::aim::ROD_BUTTON) };
+    }
+}

@@ -32,6 +32,7 @@ petit_reticle *maapetit_reticle_new_v1(const uint8_t *miss, const uint8_t *hit, 
 int32_t maapetit_reticle_candidates_v1(petit_reticle *detector, const uint8_t *bgra,
                                       uint32_t len, double *out, uint32_t capacity);
 void maapetit_reticle_free_v1(petit_reticle *detector);
+void maapetit_rod_button_v1(int32_t point[2]);
 /* point is the current physical touch (x,y), updated in place. Fish and ring
  * coordinates are in the 1280x720 view. Returns 1 for a target, 0 if absent,
  * or -1 for an invalid buffer. Supply twice count doubles, up to 5040 fish. */

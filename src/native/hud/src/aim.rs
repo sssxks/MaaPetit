@@ -1,4 +1,6 @@
 //! Drag calibration for the default 2400×1080 touch layout.
+pub const ROD_BUTTON: [i32; 2] = [2135, 790];
+
 pub type Center = [f64; 2];
 
 fn in_view([x, y]: Center) -> bool {

@@ -1,6 +1,7 @@
 from collections.abc import Callable, Iterable
 from typing import Literal
 
+ROD_BUTTON: tuple[int, int]
 RED_HOLD_S: float
 RED_RELEASE_S: float
 

@@ -5,7 +5,7 @@ import android.view.MotionEvent;
 
 /** A single clock and touch lifetime for both recorded and live games. */
 abstract class CastSession implements AutoCloseable {
-    static final int ROD_X = 2135, ROD_Y = 790;
+    private final int[] rodButton = CoastalCore.rodButton();
     private long downAt, changedAt;
     private int x, y;
     private boolean held;
@@ -26,8 +26,8 @@ abstract class CastSession implements AutoCloseable {
     void hold() {
         if (held) return;
         requireGame();
-        x = ROD_X;
-        y = ROD_Y;
+        x = rodButton[0];
+        y = rodButton[1];
         downAt = now();
         held = true;
         send(MotionEvent.ACTION_DOWN);

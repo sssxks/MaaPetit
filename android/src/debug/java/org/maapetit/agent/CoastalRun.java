@@ -109,7 +109,8 @@ public final class CoastalRun extends Instrumentation {
                     result.put("hudUs", (hud - start) / 1000);
                     result.put("detectUs", (end - hud) / 1000);
                     if (scene.reticle() != null && scene.reticle().state() == CoastalModels.State.MISS) {
-                        int[] drag = CoastalCore.drag(CastSession.ROD_X, CastSession.ROD_Y, scene);
+                        int[] point = CoastalCore.rodButton();
+                        int[] drag = CoastalCore.drag(point[0], point[1], scene);
                         if (drag != null) result.put("drag", new org.json.JSONArray(drag));
                     }
                     predictions = result.toString();

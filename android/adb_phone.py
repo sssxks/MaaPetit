@@ -7,9 +7,10 @@ from threading import Thread
 
 import numpy as np
 
+from maapetit._native import ROD_BUTTON
 from maapetit.agent.img_types import Frame
 
-BUTTON = (2135, 790)
+BUTTON = ROD_BUTTON
 
 
 class Phone:

@@ -62,6 +62,8 @@ fn align_to_corners(
 
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    let [x, y] = petit_hud::aim::ROD_BUTTON;
+    m.add("ROD_BUTTON", (x, y))?;
     m.add("RED_HOLD_S", petit_task::fishing::PULSE_MS as f64 / 1000.)?;
     m.add(
         "RED_RELEASE_S",
