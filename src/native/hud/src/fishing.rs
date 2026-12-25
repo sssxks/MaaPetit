@@ -19,11 +19,14 @@ pub fn observe(bgra: &[u8]) -> Option<Observation> {
         return None;
     }
     let (pixels, _) = bgra.as_chunks::<4>();
+    // On the Civi 3 the game shifts both right-hand controls by 23 px
+    // after a landscape layout change. The central scene stays fixed.
+    let shifted = &pixels[23..];
     Some(Observation {
         bite: bite(pixels),
         red: red_line(pixels),
-        reel: reel(pixels),
-        ready: ready(pixels),
+        reel: reel(pixels) || reel(shifted),
+        ready: ready(pixels) || ready(shifted),
     })
 }
 
