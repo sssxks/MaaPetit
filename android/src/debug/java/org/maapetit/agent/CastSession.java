@@ -14,6 +14,9 @@ abstract class CastSession implements AutoCloseable {
     abstract long now();
     abstract void delay(long millis);
     abstract void requireGame();
+    void swipe(int x, int y, int endX, int endY, int duration, int hold) {
+        throw new UnsupportedOperationException("A cast recording has no navigation input");
+    }
     void beforeCast(CoastalCore core) {}
     abstract void emit(long down, int action, int x, int y);
 

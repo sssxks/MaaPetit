@@ -6,8 +6,8 @@ import com.sun.jna.Native;
 import com.sun.jna.Pointer;
 import java.nio.ByteOrder;
 
-/** Ownership and pixel layout for petit_agent.h. One instance per cast. */
-final class CoastalCore implements AutoCloseable {
+/** Ownership and pixel layout for petit_agent.h. Shared frame storage. */
+final class CoastalCore {
     interface Agent extends Library {
         int maapetit_coastal_observe_v1(int[] bgra, int length);
         int maapetit_coastal_view_v1(int[] bgra, int length, int[] view, int capacity);
@@ -16,19 +16,12 @@ final class CoastalCore implements AutoCloseable {
         Pointer maapetit_reticle_new_v1(byte[] miss, byte[] hit, int size);
         int maapetit_reticle_candidates_v1(Pointer detector, int[] pixels, int bytes, double[] out, int count);
         void maapetit_reticle_free_v1(Pointer detector);
-        Pointer maapetit_cast_new_v1();
-        int maapetit_cast_step_v1(Pointer cast, long now, int flags, int held, long sinceInput);
-        void maapetit_cast_free_v1(Pointer cast);
     }
 
     static final int READY = 1, BITE = 2, REEL = 4, RED = 8, FISH = 16, HIT = 32;
-    enum Action {
-        AIM, ADJUST, RELEASE, WAIT, HOLD, REST,
-        NOT_READY, NO_FISH, NO_BITE, NO_REEL, FINISHED, TIMEOUT, CANCELLED
-    }
     private static final Agent AGENT = Native.load("petit_agent", Agent.class);
     private final int[] pixels = new int[1280 * 576];
-    private Pointer cast = AGENT.maapetit_cast_new_v1();
+    int[] pixels() { return pixels; }
 
     int observe(Bitmap frame) {
         if (frame.getWidth() != 1280 || frame.getHeight() != 576 ||
@@ -100,16 +93,5 @@ final class CoastalCore implements AutoCloseable {
             AGENT.maapetit_reticle_free_v1(handle);
             handle = null;
         }
-    }
-
-    Action step(long now, int flags, boolean held, long sinceInput) {
-        int code = AGENT.maapetit_cast_step_v1(cast, now, flags, held ? 1 : 0, sinceInput);
-        if (code < 0) throw new IllegalStateException("Invalid cast observation");
-        return Action.values()[code];
-    }
-
-    @Override public void close() {
-        AGENT.maapetit_cast_free_v1(cast);
-        cast = null;
     }
 }

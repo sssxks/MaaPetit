@@ -1,0 +1,104 @@
+package org.maapetit.agent;
+
+import com.sun.jna.Library;
+import com.sun.jna.Native;
+import com.sun.jna.Pointer;
+import java.nio.charset.StandardCharsets;
+import org.json.JSONObject;
+
+/** One exclusive owner of the Rust task. Buffers live only through each JNA call. */
+final class NativeRun implements AutoCloseable {
+    enum Request { SCAN, AIM, BITE, REEL, EVIDENCE, DONE }
+    enum Input { DELAY, SWIPE, AIM, ADJUST, RELEASE, HOLD, REST, STOP }
+    interface Agent extends Library {
+        Pointer maapetit_run_new_v1(int patrol, long now);
+        void maapetit_run_free_v1(Pointer p);
+        int maapetit_run_request_v1(Pointer p);
+        int maapetit_run_frame_v1(Pointer p, long now, int flags, int held, long since,
+                int[] image, int bytes, byte[] mask, int len, float[] fish, int count, int[] out);
+        int maapetit_run_landed_v1(Pointer p, long now, byte[] name, int len, int[] out);
+        int maapetit_run_result_v1(Pointer p, byte[] output, int capacity);
+    }
+    private static final Agent API = Native.load("petit_agent", Agent.class);
+    private final int[] out = new int[8];
+    private Pointer handle;
+
+    NativeRun(boolean patrol, long now) {
+        handle = API.maapetit_run_new_v1(patrol ? 1 : 0, now);
+        if (handle == null) throw new IllegalStateException("无法创建任务");
+    }
+
+    Request request() {
+        int request = API.maapetit_run_request_v1(handle);
+        if (request < 0) throw new IllegalStateException("Invalid request");
+        return Request.values()[request];
+    }
+
+    Input frame(CastSession game, int flags, int[] image, byte[] mask, CoastalModels.Detection detection) {
+        int count = mask == null ? 0 : detection.fish().size();
+        float[] centers = count == 0 ? null : new float[2*count];
+        for (int i = 0; i < count; i++) {
+            var fish = detection.fish().get(i);
+            centers[2*i] = (float)fish.cx();
+            centers[2*i+1] = (float)fish.cy();
+        }
+        long now = game.now();
+        int status = API.maapetit_run_frame_v1(handle, now, flags, game.held() ? 1 : 0, now-game.changedAt(),
+                image, image == null ? 0 : image.length*4, mask, mask == null ? 0 : mask.length, centers, count, out);
+        return input(status);
+    }
+
+    Input evidence(long now, String name) {
+        byte[] fish = name == null ? null : name.getBytes(StandardCharsets.UTF_8);
+        return input(API.maapetit_run_landed_v1(handle, now, fish, fish == null ? 0 : fish.length, out));
+    }
+
+    private Input input(int status) {
+        if (status != 0) throw new IllegalStateException("Invalid coastal observation");
+        return Input.values()[out[0]];
+    }
+
+    void dispatch(Input input, CastSession game, CoastalCore core, CoastalModels.Detection scene) {
+        switch (input) {
+            case SWIPE -> game.swipe(out[2], out[3], out[4], out[5], out[6], out[7]);
+            case AIM -> { game.beforeCast(core); game.hold(); }
+            case ADJUST -> game.adjust(scene);
+            case RELEASE, REST, STOP -> game.release();
+            case HOLD -> game.hold();
+            case DELAY -> {}
+        }
+        if (out[1] > 0) game.delay(out[1]);
+    }
+
+    String result(boolean patrol) throws Exception {
+        byte[] json = new byte[8192];
+        int n = API.maapetit_run_result_v1(handle, json, json.length);
+        if (n < 0) throw new IllegalStateException("Missing task result");
+        var result = new JSONObject(new String(json, 0, n, StandardCharsets.UTF_8));
+        var fish = result.getJSONArray("catches");
+        String reason = switch (result.getString("reason")) {
+            case "complete" -> "完成巡逻";
+            case "deadline" -> "已到时间";
+            case "lost" -> "未找到海岸";
+            case "blocked" -> "通行受阻";
+            case "not_ready" -> "鱼竿未就绪";
+            case "no_fish" -> "未发现鱼影";
+            case "no_bite" -> "未等到咬钩，请检查鱼竿";
+            case "cancelled" -> "鱼竿已收回，未等到咬钩";
+            default -> "收线超时，请检查鱼竿";
+        };
+        if (!patrol) {
+            if (!result.getString("reason").equals("complete")) return reason;
+            return fish.length() == 0 ? "已提竿，渔获待确认" : "钓到" + fish.getString(0);
+        }
+        var names = new java.util.ArrayList<String>();
+        for (int i = 0; i < fish.length(); i++) names.add(fish.getString(i));
+        return reason + "，尝试 " + result.getInt("attempts") + " 竿，确认 " + fish.length() + " 条" +
+                (names.isEmpty() ? "" : "（" + String.join("、", names) + "）");
+    }
+
+    @Override public void close() {
+        API.maapetit_run_free_v1(handle);
+        handle = null;
+    }
+}

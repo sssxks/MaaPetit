@@ -26,14 +26,14 @@ public final class CoastalRun extends Instrumentation {
         int code = Activity.RESULT_OK;
         String mode = args.getString("mode", "probe");
         boolean field = mode.equals("probe") || mode.equals("cast") || mode.equals("patrol");
-        try (CoastalCore core = new CoastalCore();
-             CoastalModels models = new CoastalModels(getTargetContext().getAssets(), threads())) {
+        CoastalCore core = new CoastalCore();
+        try (CoastalModels models = new CoastalModels(getTargetContext().getAssets(), threads())) {
             String status = switch (mode) {
                 case "probe", "cast", "patrol" -> live(core, models, mode);
                 case "sequence" -> {
                     File dir = new File(getTargetContext().getFilesDir(), "coastal-sequence");
                     try (var recording = new RecordedCast(dir, this::report)) {
-                        yield run(recording, core, models, true).status();
+                        yield drive(recording, core, models, null);
                     }
                 }
                 case "replay" -> replay(core, models);
@@ -135,87 +135,64 @@ public final class CoastalRun extends Instrumentation {
                 game.requireGame();
                 SystemClock.sleep(1200);
             }
-            if ("patrol".equals(mode)) {
-                try (var mask = new CoastMask(getTargetContext()); var planner = new PatrolCore()) {
-                    var coast = new TouchCoast(game, core, models, mask, () -> {
-                        try (var rod = new CoastalCore()) {
-                            return run(game, rod, models, true);
-                        }
-                    });
-                    return PatrolLoop.run(coast, planner, this::report);
-                }
-            }
-            return run(game, core, models, "cast".equals(mode)).status();
-        }
-    }
-
-    private PatrolLoop.Result run(CastSession game, CoastalCore core, CoastalModels models, boolean cast)
-            throws Exception {
-        try (CatchSheet sheet = new CatchSheet()) {
-            boolean aiming = true;
-            CoastalCore.Action previous = null;
-            long started = game.now();
-            while (game.now() - started < 70000) {
+            if ("probe".equals(mode)) {
                 Bitmap frame = game.frame();
-                int flags;
-                CoastalModels.Detection predictions;
                 try {
-                    if (previous == CoastalCore.Action.HOLD || previous == CoastalCore.Action.REST) {
-                        sheet.early(frame, game.now());
-                    }
-                    flags = core.observe(frame);
-                    predictions = aiming ? models.detect(core) : null;
+                    int flags = core.observe(frame);
+                    var scene = models.detect(core);
+                    report("hud=" + flags + " " + scene.json());
+                    return "鱼影 " + scene.fish().size() + " 条，鱼竿" +
+                            ((flags & CoastalCore.READY) != 0 ? "已就绪" : "未就绪");
                 } finally {
                     frame.recycle();
                 }
-                if (aiming && !predictions.fish().isEmpty()) flags |= CoastalCore.FISH;
-                if (aiming && predictions.reticle() != null &&
-                        predictions.reticle().state() == CoastalModels.State.HIT) flags |= CoastalCore.HIT;
-                if (!cast) {
-                    report("hud=" + flags + " " + predictions.json());
-                    return new PatrolLoop.Result("鱼影 " + predictions.fish().size() + " 条，鱼竿" +
-                            ((flags & CoastalCore.READY) != 0 ? "已就绪" : "未就绪"), null, false);
-                }
-                long now = game.now();
-                CoastalCore.Action action = core.step(now, flags, game.held(), now - game.changedAt());
-                if (action != previous || aiming) {
-                    report((now - started) + "ms " + action + " flags=" + flags
-                            + (aiming ? " " + predictions.json() : ""));
-                    previous = action;
-                }
-                switch (action) {
-                    case AIM -> {
-                        game.beforeCast(core);
-                        game.hold();
-                        game.delay(1150);
-                    }
-                    case ADJUST -> { game.adjust(predictions); game.delay(470); }
-                    case RELEASE -> { game.release(); aiming = false; }
-                    case WAIT -> game.delay(15);
-                    case HOLD -> game.hold();
-                    case REST -> game.release();
-                    default -> {
-                        game.release();
-                        if (action == CoastalCore.Action.FINISHED || action == CoastalCore.Action.NO_REEL) {
-                            String name = readResult(game, sheet);
-                            if (name != null) return new PatrolLoop.Result("钓到" + name, name, true);
-                        }
-                        String status = switch (action) {
-                            case NOT_READY -> "鱼竿未就绪";
-                            case NO_FISH -> "未发现鱼影";
-                            case CANCELLED -> "鱼竿已收回，未等到咬钩";
-                            case NO_BITE -> "未等到咬钩，请检查鱼竿";
-                            case NO_REEL, FINISHED -> "已提竿，渔获待确认";
-                            default -> "收线超时，请检查鱼竿";
-                        };
-                        return new PatrolLoop.Result(status, null, switch (action) {
-                            case NO_FISH, NO_REEL, FINISHED -> true;
-                            default -> false;
-                        });
-                    }
-                }
             }
-            return new PatrolLoop.Result("本次运行超时", null, false);
+            try (var mask = "patrol".equals(mode) ? new CoastMask(getTargetContext()) : null) {
+                return drive(game, core, models, mask);
+            }
+        }
+    }
+
+    /** Execute the native task until it stops. Each request selects only the required sensors. */
+    private String drive(CastSession game, CoastalCore core, CoastalModels models, CoastMask mask)
+            throws Exception {
+        long start = game.now();
+        try (var task = new NativeRun(mask != null, start); var sheet = new CatchSheet()) {
+            NativeRun.Input previous = null;
+            while (true) {
+                var request = task.request();
+                if (request == NativeRun.Request.DONE) return task.result(mask != null);
+                if (request == NativeRun.Request.EVIDENCE) {
+                    String name = readResult(game, sheet);
+                    sheet.reset();
+                    report((game.now()-start) + "ms EVIDENCE " + name);
+                    task.dispatch(task.evidence(game.now(), name), game, core, null);
+                    continue;
+                }
+                boolean scan = request == NativeRun.Request.SCAN;
+                Bitmap frame = game.frame();
+                int flags;
+                CoastalModels.Detection scene;
+                byte[] map;
+                try {
+                    if (request == NativeRun.Request.REEL) sheet.early(frame, game.now());
+                    flags = core.observe(frame);
+                    map = scan ? mask.segment(core) : null;
+                    scene = scan || request == NativeRun.Request.AIM ? models.detect(core) : null;
+                } finally {
+                    frame.recycle();
+                }
+                if (scene != null && !scene.fish().isEmpty()) flags |= CoastalCore.FISH;
+                if (scene != null && scene.reticle() != null && scene.reticle().state() == CoastalModels.State.HIT)
+                    flags |= CoastalCore.HIT;
+                var input = task.frame(game, flags, scan ? core.pixels() : null, map, scene);
+                if (input != previous || scene != null) {
+                    report((game.now()-start) + "ms " + request + " " + input + " flags=" + flags +
+                            (scene == null ? "" : " " + scene.json()));
+                    previous = input;
+                }
+                task.dispatch(input, game, core, scene);
+            }
         }
     }
 

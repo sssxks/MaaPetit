@@ -57,7 +57,7 @@ final class TouchGame extends CastSession {
     @Override long now() { return SystemClock.uptimeMillis(); }
     @Override void delay(long millis) { SystemClock.sleep(millis); }
 
-    void swipe(int x, int y, int endX, int endY, int duration, int hold) {
+    @Override void swipe(int x, int y, int endX, int endY, int duration, int hold) {
         requireGame();
         long down = now();
         emit(down, MotionEvent.ACTION_DOWN, x, y);

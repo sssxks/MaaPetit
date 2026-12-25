@@ -15,6 +15,12 @@ final class CatchSheet implements AutoCloseable {
     private int rows;
     private long last;
 
+    void reset() {
+        image.eraseColor(0);
+        last = 0;
+        rows = 0;
+    }
+
     void early(Bitmap frame, long now) {
         if (rows < 8 && now - last >= 240) {
             add(frame);
