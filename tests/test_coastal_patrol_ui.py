@@ -95,3 +95,21 @@ def test_unknown_overlay_checks_network_before_recovery(host, monkeypatch):
     recover.assert_not_called()
     assert host.recover(ui.UnknownOverlay(frame)) is ui.Interruption.BLOCKED
     recover.assert_called_once()
+
+
+def test_transient_overlay_uses_only_the_rechecked_frame_for_stamina(host):
+    initial = np.ones_like(host.runtime.capture.return_value)
+    host.observations.idle.return_value = True
+    result = host.inspect(initial, 1)
+    assert result.hud is ui.HudStatus.TRANSIENT
+    assert result.stamina.frame is host.runtime.capture.return_value
+
+
+def test_dialogue_or_stop_during_recheck_prevents_stamina_input(host):
+    frame = host.runtime.capture.return_value
+    host.observations.dialogue.side_effect = [None, SimpleNamespace(kind="bubble"), None]
+    assert host.inspect(frame, 1) is ui.Interruption.PATROL_WAIT
+    host.runtime.sleep.side_effect = lambda _: setattr(host.runtime, "stopped", True)
+    assert host.inspect(frame, 2) is ui.Interruption.STOPPED
+    host.runtime.capture.assert_called_once()
+    host.stamina.assert_not_called()

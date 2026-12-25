@@ -138,13 +138,18 @@ class PcPatrolUi:
         self.brake(frame, now)
         self.pause()
         self.runtime.sleep(0.22)
+        if self.runtime.stopped:
+            return Interruption.STOPPED
         fresh = self.runtime.capture()
-        if not self.runtime.stopped and self.dismiss_map(self.runtime, fresh):
+        if self.runtime.stopped:
+            return Interruption.STOPPED
+        if self.dismiss_map(self.runtime, fresh):
             return Interruption.MAP
+        if self.observations.dialogue(fresh) is not None:
+            return Interruption.PATROL_WAIT
         popup = check_popup and self.observations.popup(fresh)
-        if (self.runtime.stopped or self.observations.dialogue(fresh) is not None
-                or (self.observations.idle(fresh) and not popup and self._blurred < 4)):
-            return self._check_stamina(frame, HudStatus.TRANSIENT)
+        if self.observations.idle(fresh) and not popup and self._blurred < 4:
+            return self._check_stamina(fresh, HudStatus.TRANSIENT)
 
         cleared, fresh = dismiss_fishing_blocking_popup(
             self.runtime, fresh, defer_monthly_card_with_skip=True,
