@@ -36,7 +36,7 @@ from maa.custom_action import CustomAction
 
 from maapetit._native import patrol_landmark_progress, patrol_motion_stall, patrol_shoreline_turn, patrol_sprint
 from maapetit._native import TargetLock
-from maapetit.agent import debug_hud, star_orders, video_annotations
+from maapetit.agent import star_orders
 from maapetit.agent.action.auto_recovery import (
     parse_recovery_star_code,
     recover_position,
@@ -135,7 +135,7 @@ from maapetit.agent.time_budget import (
     timed_fn,
 )
 
-from .coastal_patrol import casting, movement, pier, recovery, scan, turn
+from .coastal_patrol import casting, display, movement, pier, recovery, scan, turn
 from .coastal_patrol.observations import PatrolObservations, PcPatrolObservations
 from .coastal_patrol.session import PcCastSession
 from .coastal_patrol.startup import PcCoastSearch, PierFailure
@@ -1074,33 +1074,19 @@ class CoastalFishingAction(CustomAction):
                             closer = range_retry.observe(castable, walk_clock.elapsed)
                             castable = [closer] if closer is not None else []
                     sighting = target_lock.track([(f.cx, f.cy, f.dist_to_player) for f in castable])
-                    video_annotations.publish_fish(
-                        raw_fishes, castable[sighting[0]] if sighting else None, eligible=castable,
+                    display.detections(
+                        raw_fishes, castable, castable[sighting[0]] if sighting else None,
                     )
                     if sighting is not None:
                         selected, approach = sighting
                         best_fish = castable[selected]
-                        video_annotations.publish("path", ())
                         _sync_sprint(frame, now, want=False)
                         confirmations = 2 if approach == "verify" else int(approach != "distant")
-                        debug_hud.update_fishing(
-                            mode="coastal",
-                            phase="fish_spotted",
-                            phase_label="发现鱼影",
-                            detail=f"候选鱼影 ({int(best_fish.cx)},{int(best_fish.cy)}) 距 {int(best_fish.dist_to_player)}px · 确认 {confirmations}/2",
-                            cast_no=stats.casts,
+                        display.spotted(
+                            best_fish=best_fish,
+                            confirmations=confirmations,
+                            casts=stats.casts,
                             catches=catches,
-                            clear_timer=True,
-                            fish_shadow={
-                                "state": "spotted",
-                                "x": int(best_fish.cx),
-                                "y": int(best_fish.cy),
-                                "dist_px": round(float(best_fish.dist_to_player), 1),
-                                "area_px": int(best_fish.area_px),
-                                "is_gold": bool(best_fish.is_gold),
-                                "source": str(best_fish.source),
-                                "retreat_reason": None,
-                            },
                         )
                         if approach == "brake" and walking:
                             adapter._up(fwd_b)
@@ -1114,14 +1100,7 @@ class CoastalFishingAction(CustomAction):
 
                             if _timed_stop_pending():
                                 continue
-                            debug_hud.update_fishing(
-                                mode="coastal",
-                                phase="verifying_fish",
-                                phase_label="鱼影多视角复核",
-                                detail=f"复核目标 ({int(best_fish.cx)},{int(best_fish.cy)}) 面积 {best_fish.area_px}",
-                                fish_shadow={"state": "verifying", "retreat_reason": None},
-                                force=True,
-                            )
+                            display.verifying(best_fish=best_fish)
                             with timed("verify"):
                                 verified_fish, verify_yaw = self._verify_fish_multi_angle(
                                     runtime,
@@ -1147,18 +1126,7 @@ class CoastalFishingAction(CustomAction):
                                 verify_reject_total += 1
                                 runtime.log("换视角二次确认未见符合条件的鱼影（疑似水面反光或目标游走），继续沿海岸巡逻。", detail=True)
                                 skip_fish_until = task_time.monotonic() + 0.55
-                                debug_hud.update_fishing(
-                                    mode="coastal",
-                                    phase="retreating",
-                                    phase_label="丢失鱼影回退",
-                                    detail=f"多视角复核未命中（累计 {rejected_verify_count} 次），冷却 0.55s 后继续巡逻",
-                                    fish_shadow={
-                                        "state": "lost",
-                                        "retreat_reason": "多视角复核未命中",
-                                        "cooldown_s": 0.55,
-                                    },
-                                    force=True,
-                                )
+                                display.rejected(rejected_verify_count=rejected_verify_count)
                                 prev_motion_frame = None
                                 continue
                             patrol_target = best_fish
@@ -1189,25 +1157,11 @@ class CoastalFishingAction(CustomAction):
                                 f"多视角确认{gold_tag}鱼影（位置 {int(best_fish.cx)},{int(best_fish.cy)}，面积 {best_fish.area_px}），开始闭环瞄准抛竿。",
                                 detail=True,
                             )
-                            debug_hud.update_fishing(
-                                mode="coastal",
-                                phase="aiming",
-                                phase_label="鱼影捕获 · 闭环瞄准",
-                                detail=f"锁定{gold_tag}鱼影 ({int(best_fish.cx)},{int(best_fish.cy)}) 面积 {best_fish.area_px}",
-                                cast_no=stats.casts + 1,
+                            display.aiming(
+                                gold_tag=gold_tag,
+                                best_fish=best_fish,
+                                casts=stats.casts,
                                 catches=catches,
-                                fish_shadow={
-                                    "state": "locked",
-                                    "x": int(best_fish.cx),
-                                    "y": int(best_fish.cy),
-                                    "dist_px": round(float(best_fish.dist_to_player), 1),
-                                    "area_px": int(best_fish.area_px),
-                                    "is_gold": bool(best_fish.is_gold),
-                                    "source": str(best_fish.source),
-                                    "retreat_reason": None,
-                                    "cooldown_s": 0.0,
-                                },
-                                force=True,
                             )
                             result = cast_session.fish_target(
                                 best_fish, pre_aim_frame, frame, ocean_side, adaptive_tracker,
@@ -1272,19 +1226,7 @@ class CoastalFishingAction(CustomAction):
                                 # confirmed static misses or unreachable targets before re-attempting.
                                 cd_s = _cancel_fish_cooldown_s(aim_res.cancel_reason)
                                 skip_fish_until = task_time.monotonic() + cd_s
-                                debug_hud.update_fishing(
-                                    mode="coastal",
-                                    phase="retreating",
-                                    phase_label="瞄准取消 · 回退重寻",
-                                    detail=f"取消原因: {cancel_reason_str} · 冷却 {cd_s:.1f}s",
-                                    clear_timer=True,
-                                    fish_shadow={
-                                        "state": "retreating",
-                                        "retreat_reason": cancel_reason_str,
-                                        "cooldown_s": cd_s,
-                                    },
-                                    force=True,
-                                )
+                                display.cancelled(cancel_reason_str=cancel_reason_str, cd_s=cd_s)
                                 continue
 
                             if isinstance(loop_outcome, CastCaught):
@@ -1409,20 +1351,11 @@ class CoastalFishingAction(CustomAction):
                             walk_clock.elapsed, last_turnaround_walk, quick_stall_streak
                         )
                         last_turnaround_walk = walk_clock.elapsed
-                    debug_hud.update_fishing(
-                        mode="coastal",
-                        phase="stall_recovery",
-                        phase_label="巡逻卡路 · 掉头脱困",
-                        detail=f"触发海岸掉头（连续卡路阶数 {quick_stall_streak}，累计掉头 {turnarounds + 1}）",
-                        clear_timer=True,
-                        patrol={
-                            "ocean_side": ocean_side,
-                            "sprinting": False,
-                            "stall_streak": quick_stall_streak,
-                            "stall_ticks": stall_ticks,
-                            "recovery": f"硬掉头脱困 (阶数 {quick_stall_streak})",
-                        },
-                        force=True,
+                    display.turn_back(
+                        quick_stall_streak=quick_stall_streak,
+                        turnarounds=turnarounds,
+                        ocean_side=ocean_side,
+                        stall_ticks=stall_ticks,
                     )
                     ocean_side = self._turn_around(
                         runtime,
@@ -1442,14 +1375,7 @@ class CoastalFishingAction(CustomAction):
                     prev_motion_frame = None
                     stall_grace_until = task_time.monotonic() + 1.8
                     if not self._last_turnaround_found_coast and not runtime.stopped:
-                        debug_hud.update_fishing(
-                            mode="coastal",
-                            phase="lost_coast",
-                            phase_label="丢海重寻海岸",
-                            detail="掉头后未见海面，执行 360° 寻海/地图返岸",
-                            patrol={"recovery": "360° 寻海/返岸"},
-                            force=True,
-                        )
+                        display.lost_after_turn()
                         rec_side, rec_ok = self._reacquire_lost_coast(
                             runtime,
                             adapter,
@@ -1498,20 +1424,7 @@ class CoastalFishingAction(CustomAction):
                         walking = False
                     turn_in_place_ticks = 0
                     turn_in_place_yaw_accum = 0
-                    debug_hud.update_fishing(
-                        mode="coastal",
-                        phase="stall_recovery",
-                        phase_label="巡逻卡路 · 平滑掉头",
-                        detail=f"{label} · 倒退并平滑掉头（连续卡路阶数 {quick_stall_streak}）",
-                        clear_timer=True,
-                        patrol={
-                            "ocean_side": ocean_side,
-                            "sprinting": False,
-                            "stall_streak": quick_stall_streak,
-                            "recovery": f"平滑掉头 ({label})",
-                        },
-                        force=True,
-                    )
+                    display.smooth_turn(label=label, quick_stall_streak=quick_stall_streak, ocean_side=ocean_side)
                     outcome, new_side, next_streak = self._try_smooth_turn_with_streak(
                         runtime,
                         adapter,
@@ -1680,15 +1593,7 @@ class CoastalFishingAction(CustomAction):
                             f"检测到前方木码头（前方像素 {pier_state.ahead_px // 1000}k），主动向内陆绕行避让。",
                             detail=True,
                         )
-                        debug_hud.update_fishing(
-                            mode="coastal",
-                            phase="pier_bypass",
-                            phase_label="木码头避让绕行",
-                            detail=f"前方木码头 ({pier_state.ahead_px // 1000}k px)，主动向内陆绕行",
-                            clear_timer=True,
-                            patrol={"ocean_side": ocean_side, "sprinting": False, "recovery": "木码头内陆绕行"},
-                            force=True,
-                        )
+                        display.bypass_pier(ahead_px=pier_state.ahead_px, ocean_side=ocean_side)
                         with timed("pier"):
                             bypassed = self._bypass_pier_obstacle(
                                 runtime,
@@ -1894,14 +1799,7 @@ class CoastalFishingAction(CustomAction):
                     if lost_coast_ticks >= 7:
                         lost_coast_ticks = 0
                         runtime.log("视野内暂未看到深海，正在原地环顾并尝试绕障返回海岸线……", detail=True)
-                        debug_hud.update_fishing(
-                            mode="coastal",
-                            phase="lost_coast",
-                            phase_label="丢海重寻海岸",
-                            detail="连续 7 帧未见海面，原地 360° 环顾寻岸",
-                            patrol={"ocean_ratio": round(float(coast.ocean_ratio), 3), "recovery": "360° 寻海重寻"},
-                            force=True,
-                        )
+                        display.search_coast(ocean_ratio=coast.ocean_ratio)
                         rec_side, rec_ok = self._reacquire_lost_coast(
                             runtime,
                             adapter,
@@ -1941,17 +1839,10 @@ class CoastalFishingAction(CustomAction):
                         _abort_coast_search("已偏离海岸较远且周围未重新发现海面，海岸巡逻安全停止，避免在障碍物处卡住。")
                         break
                     # Gently yaw in place toward the expected ocean side to re-acquire shoreline.
-                    debug_hud.update_fishing(
-                        mode="coastal",
-                        phase="lost_coast",
-                        phase_label="偏离海岸 · 转向寻海",
-                        detail=f"海面占比 {coast.ocean_ratio * 100:.1f}% · 转向寻海 ({lost_coast_ticks}/7)",
-                        patrol={
-                            "ocean_side": ocean_side,
-                            "ocean_ratio": round(float(coast.ocean_ratio), 3),
-                            "sprinting": False,
-                            "recovery": f"偏离寻岸 ({lost_coast_ticks}/7)",
-                        },
+                    display.turn_toward_coast(
+                        ocean_ratio=coast.ocean_ratio,
+                        lost_coast_ticks=lost_coast_ticks,
+                        ocean_side=ocean_side,
                     )
                     search_dx = -165 if ocean_side == "left" else 165
                     _nav_ctrl.relative_camera(runtime.controller, search_dx, 0, humanize=False)
@@ -2100,35 +1991,20 @@ class CoastalFishingAction(CustomAction):
                     always=always_sprint,
                 )
                 _sync_sprint(frame, now, want=want_sprint and range_retry is None)
-                if debug_hud.is_active():
-                    cd_remain = max(0.0, skip_fish_until - now)
-                    debug_hud.update_fishing(
-                        mode="coastal",
-                        phase="patrolling",
-                        phase_label="海岸巡逻 · 寻找鱼影",
-                        detail=(
-                            f"鱼影冷却 {cd_remain:.1f}s · 海面 {coast.ocean_ratio * 100:.0f}% ({'左海' if ocean_side == 'left' else '右海'})"
-                            if cd_remain > 0.05
-                            else f"巡逻寻鱼中 · 海面 {coast.ocean_ratio * 100:.0f}% ({'左海' if ocean_side == 'left' else '右海'})"
-                        ),
-                        cast_no=stats.casts,
-                        catches=catches,
-                        clear_timer=True,
-                        patrol={
-                            "profile": "contour_2d" if use_contour_2d else ("legacy" if legacy_steering else "standard"),
-                            "ocean_side": ocean_side,
-                            "sprinting": bool(want_sprint),
-                            "ocean_ratio": round(float(coast.ocean_ratio), 3),
-                            "ahead_water": round(float(ahead_corridor_ratio), 3),
-                            "stall_ticks": stall_ticks,
-                            "stall_streak": quick_stall_streak,
-                            "recovery": f"疑似卡路 ({stall_ticks}/5)" if stall_ticks > 0 or place_warned else None,
-                        },
-                        fish_shadow={
-                            "state": "cooldown" if cd_remain > 0.05 else "searching",
-                            "cooldown_s": round(cd_remain, 1),
-                        },
-                    )
+                display.patrolling(
+                    cd_remain=max(0.0, skip_fish_until - now),
+                    ocean_ratio=coast.ocean_ratio,
+                    ocean_side=ocean_side,
+                    casts=stats.casts,
+                    catches=catches,
+                    use_contour_2d=use_contour_2d,
+                    legacy_steering=legacy_steering,
+                    want_sprint=want_sprint,
+                    ahead_corridor_ratio=ahead_corridor_ratio,
+                    stall_ticks=stall_ticks,
+                    quick_stall_streak=quick_stall_streak,
+                    place_warned=place_warned,
+                )
 
                 # 8. Dual-layer stall & loop-closure detection with post-action grace period:
                 #    - Rolling rotation/slide-invariant ORB visual odometry (`place_history`, indexed
@@ -2266,20 +2142,11 @@ class CoastalFishingAction(CustomAction):
                             adapter._up(fwd_b)
                             walking = False
                         last_inland_nudge_walk = walk_clock.elapsed
-                        debug_hud.update_fishing(
-                            mode="coastal",
-                            phase="stall_recovery",
-                            phase_label="巡逻卡路 · 内陆轻绕",
-                            detail=f"卡路触发内陆轻绕（最多 {nudge_stages} 阶，连续卡路 {quick_stall_streak}）",
-                            clear_timer=True,
-                            patrol={
-                                "ocean_side": ocean_side,
-                                "sprinting": False,
-                                "stall_ticks": stall_ticks,
-                                "stall_streak": quick_stall_streak,
-                                "recovery": f"内陆轻绕 (预算 {nudge_stages} 阶)",
-                            },
-                            force=True,
+                        display.inland_detour(
+                            nudge_stages=nudge_stages,
+                            quick_stall_streak=quick_stall_streak,
+                            ocean_side=ocean_side,
+                            stall_ticks=stall_ticks,
                         )
                         if legacy_v0117:
                             bypass_stage = (
