@@ -1,10 +1,10 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use petit_flower::{INVALID_LAYOUT, Inventory};
 use pyo3::{
     exceptions::PyException,
     prelude::*,
-    types::{PyInt, PyList},
+    types::{IntoPyDict, PyDict, PyInt, PyList},
 };
 
 pyo3::create_exception!(_native, PlacementError, PyException);
@@ -58,10 +58,10 @@ fn flower_targets(
 }
 
 #[pyfunction]
-fn flower_inventory(
-    stacks: &Bound<'_, PyAny>,
+fn flower_inventory<'py>(
+    stacks: &Bound<'py, PyAny>,
     required: Vec<(String, u64)>,
-) -> PyResult<HashMap<String, u64>> {
+) -> PyResult<Bound<'py, PyDict>> {
     let mut inventory = Inventory::default();
     for item in stacks.try_iter()? {
         let (name, bud, count) = item?.extract()?;
@@ -69,7 +69,10 @@ fn flower_inventory(
             .observe(name, bud, count)
             .map_err(PlacementError::new_err)?;
     }
-    inventory.totals(&required).map_err(PlacementError::new_err)
+    inventory
+        .totals(&required)
+        .map_err(PlacementError::new_err)?
+        .into_py_dict(stacks.py())
 }
 
 #[pymodule]

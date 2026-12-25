@@ -57,60 +57,66 @@ enum Reading {
 #[derive(Default)]
 pub struct Inventory {
     flowers: HashMap<String, [Reading; 2]>,
+    first_read: Vec<String>,
 }
 
 impl Inventory {
     pub fn observe(&mut self, name: String, bud: bool, count: Option<u32>) -> Result<(), String> {
         let stacks = self.flowers.entry(name.clone()).or_default();
+        let first = !stacks.iter().any(|v| matches!(v, Reading::Known(_)));
         let slot = &mut stacks[usize::from(bud)];
         match (&*slot, count.filter(|&n| n != 0)) {
             (Reading::Known(old), Some(n)) if *old != n => {
                 return Err(format!("{name}的两次库存读数不一致，请重新检测。"));
             }
             (Reading::Known(_), _) => (),
-            (_, Some(n)) => *slot = Reading::Known(n),
+            (_, Some(n)) => {
+                *slot = Reading::Known(n);
+                if first {
+                    self.first_read.push(name);
+                }
+            }
             (_, None) => *slot = Reading::Unreadable,
         }
         Ok(())
     }
 
-    pub fn totals(self, required: &[(String, u64)]) -> Result<HashMap<String, u64>, String> {
-        let mut totals = HashMap::new();
-        let mut incomplete = HashSet::new();
-        for (name, stacks) in self.flowers {
-            let count: Option<u64> = stacks
-                .into_iter()
-                .map(|reading| match reading {
-                    Reading::Absent => Some(0),
-                    Reading::Unreadable => None,
-                    Reading::Known(n) => Some(u64::from(n)),
-                })
-                .sum();
-            if let Some(n) = count {
-                totals.insert(name, n);
-            } else {
-                incomplete.insert(name);
-            }
-        }
+    fn count(&self, name: &str) -> Option<u64> {
+        let Some(stacks) = self.flowers.get(name) else {
+            return Some(0);
+        };
+        stacks
+            .iter()
+            .map(|reading| match reading {
+                Reading::Absent => Some(0),
+                Reading::Unreadable => None,
+                Reading::Known(n) => Some(u64::from(*n)),
+            })
+            .sum()
+    }
+
+    pub fn totals(&self, required: &[(String, u64)]) -> Result<Vec<(&str, u64)>, String> {
         let mut problems = Vec::new();
         for (name, need) in required {
-            let have = totals.get(name).copied().unwrap_or_default();
-            if incomplete.contains(name) {
-                problems.push(format!("{name}需 {need} 株，库存数量未读清"));
-            } else if have < *need {
-                problems.push(format!(
+            match self.count(name) {
+                None => problems.push(format!("{name}需 {need} 株，库存数量未读清")),
+                Some(have) if have < *need => problems.push(format!(
                     "{name}需 {need} 株，识别到 {have} 株，缺 {} 株",
                     need - have
-                ));
+                )),
+                Some(_) => (),
             }
         }
-        if problems.is_empty() {
-            Ok(totals)
-        } else {
-            Err(format!(
+        if !problems.is_empty() {
+            return Err(format!(
                 "库存核对未通过，整阵未摆放。{}。",
                 problems.join("；")
-            ))
+            ));
         }
+        Ok(self
+            .first_read
+            .iter()
+            .filter_map(|name| self.count(name).map(|n| (name.as_str(), n)))
+            .collect())
     }
 }

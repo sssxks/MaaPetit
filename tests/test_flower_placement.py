@@ -27,6 +27,21 @@ def stack(count, bud=True, name="白百合"):
     return Stack(name, bud, count, (69, 650))
 
 
+def test_inventory_order_follows_first_readable_count():
+    cards = [stack(None), stack(2, name="青百合"), stack(4), stack(1, False)]
+    assert list(inventory_counts(cards).items()) == [("青百合", 2), ("白百合", 5)]
+
+
+def test_inventory_conflict_stops_before_turning_another_page():
+    def cards():
+        yield stack(2)
+        yield stack(3)
+        pytest.fail("continued scanning after conflicting readings")
+
+    with pytest.raises(PlacementError, match="两次库存读数不一致"):
+        inventory_counts(cards())
+
+
 def test_scan_counts_each_growth_stage_once_even_on_overlapping_pages():
     assert inventory_counts([stack(34), stack(20, False), stack(34)]) == {"白百合": 54}
     assert inventory_counts([stack(None), stack(20, False)]) == {}
