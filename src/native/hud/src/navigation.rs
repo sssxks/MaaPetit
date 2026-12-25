@@ -1,0 +1,210 @@
+//! Mobile navigation calibrated for the 2400×1080 landscape HUD.
+
+const STICK: [i32; 2] = [440, 780];
+
+/// Physical touch coordinates and timings in milliseconds.
+/// Skip dispatch when duration is zero (invalid input).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Gesture {
+    pub from: [i32; 2],
+    pub to: [i32; 2],
+    pub duration: u32,
+    pub hold: u32,
+    pub settle: u32,
+}
+
+impl Gesture {
+    fn idle(at: [i32; 2]) -> Self {
+        Self {
+            from: at,
+            to: at,
+            duration: 0,
+            hold: 0,
+            settle: 0,
+        }
+    }
+}
+
+/// Walk along a finite, nonzero screen-space vector (positive y points down).
+pub fn walk([x, y]: [f32; 2], short: bool) -> Gesture {
+    let length = f64::from(x).hypot(f64::from(y));
+    if !length.is_finite() || length == 0. {
+        return Gesture::idle(STICK);
+    }
+    // TouchCoast multiplies in float before dividing by the double length.
+    let offset = |v: f32| {
+        let scaled = 225. * v;
+        if scaled.is_finite() {
+            f64::from(scaled) / length
+        } else {
+            225. * f64::from(v) / length
+        }
+    };
+    Gesture {
+        from: STICK,
+        to: [(440. + offset(x)) as i32, (780. + offset(y)) as i32],
+        duration: 180,
+        hold: if short { 650 } else { 1430 },
+        settle: 360,
+    }
+}
+
+/// Pan the camera, clipping the swipe to the physical screen.
+pub fn turn(degrees: f32) -> Gesture {
+    let from = [1340, 480];
+    if !degrees.is_finite() {
+        return Gesture::idle(from);
+    }
+    // Java Math.round(float) breaks ties toward positive infinity.
+    let dx = (f64::from(degrees * 6.6) + 0.5)
+        .floor()
+        .clamp(-1340., 1059.);
+    Gesture {
+        from,
+        to: [1340 + dx as i32, 480],
+        duration: 430,
+        hold: 0,
+        settle: 1100,
+    }
+}
+
+/// Align avatar yaw before casting at a point normalized to the 1280×720 model view.
+pub fn face([x, y]: [f32; 2]) -> Gesture {
+    if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+        return Gesture::idle(STICK);
+    }
+    let dx = f64::from((x - 0.5) * 1280.);
+    let dy = f64::from((y * 720. - 420.).min(-120.));
+    let scale = 210. / dx.hypot(dy);
+    Gesture {
+        from: STICK,
+        to: [(440. + dx * scale) as i32, (780. + dy * scale) as i32],
+        duration: 130,
+        hold: 280,
+        settle: 550,
+    }
+}
+
+#[derive(Default)]
+pub struct Terrain {
+    last: Option<[u8; 16 * 8]>,
+}
+
+impl Terrain {
+    /// Observe packed 1280×576 BGRA. Invalid frames leave the baseline intact.
+    /// Pass walked=false on the initial scan, since the first difference is zero.
+    pub fn stalled(&mut self, bgra: &[u8], walked: bool) -> bool {
+        if bgra.len() != 1280 * 576 * 4 {
+            return false;
+        }
+        let pixels = bgra.as_chunks::<4>().0;
+        // Sample below the horizon, away from the controls.
+        let samples = std::array::from_fn(|i| {
+            let x = 308 + i % 16 * 43;
+            let y = 316 + i / 16 * 30;
+            let [b, g, r, _] = pixels[y * 1280 + x];
+            ((u16::from(r) + 2 * u16::from(g) + u16::from(b)) / 4) as u8
+        });
+        let previous = self.last.replace(samples);
+        if !walked {
+            return false;
+        }
+        let Some(previous) = previous else {
+            return true;
+        };
+        let diff: usize = previous
+            .iter()
+            .zip(samples)
+            .map(|(&a, b)| usize::from(a.abs_diff(b)))
+            .sum();
+        diff < 4 * samples.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn joystick_truncates_after_adding_the_origin() {
+        assert_eq!(
+            walk([-1., 1.], true),
+            Gesture {
+                from: [440, 780],
+                to: [280, 939],
+                duration: 180,
+                hold: 650,
+                settle: 360,
+            }
+        );
+        assert_eq!(walk([3., -4.], false).to, [575, 600]);
+        assert_eq!(walk([0., 1.], false).hold, 1430);
+        assert_eq!(walk([f32::MAX, 0.], false).to, [665, 780]);
+    }
+
+    #[test]
+    fn camera_rounds_half_pixels_like_java() {
+        assert_eq!(
+            turn(-2.5),
+            Gesture {
+                from: [1340, 480],
+                to: [1324, 480],
+                duration: 430,
+                hold: 0,
+                settle: 1100,
+            }
+        );
+        assert_eq!(turn(2.5).to, [1357, 480]);
+        assert_eq!(turn(f32::MAX).to, [2399, 480]);
+        assert_eq!(turn(-f32::MAX).to, [0, 480]);
+    }
+
+    #[test]
+    fn facing_keeps_a_minimum_forward_component() {
+        assert_eq!(
+            face([0.5, 1.]),
+            Gesture {
+                from: [440, 780],
+                to: [440, 570],
+                duration: 130,
+                hold: 280,
+                settle: 550,
+            }
+        );
+        assert_eq!(face([0.625, 0.5]).to, [608, 654]);
+        assert_eq!(face([0.625, 0.]).to, [514, 583]);
+    }
+
+    #[test]
+    fn invalid_inputs_skip_dispatch() {
+        for gesture in [
+            walk([0., 0.], false),
+            walk([f32::NAN, 1.], true),
+            turn(f32::INFINITY),
+            face([0., f32::NAN]),
+            face([1.1, 0.]),
+        ] {
+            assert_eq!(gesture.duration, 0);
+            assert_eq!(gesture.from, gesture.to);
+        }
+    }
+
+    #[test]
+    fn terrain_updates_even_without_walking_and_uses_a_strict_threshold() {
+        let mut terrain = Terrain::default();
+        let mut frame = vec![0; 1280 * 576 * 4];
+        assert!(terrain.stalled(&frame, true));
+        frame.fill(255);
+        assert!(!terrain.stalled(&frame, false));
+        assert!(!terrain.stalled(&frame[..frame.len() - 1], true));
+        assert!(terrain.stalled(&frame, true));
+        for pixel in frame.chunks_exact_mut(4) {
+            pixel.copy_from_slice(&[255, 247, 255, 0]);
+        }
+        assert!(!terrain.stalled(&frame, true));
+        frame.fill(255);
+        // Last grid point differs by three instead of four.
+        frame[(526 * 1280 + 953) * 4 + 1] = 253;
+        assert!(terrain.stalled(&frame, true));
+    }
+}
