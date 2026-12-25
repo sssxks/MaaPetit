@@ -12,6 +12,9 @@ extern "C" {
 uint32_t maapetit_flower_plan_v1(const uint8_t *input, uint32_t len,
                                 uint8_t *output, uint32_t capacity);
 
+uint32_t maapetit_flower_step_v1(const uint8_t *input, uint32_t len,
+                                uint8_t *output, uint32_t capacity);
+
 #ifdef __cplusplus
 }
 #endif

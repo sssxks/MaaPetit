@@ -37,12 +37,46 @@ pub unsafe extern "C" fn maapetit_flower_plan_v1(
     output: *mut u8,
     capacity: u32,
 ) -> u32 {
+    // SAFETY: both buffers satisfy the shared ABI contract above.
+    unsafe { respond(input, len, output, capacity, flower_plan) }
+}
+
+/// Return the next action or final result for one tile's evidence log.
+///
+/// # Safety
+/// The buffer contract is identical to [maapetit_flower_plan_v1].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_flower_step_v1(
+    input: *const u8,
+    len: u32,
+    output: *mut u8,
+    capacity: u32,
+) -> u32 {
+    // SAFETY: both buffers satisfy the shared ABI contract above.
+    unsafe {
+        respond(input, len, output, capacity, |request| {
+            petit_task::placement::next(request)
+                .unwrap_or_else(|error| json!({"error":error}))
+                .to_string()
+                .into_bytes()
+        })
+    }
+}
+
+// SAFETY: see maapetit_flower_plan_v1. Both exports retain caller ownership.
+unsafe fn respond(
+    input: *const u8,
+    len: u32,
+    output: *mut u8,
+    capacity: u32,
+    handler: fn(&[u8]) -> Vec<u8>,
+) -> u32 {
     if input.is_null() || len == 0 || len > 1024 * 1024 || (output.is_null() && capacity != 0) {
         return 0;
     }
     // SAFETY: the caller guarantees the input range, bounded above to fit isize.
     let request = unsafe { slice::from_raw_parts(input, len as usize) };
-    let Ok(response) = catch_unwind(|| flower_plan(request)) else {
+    let Ok(response) = catch_unwind(|| handler(request)) else {
         return 0;
     };
     let Ok(size) = u32::try_from(response.len()) else {
