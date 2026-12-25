@@ -1,6 +1,6 @@
 <merge xmlns:android="http://schemas.android.com/apk/res/android">
-    <Button android:id="@+id/connect" style="@style/CoastButton" android:text="连接 Shizuku" />
-    <Button android:id="@+id/probe" style="@style/CoastButton" android:text="只识别鱼影"
+    <Button android:id="@+id/connect" style="@style/CoastButton" android:text="@string/connect" />
+    <Button android:id="@+id/probe" style="@style/CoastButton" android:text="@string/probe"
         android:backgroundTint="#E3EFDF" android:textColor="#176449" android:visibility="gone"/>
-    <Button android:id="@+id/cast" style="@style/CoastButton" android:text="抛一竿" android:visibility="gone"/>
+    <Button android:id="@+id/cast" style="@style/CoastButton" android:text="@string/cast" android:visibility="gone"/>
 </merge>

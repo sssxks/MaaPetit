@@ -3,16 +3,16 @@
     <queries>
         <package android:name="com.HoYoverse.Planet" />
     </queries>
-    <application android:label="MaaPetit" tools:replace="android:label">
+    <application android:label="@string/brand" tools:replace="android:label">
         <provider android:name="rikka.shizuku.ShizukuProvider"
             android:authorities="${applicationId}.shizuku"
             android:multiprocess="false" android:enabled="true" android:exported="true"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
-        <activity android:name=".FlowerActivity">
+        <activity android:name=".FlowerActivity" android:exported="true">
             <intent-filter tools:node="removeAll" />
         </activity>
         <activity android:name=".CoastActivity" android:exported="true"
-            android:theme="@android:style/Theme.Material.Light.NoActionBar">
+            android:theme="@style/CoastTheme">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

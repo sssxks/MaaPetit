@@ -46,7 +46,11 @@ public final class CoastalRun extends Instrumentation {
     }
 
     private void remember(String message) {
-        getTargetContext().getSharedPreferences("coastal", 0).edit().putString("last", message).commit();
+        // finish() tears down the instrumentation process immediately.
+        if (!getTargetContext().getSharedPreferences("coastal", 0)
+                .edit().putString("last", message).commit()) {
+            Log.w("MaaPetit", "Could not persist the field test result");
+        }
     }
 
     private void report(String text) {
@@ -65,7 +69,8 @@ public final class CoastalRun extends Instrumentation {
             if (frame == null) throw new IllegalArgumentException(file.getName());
             try {
                 int flags = core.observe(frame);
-                String predictions = file.getName().startsWith("aim") ? models.detect(frame).toString() : "";
+                boolean detect = "yes".equals(args.getString("all")) || file.getName().startsWith("aim");
+                String predictions = detect ? models.detect(frame).toString() : "";
                 report(file.getName() + " hud=" + flags + " " + predictions);
             } finally {
                 frame.recycle();

@@ -1,0 +1,18 @@
+<resources>
+    <string name="brand">MaaPetit</string>
+    <string name="coastal_title">海岸钓鱼</string>
+    <string name="flower_entry">花田排阵  ›</string>
+    <string name="last_run">上次运行</string>
+    <string name="coast_hint">先在岸边装备鱼竿，俯视水面。启动后将切回游戏，识别到鱼影才会抛竿。每次最多一竿，消耗游戏体力。</string>
+    <string name="probe">只识别鱼影</string>
+    <string name="cast">抛一竿</string>
+    <string name="connect">连接 Shizuku</string>
+    <string name="start_service">请先启动 Shizuku，再返回此页</string>
+    <string name="allow_service">请在 Shizuku 的授权应用中允许 MaaPetit</string>
+    <string name="no_game">请检查星布谷地和 Shizuku</string>
+    <string name="launch_failed">未能启动任务，请检查 Shizuku</string>
+    <string name="connected">Shizuku 已连接</string>
+    <string name="authorize">等待 Shizuku 授权</string>
+    <string name="offline">Shizuku 未连接</string>
+    <string name="empty">暂无记录</string>
+</resources>

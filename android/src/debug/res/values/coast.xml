@@ -1,4 +1,11 @@
 <resources>
+    <style name="CoastTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#F9F8F1</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:statusBarColor">#F9F8F1</item>
+        <item name="android:navigationBarColor">#F9F8F1</item>
+    </style>
     <style name="CoastText">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>

@@ -1,12 +1,8 @@
 package org.maapetit.agent;
-
 import android.app.Activity;
-
 import android.content.Intent;
-
 import android.content.pm.PackageManager;
 import android.os.Bundle;
-
 import android.os.RemoteException;
 import android.view.View;
 import android.widget.Button;
@@ -23,8 +19,6 @@ public final class CoastActivity extends Activity {
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        getWindow().getDecorView().setSystemUiVisibility(
-                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         setContentView(R.layout.coast);
         state = findViewById(R.id.state);
         cast = findViewById(R.id.cast);
@@ -35,9 +29,9 @@ public final class CoastActivity extends Activity {
                 startActivity(new Intent(this, FlowerActivity.class)));
         connect.setOnClickListener(v -> {
             if (!Shizuku.pingBinder()) {
-                state.setText("请先启动 Shizuku，再返回此页");
+                state.setText(R.string.start_service);
             } else if (Shizuku.shouldShowRequestPermissionRationale()) {
-                state.setText("请在 Shizuku 的授权应用中允许 MaaPetit");
+                state.setText(R.string.allow_service);
             } else {
                 Shizuku.requestPermission(1);
             }
@@ -60,15 +54,15 @@ public final class CoastActivity extends Activity {
         connect.setVisibility(allowed ? View.GONE : View.VISIBLE);
         probe.setVisibility(allowed ? View.VISIBLE : View.GONE);
         cast.setVisibility(allowed ? View.VISIBLE : View.GONE);
-        state.setText(allowed ? "Shizuku 已连接" : up ? "等待 Shizuku 授权" : "Shizuku 未连接");
+        state.setText(allowed ? R.string.connected : up ? R.string.authorize : R.string.offline);
         TextView result = findViewById(R.id.result);
-        result.setText(getSharedPreferences("coastal", MODE_PRIVATE).getString("last", "暂无记录"));
+        result.setText(getSharedPreferences("coastal", MODE_PRIVATE).getString("last", getString(R.string.empty)));
     }
 
     private void begin(boolean doCast) {
         Intent game = getPackageManager().getLaunchIntentForPackage("com.HoYoverse.Planet");
         if (game == null || !Shizuku.pingBinder()) {
-            state.setText("请检查星布谷地和 Shizuku");
+            state.setText(R.string.no_game);
             return;
         }
         try {
@@ -84,7 +78,7 @@ public final class CoastActivity extends Activity {
                     + " </dev/null >/dev/null 2>&1 &";
             server.newProcess(new String[]{"/system/bin/sh", "-c", command}, null, null);
         } catch (RemoteException | RuntimeException error) {
-            state.setText("未能启动任务，请检查 Shizuku");
+            state.setText(R.string.launch_failed);
             android.util.Log.e("MaaPetit", "Launch failed", error);
         }
     }
