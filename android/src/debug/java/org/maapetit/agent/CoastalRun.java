@@ -25,20 +25,20 @@ public final class CoastalRun extends Instrumentation {
         Bundle result = new Bundle();
         int code = Activity.RESULT_OK;
         String mode = args.getString("mode", "probe");
-        boolean field = mode.equals("probe") || mode.equals("cast");
+        boolean field = mode.equals("probe") || mode.equals("cast") || mode.equals("patrol");
         try (CoastalCore core = new CoastalCore();
              CoastalModels models = new CoastalModels(getTargetContext().getAssets(), threads())) {
             String status = switch (mode) {
-                case "probe", "cast" -> live(core, models, mode.equals("cast"));
+                case "probe", "cast", "patrol" -> live(core, models, mode);
                 case "sequence" -> {
                     File dir = new File(getTargetContext().getFilesDir(), "coastal-sequence");
                     try (var recording = new RecordedCast(dir, this::report)) {
-                        yield run(recording, core, models, true);
+                        yield run(recording, core, models, true).status();
                     }
                 }
                 case "replay" -> replay(core, models);
                 case "catches" -> replayCatches();
-                default -> throw new IllegalArgumentException("Expected probe, cast, replay, sequence or catches");
+                default -> throw new IllegalArgumentException("Expected probe, cast, patrol, replay, sequence or catches");
             };
             result.putString("result", status);
             if (field) remember(status);
@@ -62,7 +62,7 @@ public final class CoastalRun extends Instrumentation {
         // finish() tears down the instrumentation process immediately.
         if (!getTargetContext().getSharedPreferences("coastal", 0)
                 .edit().putLong("time", System.currentTimeMillis())
-                .putBoolean("cast", "cast".equals(args.getString("mode")))
+                .putString("mode", args.getString("mode", "probe"))
                 .putString("last", message).commit()) {
             Log.w("MaaPetit", "Could not persist the field test result");
         }
@@ -122,7 +122,7 @@ public final class CoastalRun extends Instrumentation {
         return files.length + " frames";
     }
 
-    private String live(CoastalCore core, CoastalModels models, boolean cast) throws Exception {
+    private String live(CoastalCore core, CoastalModels models, String mode) throws Exception {
         UiAutomation ui = getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
         try (TouchGame game = new TouchGame(ui)) {
             if ("launcher".equals(args.getString("source"))) {
@@ -135,11 +135,21 @@ public final class CoastalRun extends Instrumentation {
                 game.requireGame();
                 SystemClock.sleep(1200);
             }
-            return run(game, core, models, cast);
+            if ("patrol".equals(mode)) {
+                try (var mask = new CoastMask(getTargetContext()); var planner = new PatrolCore()) {
+                    var coast = new TouchCoast(game, core, models, mask, () -> {
+                        try (var rod = new CoastalCore()) {
+                            return run(game, rod, models, true);
+                        }
+                    });
+                    return PatrolLoop.run(coast, planner, this::report);
+                }
+            }
+            return run(game, core, models, "cast".equals(mode)).status();
         }
     }
 
-    private String run(CastSession game, CoastalCore core, CoastalModels models, boolean cast)
+    private PatrolLoop.Result run(CastSession game, CoastalCore core, CoastalModels models, boolean cast)
             throws Exception {
         try (CatchSheet sheet = new CatchSheet()) {
             boolean aiming = true;
@@ -163,8 +173,8 @@ public final class CoastalRun extends Instrumentation {
                         predictions.reticle().state() == CoastalModels.State.HIT) flags |= CoastalCore.HIT;
                 if (!cast) {
                     report("hud=" + flags + " " + predictions.json());
-                    return "鱼影 " + predictions.fish().size() + " 条，鱼竿" +
-                            ((flags & CoastalCore.READY) != 0 ? "已就绪" : "未就绪");
+                    return new PatrolLoop.Result("鱼影 " + predictions.fish().size() + " 条，鱼竿" +
+                            ((flags & CoastalCore.READY) != 0 ? "已就绪" : "未就绪"), null, false);
                 }
                 long now = game.now();
                 CoastalCore.Action action = core.step(now, flags, game.held(), now - game.changedAt());
@@ -188,9 +198,9 @@ public final class CoastalRun extends Instrumentation {
                         game.release();
                         if (action == CoastalCore.Action.FINISHED || action == CoastalCore.Action.NO_REEL) {
                             String name = readResult(game, sheet);
-                            if (name != null) return "钓到" + name;
+                            if (name != null) return new PatrolLoop.Result("钓到" + name, name, true);
                         }
-                        return switch (action) {
+                        String status = switch (action) {
                             case NOT_READY -> "鱼竿未就绪";
                             case NO_FISH -> "未发现鱼影";
                             case CANCELLED -> "鱼竿已收回，未等到咬钩";
@@ -198,10 +208,14 @@ public final class CoastalRun extends Instrumentation {
                             case NO_REEL, FINISHED -> "已提竿，渔获待确认";
                             default -> "收线超时，请检查鱼竿";
                         };
+                        return new PatrolLoop.Result(status, null, switch (action) {
+                            case NO_FISH, NO_REEL, FINISHED -> true;
+                            default -> false;
+                        });
                     }
                 }
             }
-            return "本次运行超时";
+            return new PatrolLoop.Result("本次运行超时", null, false);
         }
     }
 

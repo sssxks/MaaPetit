@@ -57,6 +57,30 @@ final class TouchGame extends CastSession {
     @Override long now() { return SystemClock.uptimeMillis(); }
     @Override void delay(long millis) { SystemClock.sleep(millis); }
 
+    void swipe(int x, int y, int endX, int endY, int duration, int hold) {
+        requireGame();
+        long down = now();
+        emit(down, MotionEvent.ACTION_DOWN, x, y);
+        boolean released = false;
+        try {
+            while (true) {
+                delay(24);
+                requireGame();
+                float t = Math.min(1f, (now()-down)/(float)duration);
+                emit(down, MotionEvent.ACTION_MOVE, x + Math.round(t*(endX-x)), y + Math.round(t*(endY-y)));
+                if (t >= 1) break;
+            }
+            for (int left = hold; left > 0; left -= 80) {
+                delay(Math.min(80, left));
+                requireGame();
+            }
+            emit(down, MotionEvent.ACTION_UP, endX, endY);
+            released = true;
+        } finally {
+            if (!released) emit(down, MotionEvent.ACTION_CANCEL, endX, endY);
+        }
+    }
+
     @Override void emit(long downAt, int action, int x, int y) {
         MotionEvent event = MotionEvent.obtain(downAt, SystemClock.uptimeMillis(), action, x, y, 0);
         event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
