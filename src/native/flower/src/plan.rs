@@ -59,12 +59,11 @@ pub enum Checkpoint {
 
 pub struct Resume {
     pub confirmed: Vec<usize>,
-    /// Positions in the original target list, not flattened map coordinates.
-    pub remaining: Vec<usize>,
+    pub remaining: Vec<Target>,
 }
 
-pub fn recover<'a>(
-    targets: impl IntoIterator<Item = &'a Target>,
+pub fn recover(
+    targets: Vec<Target>,
     cols: usize,
     checkpoint: Checkpoint,
     resume: bool,
@@ -84,7 +83,7 @@ pub fn recover<'a>(
         .into_iter()
         .map(|t| Ok((t.index(cols)?, t)))
         .collect::<Result<Vec<_>, &'static str>>()?;
-    let valid: HashSet<_> = targets.iter().map(|&(i, _)| i).collect();
+    let valid: HashSet<_> = targets.iter().map(|(i, _)| *i).collect();
     if !confirmed.iter().all(|i| valid.contains(i)) {
         return Err(INVALID_CONFIRMED.into());
     }
@@ -113,9 +112,8 @@ pub fn recover<'a>(
     confirmed.sort_unstable();
     confirmed.dedup();
     let remaining: Vec<_> = targets
-        .iter()
-        .enumerate()
-        .filter_map(|(pos, (index, _))| confirmed.binary_search(index).is_err().then_some(pos))
+        .into_iter()
+        .filter_map(|(index, target)| confirmed.binary_search(&index).is_err().then_some(target))
         .collect();
     if remaining.is_empty() {
         return Err("上次已确认全部落位。".into());
@@ -156,10 +154,10 @@ mod tests {
             confirmed: vec![3, 3],
             pending: None,
         };
-        let plan = recover(&targets, 3, saved, true).unwrap();
+        let plan = recover(targets.into(), 3, saved, true).unwrap();
         assert_eq!(plan.confirmed, [3]);
         let reserve = HashMap::from([("B".into(), 5), ("A".into(), 2)]);
-        let required = requirements(plan.remaining.iter().map(|&i| &targets[i]), &reserve).unwrap();
+        let required = requirements(&plan.remaining, &reserve).unwrap();
         assert_eq!(required, [("A", 4)]);
     }
 
@@ -170,7 +168,7 @@ mod tests {
                 confirmed: vec![3],
                 pending: Some(5),
             };
-            let error = recover(&targets(), 3, saved, resume).err().unwrap();
+            let error = recover(targets().into(), 3, saved, resume).err().unwrap();
             assert!(error.starts_with("第 2 行第 3 列A落位结果未知"));
         }
     }

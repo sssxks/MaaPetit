@@ -11,7 +11,7 @@ import pytest
 from maapetit.agent.action import flower_placement as action
 from maapetit.agent.action.flower_placement import (
     MAP_CENTER, SCREEN_CENTER, FlowerPlacement, PlacementError, Target, TilePreview, align_to_corners,
-    corner_indices, drag_point, inventory_counts, layout_points, parse_targets,
+    corner_indices, drag_point, inventory_counts, layout_points,
 )
 from maapetit.agent.daily.runtime import Runtime
 from maapetit.agent.flower_vision import (
@@ -491,11 +491,11 @@ def test_oversized_layout_stops_before_game_capture_or_input(monkeypatch, rows, 
 
 def test_placement_preserves_empty_first_row_and_obstacles():
     params = dict(rows=2, cols=2, cells=[None, None, "白百合", None])
-    assert parse_targets(params, ["白百合"]) == [Target("白百合", 0, 1)]
+    assert FlowerPlacement(Mock()).plan(params, ["白百合"])[0] == [Target("白百合", 0, 1)]
     with pytest.raises(PlacementError):
-        parse_targets(params, ["红冰凌花"])
+        FlowerPlacement(Mock()).plan(params, ["红冰凌花"])
     with pytest.raises(PlacementError):
-        parse_targets({**params, "rows": 3}, ["白百合"])
+        FlowerPlacement(Mock()).plan({**params, "rows": 3}, ["白百合"])
 
 
 def lattice(step, rotation, vertical, radius=6, *, ground=(90, 95, 16),
@@ -1995,7 +1995,7 @@ def test_user_marked_obstacle_is_never_probed_or_planted():
     site = run.find_site(3, 3, obstacles)
     assert [c.args[0] for c in run.preview_tile.call_args_list] == [site[2], site[8], site[6]]
     params = dict(rows=3, cols=3, obstacles=obstacles, cells=["白百合"]*9)
-    targets = parse_targets(params, ["白百合"])
+    targets, _ = FlowerPlacement(Mock()).plan(params, ["白百合"])
     assert len(targets) == 7 and all(not obstacles[t.row*3+t.col] for t in targets)
 
 
@@ -2726,24 +2726,25 @@ def test_full_cell_pan_cancels_despite_matching_green_box():
 
 def test_resume_skips_confirmed_only_after_explicit_request(tmp_path, monkeypatch):
     monkeypatch.setattr("maapetit.agent.runtime_paths.data_directory", lambda _: tmp_path)
-    params = dict(rows=1, cols=2, cells=["白百合", "白百合"], obstacles=[False, False])
-    targets = parse_targets(params, ["白百合"])
+    names = ["白百合"]
+    params = dict(rows=1, cols=2, cells=["白百合", "白百合"], obstacles=[False, False], track=True)
+    targets = [Target("白百合", 0, 0), Target("白百合", 1, 0)]
     run = FlowerPlacement(Mock())
     with pytest.raises(PlacementError, match="未找到"):
-        run.prepare_resume(dict(params, resume=True, track=True), targets)
-    assert run.prepare_resume(params, targets) == targets
+        run.plan(dict(params, resume=True), names)
+    assert run.plan(params, names) == (targets, {"白百合": 2})
     run.confirmed.append(1)
     run.save_progress()
     with pytest.raises(PlacementError, match="已确认 1 株"):
-        FlowerPlacement(Mock()).prepare_resume(params, targets)
+        FlowerPlacement(Mock()).plan(params, names)
     with pytest.raises(PlacementError, match="不符"):
-        FlowerPlacement(Mock()).prepare_resume(dict(params, resume=True, track=True, cols=3), targets)
+        FlowerPlacement(Mock()).plan(dict(params, resume=True, rows=2, cols=1), names)
     resumed = FlowerPlacement(Mock())
-    assert resumed.prepare_resume(dict(params, resume=True, track=True), targets) == targets[:1]
+    assert resumed.plan(dict(params, resume=True), names) == (targets[:1], {"白百合": 1})
     resumed.save_progress(targets[0])
     with pytest.raises(PlacementError, match="第 1 行第 1 列白百合落位结果未知"):
-        FlowerPlacement(Mock()).prepare_resume(dict(params, resume=True, track=True), targets)
-    assert FlowerPlacement(Mock()).prepare_resume(dict(params, restart=True, track=True), targets) == targets
+        FlowerPlacement(Mock()).plan(dict(params, resume=True), names)
+    assert FlowerPlacement(Mock()).plan(dict(params, restart=True), names)[0] == targets
     saved = json.loads((tmp_path / "config" / "flower_progress.json").read_text(encoding="utf-8"))
     assert saved["confirmed"] == [] and saved["pending"] is None
 
@@ -2761,13 +2762,13 @@ def test_invalid_restart_preserves_unresolved_progress(tmp_path, monkeypatch):
 def test_unknown_pending_cell_is_reported_before_resume_prompt(tmp_path, monkeypatch):
     monkeypatch.setattr("maapetit.agent.runtime_paths.data_directory", lambda _: tmp_path)
     params = dict(rows=1, cols=2, cells=["白百合", "白百合"], obstacles=[False, False])
-    targets = parse_targets(params, ["白百合"])
+    targets, _ = FlowerPlacement(Mock()).plan(params, ["白百合"])
     run = FlowerPlacement(Mock())
     run.checkpoint = tmp_path / "config" / "flower_progress.json", {
         key: params.get(key) for key in ("rows", "cols", "cells", "obstacles")}
     run.save_progress(targets[0])
     with pytest.raises(PlacementError, match="第 1 行第 1 列白百合落位结果未知"):
-        FlowerPlacement(Mock()).prepare_resume(dict(params, track=True), targets)
+        FlowerPlacement(Mock()).plan(dict(params, track=True), ["白百合"])
 
 
 @pytest.mark.parametrize("highlighted", [False, True], ids=["visible", "fading"])

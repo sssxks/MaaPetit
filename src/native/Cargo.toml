@@ -1,3 +1,3 @@
 [workspace]
-members = ["desktop", "flower", "python"]
+members = ["desktop", "flower", "python", "task"]
 resolver = "3"

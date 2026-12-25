@@ -19,14 +19,13 @@ pub fn targets(
     cols: usize,
     cells: Vec<Option<String>>,
     names: &HashSet<String>,
-    obstacles: Option<&[bool]>,
+    obstacles: &[bool],
 ) -> Result<Vec<Target>, &'static str> {
     if grid::Shape::new(rows, cols)?.area() != cells.len()
         || cells.iter().flatten().any(|name| !names.contains(name))
     {
         return Err(INVALID_LAYOUT);
     }
-    let obstacles = obstacles.ok_or(INVALID_TERRAIN)?;
     if !obstacles.is_empty() && obstacles.len() != cells.len() {
         return Err(INVALID_TERRAIN);
     }

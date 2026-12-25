@@ -1,11 +1,8 @@
-use crate::PlacementError;
-use petit_flower::{
-    Target,
-    plan::{self, Checkpoint, INVALID_CONFIRMED, INVALID_PENDING, INVALID_RESERVE},
-};
+use super::PlacementError;
+use petit_flower::Target;
 use pyo3::{
     prelude::*,
-    types::{IntoPyDict, PyDict, PyInt, PyList},
+    types::{IntoPyDict, PyDict},
 };
 
 #[pyclass(name = "Target", module = "maapetit._native", frozen, eq, hash)]
@@ -39,91 +36,20 @@ impl PyTarget {
     }
 }
 
-#[pyfunction]
-fn flower_requirements<'py>(
-    targets: Vec<Py<PyTarget>>,
-    reserve: &Bound<'py, PyAny>,
-) -> PyResult<Bound<'py, PyDict>> {
-    let reserve = reserve
-        .cast::<PyDict>()
-        .map_err(|_| PlacementError::new_err(INVALID_RESERVE))?;
-    if reserve
-        .iter()
-        .any(|(_, v)| !v.is_exact_instance_of::<PyInt>())
-    {
-        return Err(PlacementError::new_err(INVALID_RESERVE));
-    }
-    let counts = reserve
-        .extract()
-        .map_err(|_| PlacementError::new_err(INVALID_RESERVE))?;
-    plan::requirements(targets.iter().map(|t| &t.get().0), &counts)
-        .map_err(PlacementError::new_err)?
-        .into_py_dict(reserve.py())
-}
-
-fn cell(value: &Bound<'_, PyAny>, error: &'static str) -> PyResult<usize> {
-    if !value.is_exact_instance_of::<PyInt>() {
-        return Err(PlacementError::new_err(error));
-    }
-    value.extract().map_err(|_| PlacementError::new_err(error))
-}
-
-fn checkpoint(
-    layout: &Bound<'_, PyDict>,
-    saved: Option<&Bound<'_, PyDict>>,
-) -> PyResult<Checkpoint> {
-    let Some(saved) = saved else {
-        return Ok(Checkpoint::Missing);
-    };
-    let confirmed = saved.get_item("confirmed")?;
-    let pending = saved.get_item("pending")?.filter(|v| !v.is_none());
-    if !saved
-        .get_item("layout")?
-        .map(|v| v.eq(layout))
-        .transpose()?
-        .unwrap_or(false)
-    {
-        let unfinished = pending.is_some()
-            || confirmed
-                .map(|v| v.is_truthy())
-                .transpose()?
-                .unwrap_or(false);
-        return Ok(Checkpoint::OtherLayout { unfinished });
-    }
-    let list = confirmed
-        .as_ref()
-        .and_then(|v| v.cast::<PyList>().ok())
-        .ok_or_else(|| PlacementError::new_err(INVALID_CONFIRMED))?;
-    let confirmed = list
-        .iter()
-        .map(|v| cell(&v, INVALID_CONFIRMED))
-        .collect::<PyResult<_>>()?;
-    let pending = pending.map(|v| cell(&v, INVALID_PENDING)).transpose()?;
-    Ok(Checkpoint::Current { confirmed, pending })
-}
+type PythonPlan<'py> = (Vec<PyTarget>, Bound<'py, PyDict>, Vec<usize>);
 
 #[pyfunction]
-fn recover_flowers(
-    targets: Vec<Py<PyTarget>>,
-    layout: &Bound<'_, PyDict>,
-    saved: Option<&Bound<'_, PyDict>>,
-    resume: bool,
-) -> PyResult<(Vec<usize>, Vec<usize>)> {
-    let cols = layout
-        .get_item("cols")?
-        .ok_or_else(|| PlacementError::new_err(petit_flower::INVALID_LAYOUT))?;
-    let recovery = plan::recover(
-        targets.iter().map(|t| &t.get().0),
-        super::dimension(&cols)?,
-        checkpoint(layout, saved)?,
-        resume,
-    )
-    .map_err(PlacementError::new_err)?;
-    Ok((recovery.confirmed, recovery.remaining))
+fn plan_flowers<'py>(py: Python<'py>, input: &[u8]) -> PyResult<PythonPlan<'py>> {
+    let plan = petit_task::flower::prepare(input).map_err(PlacementError::new_err)?;
+    Ok((
+        plan.targets.into_iter().map(PyTarget).collect(),
+        plan.required.into_py_dict(py)?,
+        plan.confirmed,
+    ))
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyTarget>()?;
-    m.add_function(wrap_pyfunction!(flower_requirements, m)?)?;
-    m.add_function(wrap_pyfunction!(recover_flowers, m)?)
+    m.add("MAX_PLACEMENT_SIDE", petit_task::flower::MAX_SIDE)?;
+    m.add_function(wrap_pyfunction!(plan_flowers, m)?)
 }

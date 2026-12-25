@@ -1,64 +1,18 @@
 mod grid;
 mod placement;
 mod plan;
-use plan::PyTarget;
 
 use petit_flower::grid::{Point, Shape};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-use petit_flower::{INVALID_LAYOUT, Inventory};
+use petit_flower::Inventory;
 use pyo3::{
     exceptions::PyException,
     prelude::*,
-    types::{IntoPyDict, PyDict, PyInt, PyList},
+    types::{IntoPyDict, PyDict},
 };
 
 pyo3::create_exception!(_native, PlacementError, PyException);
-
-fn dimension(value: &Bound<'_, PyAny>) -> PyResult<usize> {
-    if !value.is_exact_instance_of::<PyInt>() {
-        return Err(PlacementError::new_err(INVALID_LAYOUT));
-    }
-    value
-        .extract()
-        .map_err(|_| PlacementError::new_err(INVALID_LAYOUT))
-}
-
-#[pyfunction]
-fn flower_targets(
-    rows: &Bound<'_, PyAny>,
-    cols: &Bound<'_, PyAny>,
-    cells: &Bound<'_, PyAny>,
-    obstacles: &Bound<'_, PyAny>,
-    names: Vec<String>,
-) -> PyResult<Vec<PyTarget>> {
-    let rows = dimension(rows)?;
-    let cols = dimension(cols)?;
-    let cells = cells
-        .cast::<PyList>()
-        .map_err(|_| PlacementError::new_err(INVALID_LAYOUT))?
-        .extract()
-        .map_err(|_| PlacementError::new_err(INVALID_LAYOUT))?;
-    let mask = obstacles
-        .cast::<PyList>()
-        .map(|items| {
-            items
-                .iter()
-                .map(|v| v.is_truthy())
-                .collect::<PyResult<Vec<_>>>()
-        })
-        .ok()
-        .transpose()?;
-    let targets = petit_flower::targets(
-        rows,
-        cols,
-        cells,
-        &HashSet::from_iter(names),
-        mask.as_deref(),
-    )
-    .map_err(PlacementError::new_err)?;
-    Ok(targets.into_iter().map(PyTarget).collect())
-}
 
 #[pyfunction]
 fn flower_inventory<'py>(
@@ -107,6 +61,5 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(corner_indices, m)?)?;
     m.add_function(wrap_pyfunction!(align_to_corners, m)?)?;
     m.add("PlacementError", m.py().get_type::<PlacementError>())?;
-    m.add_function(wrap_pyfunction!(flower_targets, m)?)?;
     m.add_function(wrap_pyfunction!(flower_inventory, m)?)
 }

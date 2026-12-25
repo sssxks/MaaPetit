@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from math import ceil, dist, remainder
+import json
 import sys
 
 from maa.custom_action import CustomAction
@@ -11,9 +12,9 @@ from maa.custom_action import CustomAction
 from maapetit._native import (
     PlacementError as PlacementError, align_to_corners as align_to_corners, corner_indices as corner_indices,
     MAX_PREVIEW_RETRIES, UnreadablePreview, place_flower,
-    Target as Target, flower_requirements, recover_flowers,
+    Target as Target, MAX_PLACEMENT_SIDE, plan_flowers,
     DRAG_BOTTOM, DRAG_SIDE, DRAG_TOP, HEADER_BOTTOM,
-    can_preview, clear_of_controls, drag_point as drag_point, flower_inventory, flower_targets,
+    can_preview, clear_of_controls, drag_point as drag_point, flower_inventory,
     layout_points as layout_points, over_load_meter as over_load_meter, reachable, same_tile,
 )
 from maapetit.agent.client_config import parse_custom_param
@@ -44,14 +45,6 @@ def inventory_counts(stacks, required: Mapping[str, int] | None = None):
     return flower_inventory(readings, list(required.items()) if required is not None else [])
 
 
-def parse_targets(params, names) -> list[Target]:
-    return flower_targets(
-        params.get("rows"), params.get("cols"), params.get("cells"),
-        params.get("obstacles", []), names,
-    )
-
-
-MAX_PLACEMENT_SIDE = 15
 MAX_TAB_RETRIES = 2
 DRAG_CLEARANCE_PX = 100
 SCREEN_CENTER = (640, 360)  # The inventory and toolbar disappear while dragging.
@@ -621,33 +614,28 @@ class FlowerPlacement:
         except OSError as exc:
             raise PlacementError("无法记录摆放进度，请核对地图后再试。") from exc
 
-    def prepare_resume(self, params, targets):
+    def plan(self, params, names: list[str]) -> tuple[list[Target], dict[str, int]]:
         from maapetit.agent.runtime_paths import data_directory
 
-        path = data_directory(app_root()) / "config" / "flower_progress.json"
-        layout = {key: params.get(key) for key in ("rows", "cols", "cells", "obstacles")}
-        self.checkpoint = path, layout
-        resume = params.get("resume") is True
-        restart = params.get("restart") is True
-        if resume and restart:
-            raise PlacementError("恢复与清场重摆不能同时启用。")
-        if (resume or restart) and params.get("track") is not True:
-            raise PlacementError("恢复或清场重摆需要启用进度记录。")
-        if restart:
-            self.confirmed = []
-            self.save_progress()
-            return targets
         saved = None
-        if path.exists():
-            saved = read_json(path)
-            if not isinstance(saved, dict):
-                raise PlacementError("无法读取上次摆放进度，请核对地图。")
-        self.confirmed, indices = recover_flowers(targets, layout, saved, resume)
-        if not self.confirmed:
-            return targets
-        remaining = [targets[i] for i in indices]
-        self.log(f"继续摆放，已确认 {len(self.confirmed)} 株，重新定位地图并检查剩余 {len(remaining)} 株库存。")
-        return remaining
+        track = params.get("track") is True
+        restart = params.get("restart") is True
+        if track:
+            path = data_directory(app_root()) / "config" / "flower_progress.json"
+            layout = {key: params.get(key) for key in ("rows", "cols", "cells", "obstacles")}
+            self.checkpoint = path, layout
+            if not restart and path.exists():
+                saved = read_json(path)
+                if not isinstance(saved, dict):
+                    raise PlacementError("无法读取上次摆放进度，请核对地图。")
+        request = {"params": params, "names": names, "saved": saved}
+        targets, required, self.confirmed = plan_flowers(json.dumps(request, ensure_ascii=False).encode())
+        # The planner validates the entire request before we replace an old checkpoint.
+        if restart:
+            self.save_progress()
+        if self.confirmed:
+            self.log(f"继续摆放，已确认 {len(self.confirmed)} 株，重新定位地图并检查剩余 {len(targets)} 株库存。")
+        return targets, required
 
     def read_inventory(self, frame, required: Mapping[str, int] | None = None):
         self.stack_positions.clear()
@@ -826,16 +814,7 @@ class FlowerPlacement:
             return
         if params.get("mode") != "place":
             raise PlacementError("请从花朵工作台启动。")
-        targets = parse_targets(params, self.vision.names)
-        if (params.get("resume") is True or params.get("restart") is True) and params.get("track") is not True:
-            raise PlacementError("恢复或清场重摆需要启用进度记录。")
-        # A restart clears the previous checkpoint. Validate reserves before that write.
-        reserve = params.get("reserve", {})
-        required = flower_requirements(targets, reserve)
-        if params.get("track") is True:
-            targets = self.prepare_resume(params, targets)
-            if self.confirmed:
-                required = flower_requirements(targets, reserve)
+        targets, required = self.plan(params, self.vision.names)
         flowers = self.open_flowers(frame, reset_heading=True)
         self.log(f"正在核对整阵所需的 {len(required)} 种花色，共 {len(targets)} 株。")
         self.read_inventory(flowers, required)

@@ -80,6 +80,9 @@ cache-keys = [
     {file = "src/native/python/src/grid.rs"},
     {file = "src/native/python/src/plan.rs"},
     {file = "src/native/python/src/placement.rs"},
+    {file = "src/native/task/Cargo.toml"},
+    {file = "src/native/task/src/lib.rs"},
+    {file = "src/native/task/src/flower.rs"},
     {file = "src/native/*/src/*.rs"},
     {file = "src/native/*/src/**/*.rs"},
 ]
