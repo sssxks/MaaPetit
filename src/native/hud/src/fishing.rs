@@ -98,6 +98,30 @@ fn line_out(frame: &[Pixel]) -> bool {
         && white_count(frame, &[(1143, 452), (1147, 440), (1151, 428)]) == 0
 }
 
+/// The quick-food HUD slides a few pixels during its reveal. Look for the
+/// isolated orange zero, including its hollow center and empty space to the
+/// left. A trailing zero in a two-digit stamina count is not exhaustion.
+pub fn exhausted(bgra: &[u8]) -> bool {
+    if bgra.len() != WIDTH * HEIGHT * 4 {
+        return false;
+    }
+    let frame = bgra.as_chunks::<4>().0;
+    let orange = |x: usize, y: usize| {
+        let [b, g, r, _] = frame[y * WIDTH + x];
+        r >= 140 && r.saturating_sub(g) > 58 && g.saturating_sub(b) > 20
+    };
+    (1102..=1108).chain(1125..=1131).any(|x| {
+        let stroke = |left, right, y| (left..=right).any(|col| orange(col, y));
+        [205, 208, 211].into_iter().all(|y| {
+            stroke(x - 5, x - 3, y)
+                && stroke(x + 3, x + 5, y)
+                && !stroke(x - 1, x + 1, y)
+                && !stroke(x - 18, x - 7, y)
+        }) && stroke(x - 1, x + 1, 202)
+            && stroke(x - 1, x + 1, 214)
+    })
+}
+
 fn gold([b, g, r, _]: Pixel) -> bool {
     r >= 205 && g >= 165 && r > g && r - g <= 58 && g.saturating_sub(b) >= 68
 }
@@ -274,5 +298,31 @@ mod tests {
             frame[y * WIDTH + 660..y * WIDTH + 700].fill([105, 213, 243, 255]);
         }
         assert!(!bite(&frame));
+    }
+}
+
+#[cfg(test)]
+mod stamina_tests {
+    use super::*;
+
+    #[test]
+    fn exhaustion_requires_a_single_hollow_digit() {
+        let mut pixels = vec![0u8; WIDTH * HEIGHT * 4];
+        let set = |p: &mut [u8], x, y| {
+            let index: usize = (y * WIDTH + x) * 4;
+            p[index..index + 4].copy_from_slice(&[42, 98, 191, 255]);
+        };
+        for x in [1101, 1109] {
+            for y in 204..=212 {
+                set(&mut pixels, x, y);
+            }
+        }
+        assert!(!exhausted(&pixels));
+        for y in [202, 214] {
+            set(&mut pixels, 1105, y);
+        }
+        assert!(exhausted(&pixels));
+        set(&mut pixels, 1093, 208);
+        assert!(!exhausted(&pixels));
     }
 }
