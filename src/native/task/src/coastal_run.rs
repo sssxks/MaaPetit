@@ -132,6 +132,7 @@ enum Energy {
     Normal,
     CheckEmpty,
     Recovering(u64),
+    AwaitBite,
 }
 
 #[derive(Default, Debug, PartialEq, Eq)]
@@ -247,6 +248,12 @@ impl Run {
                     self.stop(End::Exhausted)
                 });
             }
+            // A missing zero can just be a missed detection. Do not arm a
+            // second meal until a bite proves the rod worked after eating.
+            Energy::AwaitBite if gear == Gear::Exhausted => {
+                return Some(self.stop(End::Exhausted));
+            }
+            Energy::Recovering(_) | Energy::AwaitBite => self.energy = Energy::AwaitBite,
             Energy::Normal if gear == Gear::Exhausted => {
                 self.energy = Energy::CheckEmpty;
                 return Some(Command::Settle);
@@ -344,6 +351,7 @@ impl Run {
         let action = cast.step(now, obs, held, since_input);
         if waiting && action == Action::Hold {
             self.report.bites += 1;
+            self.energy = Energy::Normal;
         }
         Some(match action {
             Action::Aim => {
@@ -598,6 +606,37 @@ mod tests {
         assert_eq!(empty(&mut run, 6000), Some(Command::Stop));
         assert_eq!(run.report.meal_requests, 1);
         assert_eq!(run.summary().unwrap().0, End::Exhausted);
+    }
+
+    #[test]
+    fn a_missing_zero_cannot_authorize_more_food_without_a_bite() {
+        let mut run = Run::patrol(0, PatrolLimits::default().with_meals(2).unwrap());
+        let empty = |run: &mut Run, now| {
+            run.scan(
+                now,
+                Scan {
+                    gear: Gear::Exhausted,
+                    shore: None,
+                    target: None,
+                    stalled: false,
+                },
+            )
+        };
+        assert_eq!(empty(&mut run, 0), Some(Command::Settle));
+        assert_eq!(empty(&mut run, 400), Some(Command::Eat));
+        assert_eq!(scan(&mut run, 3500), Command::Settle);
+        assert_eq!(empty(&mut run, 3900), Some(Command::Stop));
+        assert_eq!(run.report.meal_requests, 1);
+
+        let mut run = Run::patrol(0, PatrolLimits::default().with_meals(2).unwrap());
+        empty(&mut run, 0);
+        empty(&mut run, 400);
+        face(&mut run, 3500);
+        hook(&mut run, 4000);
+        run.landed(9000, None);
+        assert_eq!(empty(&mut run, 10000), Some(Command::Settle));
+        assert_eq!(empty(&mut run, 10400), Some(Command::Eat));
+        assert_eq!(run.report.meal_requests, 2);
     }
 
     #[test]
