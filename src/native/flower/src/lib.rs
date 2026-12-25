@@ -1,8 +1,9 @@
 pub mod grid;
+pub mod plan;
 
 use std::collections::{HashMap, HashSet};
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub struct Target {
     pub name: String,
     pub col: usize,
