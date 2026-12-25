@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 
 from maapetit._native import (
-    FlowerAtlas, FlowerDigits, BOTTOM_SHADE_Y as BOTTOM_SHADE_Y, Grid as Grid, drop_visible as drop_visible,
+    flower_card_boxes, FlowerAtlas, FlowerDigits, BOTTOM_SHADE_Y as BOTTOM_SHADE_Y, Grid as Grid, drop_visible as drop_visible,
     preview_center as preview_center,
 )
 from maapetit.agent import video_annotations
@@ -268,70 +268,9 @@ class FlowerVision:
                     return shift
         return None
 
-    def _split_card_blob(self, mask, x: int, y: int, w: int, h: int) -> list[tuple[int, int, int, int]]:
-        """Recover full cards from a blob merged with ground above the bottom dock."""
-        min_w, max_w = 75*self.sx, 83*self.sx
-        min_h, max_h = 76*self.sy, 84*self.sy
-        expected_h = round(80*self.sy)
-        strip = round(28*self.sy)
-        dock_card_bot = round(720 - 30*self.sy) - 594
-        top_band = max(1, round(6*self.sy))
-        lower_top = y + h - strip
-        recovered: list[tuple[int, int, int, int]] = []
-        for cx, cy, cw, ch in _rects(mask[lower_top:y+h, x:x+w]):
-            if not (min_w <= cw <= max_w and ch >= round(20*self.sy)):
-                continue
-            card_x = x + cx
-            card_bot = lower_top + cy + ch
-            col = mask[y:card_bot, card_x:card_x+cw] > 0
-            ys = np.flatnonzero(col.any(axis=1))
-            if not len(ys):
-                continue
-            card_top = y + int(ys[0])
-            card_h = card_bot - card_top
-            if card_h > max_h:
-                # Trim sparse ground pixels leaking above the card top edge.
-                dense = np.flatnonzero(col.sum(axis=1) >= .45*cw)
-                if len(dense):
-                    card_top = y + int(dense[0])
-                    card_h = card_bot - card_top
-            if card_h > max_h and w > max_w and abs(card_bot - dock_card_bot) <= 10*self.sy:
-                # Uniform ground matching card color fills above the dock;
-                # anchor the card height from its clean dock-backed bottom edge.
-                card_top = card_bot - expected_h
-                card_h = expected_h
-            if not (min_h <= card_h <= max_h) or card_top < 0:
-                continue
-            tile_mask = mask[card_top:card_bot, card_x:card_x+cw] > 0
-            if tile_mask.mean() >= .35 and tile_mask[:top_band].sum(axis=1).max() >= .45*cw:
-                recovered.append((card_x, card_top + 594, cw, card_h))
-        return recovered
-
     def card_boxes(self, frame, *, highlighted=False) -> list[tuple[int, int, int, int]]:
         """Full cards only, including flowers whose name or count is unreadable."""
-        area = frame[594:]
-        bounds = ((84, 95, 99), (105, 118, 129)) if highlighted else ((64, 73, 80), (86, 94, 102))
-        mask = _mask(area, *bounds)
-        # Card plates have a warm taupe tint (R > G > B); reject neutral/cool
-        # sand or stone ground that falls inside the raw BGR box.
-        b, g, r = area.astype(np.int16).transpose(2, 0, 1)
-        mask[(r-g < 3) | (g-b < 3)] = 0
-        # A thin horizontal toolbar edge can join adjacent cards after resizing,
-        # or slice a single-pixel neutral seam across a card face.
-        vertical = np.ones((3, 1), np.uint8)
-        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, vertical)
-        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, vertical)
-        min_w, max_w = 75*self.sx, 83*self.sx
-        min_h, max_h = 76*self.sy, 84*self.sy
-        boxes: list[tuple[int, int, int, int]] = []
-        for x, y, w, h in _rects(mask):
-            if w < min_w or h < min_h:
-                continue
-            if w <= max_w and h <= max_h:
-                boxes.append((x, y+594, w, h))
-            else:
-                boxes.extend(self._split_card_blob(mask, x, y, w, h))
-        boxes.sort()
+        boxes = flower_card_boxes(frame, self.sx, self.sy, highlighted)
         if boxes:
             video_annotations.publish_frame_boxes(
                 frame, boxes, label=video_annotations.Label.MARKED if highlighted else video_annotations.Label.FLOWER,

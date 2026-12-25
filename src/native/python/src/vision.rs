@@ -153,7 +153,38 @@ fn drop_visible(
     Ok(vision::drop_visible(&first, &last, first.local(center)))
 }
 
+#[pyfunction]
+fn flower_card_boxes(
+    frame: &Bound<'_, PyAny>,
+    sx: f64,
+    sy: f64,
+    highlighted: bool,
+) -> PyResult<Vec<(usize, usize, usize, usize)>> {
+    let py = frame.py();
+    let area = frame.get_item(PySlice::new(
+        py,
+        petit_hud::inventory::DOCK_TOP as isize,
+        720,
+        1,
+    ))?;
+    let buffer = PyBuffer::<u8>::get(&area)?;
+    let &[height, width, 3] = buffer.shape() else {
+        return Err(PyValueError::new_err("expected an H×W×3 BGR frame"));
+    };
+    let dock = Patch {
+        width,
+        height,
+        pixels: buffer.to_vec(py)?,
+        origin: (0, 0),
+    };
+    Ok(petit_hud::inventory::boxes(&dock, sx, sy, highlighted)
+        .into_iter()
+        .map(|b| (b.x, b.y, b.width, b.height))
+        .collect())
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(flower_card_boxes, m)?)?;
     m.add_class::<FlowerAtlas>()?;
     m.add_class::<FlowerDigits>()?;
     m.add("BOTTOM_SHADE_Y", flower::BOTTOM_SHADE_Y)?;
