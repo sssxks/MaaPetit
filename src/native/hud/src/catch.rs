@@ -58,6 +58,7 @@ struct Species {
 
 pub struct Reader {
     keys: Vec<String>,
+    aliases: Vec<Vec<usize>>,
     catalog: HashMap<String, usize>,
     species: Vec<Species>,
     text: String,
@@ -86,8 +87,16 @@ impl Reader {
         let mut alphabet = vec![String::new()];
         alphabet.extend(lines(keys).map(normalize));
         alphabet.push(" ".into());
+        // The model assigns separate probabilities to simplified and
+        // traditional glyphs. Merge them before CTC collapses repeats.
+        let mut groups = HashMap::<&str, Vec<usize>>::new();
+        for (i, key) in alphabet.iter().enumerate().skip(1) {
+            groups.entry(key).or_default().push(i);
+        }
+        let aliases = groups.into_values().filter(|g| g.len() > 1).collect();
         Some(Self {
             keys: alphabet,
+            aliases,
             catalog,
             species,
             text: String::new(),
@@ -142,11 +151,19 @@ impl Reader {
                     best = i;
                 }
             }
+            let mut confidence = step[best];
+            for group in &self.aliases {
+                let combined: f32 = group.iter().map(|&i| step[i]).sum();
+                if combined > confidence || (combined == confidence && group[0] < best) {
+                    best = group[0];
+                    confidence = combined;
+                }
+            }
             if best != 0 && best != previous {
-                if step[best] < 0.6 {
+                if confidence < 0.6 {
                     return None;
                 }
-                total += step[best];
+                total += confidence;
                 count += 1;
                 self.text.push_str(&self.keys[best]);
             }
@@ -211,6 +228,23 @@ mod tests {
         assert_eq!(long.decode(&scores, 58), None);
         scores[6] = 0.6;
         assert_eq!(long.decode(&scores, 58), Some(0));
+    }
+
+    #[test]
+    fn split_anchovy_probabilities_count_once_per_frame() {
+        let mut r = Reader::new("鳀鱼", "鳀\n鯷\n鱼\n魚\n鲲").unwrap();
+        let mut scores = [
+            0., 0.46, 0.28, 0., 0., 0.10, 0., 0., 0.25, 0.52, 0., 0., 0., 0., 0., 0., 0., 0.95,
+            0.05, 0., 0.,
+        ];
+        assert!(!r.vote(&scores, 40));
+        assert!(r.result().is_none());
+        scores[1] = 0.15;
+        assert!(!r.vote(&scores, 40));
+        assert!(r.result().is_none());
+        scores[1] = 0.53;
+        assert!(!r.vote(&scores, 40));
+        assert_eq!(r.result().unwrap().to_str().unwrap(), "鳀鱼");
     }
 
     #[test]
