@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING
 
+from maapetit._native import DesktopEscape, DesktopVerify, FishingTarget
 from maapetit.agent import video_annotations
 from maapetit.agent.client_events import emit_radiant_catch
 from maapetit.agent.coastal_vision import (
@@ -47,29 +47,6 @@ from maapetit.agent.protocols import (
 from .host import CoastalPatrolHost
 from .steering import _hs_kwargs
 from .state import _COASTAL_CAST_REEL_POLICY
-
-
-if TYPE_CHECKING:
-    class DesktopCast:
-        recast_used: bool
-        counted: bool
-        caught: bool
-
-        def __init__(self, retrying_range: bool) -> None: ...
-        def advance(self, *, stopped: bool = False, expired: bool = False) -> str: ...
-        def aim(self, status: str, stopped: bool, reason: str | None) -> str: ...
-        def reel(self, status: str, *, stopped: bool = False, has_frame: bool = False) -> str: ...
-        def ate(self, recovered: bool, stopped: bool) -> str: ...
-        def found(self, found: bool) -> str: ...
-
-    class DesktopEscape:
-        def due(self, now: float, start: float) -> bool: ...
-        def sample(self, nearby: bool) -> bool: ...
-
-    class DesktopVerify:
-        def observe(self, matched: bool) -> str: ...
-else:
-    from maapetit._native import DesktopCast, DesktopEscape, DesktopVerify
 
 
 def _dismiss_stuck_map_overlay(runtime: Runtime, frame: Frame) -> bool:
@@ -239,7 +216,7 @@ def _finish_cast_and_reel(
     return outcome
 
 
-def observe_reel(cast: DesktopCast, outcome: CastReelOutcome) -> str:
+def observe_reel(cast: FishingTarget, outcome: CastReelOutcome) -> str:
     match outcome:
         case CastCaught():
             return cast.reel("caught", stopped=outcome.stopped)

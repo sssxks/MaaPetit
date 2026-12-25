@@ -5,6 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 
+from maapetit._native import FishingTarget
 from maapetit.agent.coastal_vision import (
     RECAST_SEARCH_RADIUS_PX,
     AimResult,
@@ -149,7 +150,7 @@ class PcCastSession:
         """Follow one verified fish through stamina recovery and at most one local recast."""
         runtime, stats = self.runtime, self.stats
         exhausted_recoveries = 0
-        cast = casting.DesktopCast(retrying_range)
+        cast = FishingTarget(retrying_range)
         aim_res: AimResult | None = None
         aim_extra_meta: dict[str, str] = {}
         loop_outcome: CastReelOutcome | _AimCancelled | _CastLoopStop | _CastTargetLost

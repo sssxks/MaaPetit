@@ -20,10 +20,10 @@ fn action(value: Result<Action, &'static str>) -> PyResult<&'static str> {
 }
 
 #[pyclass]
-struct DesktopCast(Target);
+struct FishingTarget(Target);
 
 #[pymethods]
-impl DesktopCast {
+impl FishingTarget {
     #[new]
     fn new(retrying_range: bool) -> Self {
         Self(Target::new(retrying_range, Reporting::Adaptive))
@@ -128,7 +128,7 @@ impl DesktopVerify {
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<DesktopCast>()?;
+    m.add_class::<FishingTarget>()?;
     m.add_class::<DesktopEscape>()?;
     m.add_class::<DesktopVerify>()
 }

@@ -2,12 +2,8 @@
 
 import pytest
 
-from maapetit.agent.action.coastal_patrol.casting import (
-    DesktopCast,
-    DesktopEscape,
-    DesktopVerify,
-    observe_reel,
-)
+from maapetit._native import DesktopEscape, DesktopVerify, FishingTarget
+from maapetit.agent.action.coastal_patrol.casting import observe_reel
 from maapetit.agent.fishing_shared import (
     CastCaught,
     CastDurationReached,
@@ -20,8 +16,8 @@ from maapetit.agent.fishing_shared import (
 )
 
 
-def released(*, retrying_range: bool = False) -> DesktopCast:
-    cast = DesktopCast(retrying_range)
+def released(*, retrying_range: bool = False) -> FishingTarget:
+    cast = FishingTarget(retrying_range)
     assert cast.advance() == "aim"
     assert cast.aim("hit_cast", False, None) == "reel"
     return cast
@@ -89,13 +85,13 @@ def test_interruption_preserves_catch_and_counts_stopped_reel():
 
 def test_unreleased_cancel_and_interruptions():
     for reason in ("duration_reached", "no_catch_reached"):
-        assert DesktopCast(False).aim("cancelled", False, reason) == "deadline"
-    cast = DesktopCast(False)
+        assert FishingTarget(False).aim("cancelled", False, reason) == "deadline"
+    cast = FishingTarget(False)
     assert cast.aim("cancelled", False, "out_of_range") == "record"
     assert not cast.counted
     assert cast.advance() == "adapt"
     assert cast.advance() == "done"
-    assert DesktopCast(False).aim("hit_cast", True, None) == "stop"
+    assert FishingTarget(False).aim("hit_cast", True, None) == "stop"
     for outcome in (CastNetworkRecovered(), CastNetworkFailed("offline"), CastDurationReached()):
         cast = released()
         assert observe_reel(cast, outcome) == ("deadline" if isinstance(outcome, CastDurationReached) else "done")
@@ -104,7 +100,7 @@ def test_unreleased_cancel_and_interruptions():
 
 def test_stamina_stop_and_target_lost():
     for recovered, stopped, action in ((True, True, "stop"), (False, False, "done"), (True, False, "refresh")):
-        cast = DesktopCast(False)
+        cast = FishingTarget(False)
         assert cast.aim("stamina", False, None) == "eat"
         assert cast.ate(recovered, stopped) == action
         if action == "refresh":
