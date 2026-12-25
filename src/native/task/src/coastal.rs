@@ -1,0 +1,206 @@
+//! One cast, using observations from a game adapter. The host owns input and time.
+use crate::fishing::{Reel, ReelAction};
+
+#[derive(Default)]
+pub struct Observation {
+    pub ready: bool,
+    pub fish: bool,
+    pub hit: bool,
+    pub bite: bool,
+    pub reel: bool,
+    pub red: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Aim,
+    Adjust,
+    Release,
+    Wait,
+    Hold,
+    Rest,
+    NotReady,
+    NoFish,
+    NoBite,
+    NoReel,
+    Finished,
+    Timeout,
+}
+
+#[derive(Default)]
+pub enum Cast {
+    #[default]
+    Idle,
+    Aiming {
+        start: u64,
+        attempts: u8,
+    },
+    Waiting {
+        start: u64,
+    },
+    Reeling {
+        start: u64,
+        reel: Reel,
+    },
+    Stopped(Action),
+}
+
+impl Cast {
+    fn stop(&mut self, result: Action) -> Action {
+        *self = Self::Stopped(result);
+        result
+    }
+
+    /// Use a monotonic clock. The host timestamps completed input events so
+    /// slow transports don't shorten the rest interval under tension.
+    pub fn step(&mut self, now: u64, obs: Observation, held: bool, since_input: u64) -> Action {
+        match self {
+            Self::Idle => {
+                if !obs.ready {
+                    return self.stop(Action::NotReady);
+                }
+                if !obs.fish {
+                    return self.stop(Action::NoFish);
+                }
+                *self = Self::Aiming {
+                    start: now,
+                    attempts: 0,
+                };
+                Action::Aim
+            }
+            Self::Aiming { start, attempts } => {
+                if obs.hit || *attempts >= 9 || now.saturating_sub(*start) >= 7000 {
+                    *self = Self::Waiting { start: now };
+                    Action::Release
+                } else {
+                    *attempts += 1;
+                    Action::Adjust
+                }
+            }
+            Self::Waiting { start } => {
+                if now.saturating_sub(*start) >= 24_000 {
+                    return self.stop(Action::NoBite);
+                }
+                if !obs.bite {
+                    return Action::Wait;
+                }
+                *self = Self::Reeling {
+                    start: now,
+                    reel: Reel::default(),
+                };
+                Action::Hold
+            }
+            Self::Reeling { start, reel } => {
+                match reel.update(
+                    now.saturating_sub(*start),
+                    obs.reel,
+                    obs.red,
+                    held,
+                    since_input,
+                ) {
+                    ReelAction::Hold => Action::Hold,
+                    ReelAction::Rest => Action::Rest,
+                    ReelAction::Finished => self.stop(Action::Finished),
+                    ReelAction::Timeout => self.stop(Action::Timeout),
+                    ReelAction::NoReel => self.stop(Action::NoReel),
+                }
+            }
+            Self::Stopped(result) => *result,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Action::*, Cast, Observation};
+
+    #[test]
+    fn one_cast_with_tension_and_no_recast() {
+        let mut cast = Cast::default();
+        let idle = || Observation {
+            ready: true,
+            fish: true,
+            ..Default::default()
+        };
+        assert_eq!(cast.step(0, idle(), false, 0), Aim);
+        assert_eq!(cast.step(1200, idle(), true, 1200), Adjust);
+        assert_eq!(
+            cast.step(
+                1800,
+                Observation {
+                    hit: true,
+                    ..idle()
+                },
+                true,
+                600
+            ),
+            Release
+        );
+        assert_eq!(cast.step(2500, idle(), false, 700), Wait);
+        assert_eq!(
+            cast.step(
+                4000,
+                Observation {
+                    bite: true,
+                    ..idle()
+                },
+                false,
+                2200
+            ),
+            Hold
+        );
+        assert_eq!(
+            cast.step(
+                4900,
+                Observation {
+                    reel: true,
+                    red: true,
+                    ..idle()
+                },
+                true,
+                900
+            ),
+            Rest
+        );
+        assert_eq!(
+            cast.step(
+                5100,
+                Observation {
+                    reel: true,
+                    ..idle()
+                },
+                false,
+                200
+            ),
+            Hold
+        );
+        assert_eq!(cast.step(5600, idle(), true, 500), Rest);
+        assert_eq!(cast.step(5800, idle(), false, 200), Finished);
+        assert_eq!(cast.step(6000, idle(), false, 400), Finished);
+    }
+
+    #[test]
+    fn missed_target_still_watches_for_bite_but_expires() {
+        let mut cast = Cast::default();
+        let obs = || Observation {
+            ready: true,
+            fish: true,
+            ..Default::default()
+        };
+        assert_eq!(cast.step(1, obs(), false, 0), Aim);
+        assert_eq!(cast.step(7100, obs(), true, 7099), Release);
+        assert_eq!(cast.step(31099, obs(), false, 23999), Wait);
+        assert_eq!(
+            cast.step(
+                31100,
+                Observation {
+                    bite: true,
+                    ..obs()
+                },
+                false,
+                24000
+            ),
+            NoBite
+        );
+    }
+}
