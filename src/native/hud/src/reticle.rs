@@ -1,0 +1,518 @@
+//! CPU reticle proposals for the 1280×720 desktop viewport.
+
+use std::f64::consts::PI;
+
+const W: usize = 1280;
+const H: usize = 720;
+const HALF: usize = W / 2;
+const SCALES: [f64; 6] = [0.80, 0.88, 0.96, 1.0, 1.08, 1.16];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Unknown,
+    Miss,
+    Hit,
+    Red,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Candidate {
+    pub cx: i32,
+    pub cy: i32,
+    pub score: f64,
+    pub state: State,
+}
+
+struct Template {
+    width: usize,
+    height: usize,
+    offset: usize,
+    radii: std::ops::Range<usize>,
+    weights: Vec<u8>,
+    mean: f64,
+    norm: f64,
+}
+
+impl Template {
+    fn new(pattern: &[u8; 30 * 36], scale: f64) -> Self {
+        let scaled = |n: usize| (n as f64 * scale).round_ties_even() as usize;
+        let width = scaled(30);
+        let height = scaled(36);
+        let mut weights = Vec::with_capacity(width * height);
+        let mut sum = 0;
+        let mut squares = 0;
+        for row in 0..height {
+            let y = ((row as f64 + 0.5) * 36.0 / height as f64 - 0.5).max(0.0);
+            let top = y as usize;
+            let dy = y.fract();
+            for col in 0..width {
+                let x = ((col as f64 + 0.5) * 30.0 / width as f64 - 0.5).max(0.0);
+                let left = x as usize;
+                let dx = x.fract();
+                let sample = |row: usize| {
+                    let line = &pattern[row * 30..];
+                    f64::from(line[left]) * (1.0 - dx) + f64::from(line[(left + 1).min(29)]) * dx
+                };
+                let value = (10.0 * (sample(top) * (1.0 - dy) + sample((top + 1).min(35)) * dy))
+                    .round() as u8;
+                weights.push(value);
+                sum += u32::from(value);
+                squares += u32::from(value).pow(2);
+            }
+        }
+        let mean = f64::from(sum) / weights.len() as f64;
+        Self {
+            width,
+            height,
+            offset: scaled(8),
+            radii: scaled(48)..scaled(72),
+            weights,
+            mean,
+            norm: f64::from(squares) - mean * f64::from(sum),
+        }
+    }
+
+    fn correlation(&self, hp: &[u32], center: usize) -> f64 {
+        let start = center - self.height / 2 * W - self.width / 2;
+        let (mut sum, mut squares, mut dot) = (0, 0, 0);
+        for (row, weights) in hp[start..]
+            .chunks(W)
+            .zip(self.weights.chunks_exact(self.width))
+        {
+            for (&v, &weight) in row[..self.width].iter().zip(weights) {
+                sum += v;
+                squares += v * v;
+                dot += v * u32::from(weight);
+            }
+        }
+        let sum = f64::from(sum);
+        let variance = f64::from(squares) - sum * sum / self.weights.len() as f64;
+        if variance > 0.0 {
+            (f64::from(dot) - self.mean * sum) / (variance * self.norm).sqrt()
+        } else {
+            0.0
+        }
+    }
+}
+
+pub struct Detector {
+    templates: Vec<Template>,
+    gaussian: [f32; 21],
+    directions: [(f64, f64); 72],
+    highpass: Vec<u32>,
+    small: Vec<f32>,
+    blurred: Vec<f32>,
+    ring: Vec<f32>,
+    red: Vec<bool>,
+}
+
+fn hud(x: usize, y: usize) -> bool {
+    y < 90 || (y >= 633 && x < 192) || (y >= 515 && x >= 1150)
+}
+
+fn point(x: f64, y: f64) -> usize {
+    (y.round_ties_even() as usize).min(H - 1) * W + (x.round_ties_even() as usize).min(W - 1)
+}
+
+// Reflect without repeating the border pixel on both passes.
+fn blur(src: &[f32], dst: &mut [f32], step: usize, kernel: &[f32; 21]) {
+    let limit = if step == 1 { HALF } else { H / 2 };
+    for (i, out) in dst.iter_mut().enumerate() {
+        let pos = i / step % limit;
+        let base = i - pos * step;
+        let mut sum = 0.0;
+        for (k, &weight) in kernel.iter().enumerate() {
+            let p = (pos + k).abs_diff(10);
+            let p = if p >= limit { 2 * limit - 2 - p } else { p };
+            sum += src[base + p * step] * weight;
+        }
+        *out = sum;
+    }
+}
+
+impl Detector {
+    /// Each template is 30×36 tightly packed grayscale bytes.
+    pub fn new(miss: &[u8], hit: &[u8]) -> Option<Self> {
+        let mut templates = Vec::with_capacity(2 * SCALES.len());
+        for raw in [miss, hit] {
+            let raw: &[u8; 30 * 36] = raw.try_into().ok()?;
+            let pattern = raw.map(|v| v.saturating_add(5).div_euclid(11).min(15));
+            templates.extend(SCALES.map(|scale| Template::new(&pattern, scale)));
+        }
+        let gaussian = std::array::from_fn(|i| {
+            let x = i as f64 - 10.0;
+            (-x * x / 12.5).exp() as f32
+        });
+        let sum: f32 = gaussian.iter().sum();
+        Some(Self {
+            templates,
+            gaussian: gaussian.map(|v| v / sum),
+            directions: std::array::from_fn(|i| {
+                let angle = i as f64 * PI / 36.0;
+                (angle.cos(), angle.sin())
+            }),
+            highpass: vec![0; W * H],
+            small: vec![0.0; W * H / 4],
+            blurred: vec![0.0; W * H / 4],
+            ring: vec![0.0; W * H],
+            red: vec![false; W * H],
+        })
+    }
+
+    /// White proposal first, then red fallbacks in scan order. Invalid frame lengths yield no proposals.
+    pub fn candidates(&mut self, bgra: &[u8]) -> Vec<Candidate> {
+        let mut out = Vec::new();
+        if bgra.len() != W * H * 4 {
+            return out;
+        }
+        let pixels = bgra.as_chunks::<4>().0;
+        self.prepare(pixels);
+        if let Some(white) = self.white_candidate(pixels) {
+            out.push(white);
+        }
+        self.red_candidates(&mut out);
+        out
+    }
+
+    fn prepare(&mut self, pixels: &[[u8; 4]]) {
+        for (i, &[b, g, r, _]) in pixels.iter().enumerate() {
+            let (x, y) = (i % W, i / W);
+            let v = r.max(g).max(b);
+            let delta = u32::from(v - r.min(g).min(b));
+            let value = u32::from(v);
+            let s = (255 * delta + value / 2) / value.max(1);
+            self.red[i] = !hud(x, y)
+                && v == r
+                && v >= 150
+                && s >= 120
+                && 60 * u32::from(g.abs_diff(b)) <= 17 * delta;
+            self.ring[i] = (f32::from(v) - 0.35 * s as f32).max(0.0);
+            let white = (f32::from(v) - 0.45 * s as f32).max(0.0);
+            let small = &mut self.small[y / 2 * HALF + x / 2];
+            if (x | y) & 1 == 0 {
+                *small = white * 0.25;
+            } else {
+                *small += white * 0.25;
+            }
+            self.highpass[i] = (white * 100.0).round() as u32;
+        }
+        blur(&self.small, &mut self.blurred, 1, &self.gaussian);
+        blur(&self.blurred, &mut self.small, HALF, &self.gaussian);
+        let neighbor = |i: usize, limit: usize| {
+            if i.is_multiple_of(2) {
+                (i / 2).saturating_sub(1)
+            } else {
+                (i / 2 + 1).min(limit - 1)
+            }
+        };
+        for (y, line) in self.highpass.as_chunks_mut::<W>().0.iter_mut().enumerate() {
+            let row = y / 2 * HALF;
+            let other = neighbor(y, H / 2) * HALF;
+            let small = &self.small;
+            for (x, v) in line.iter_mut().enumerate() {
+                let a = x / 2;
+                let b = neighbor(x, HALF);
+                let bg = (9.0 * small[row + a]
+                    + 3.0 * (small[row + b] + small[other + a])
+                    + small[other + b])
+                    / 16.0;
+                *v = if hud(x, y) {
+                    0
+                } else {
+                    (*v as f32 / 100.0 - bg) as u32
+                };
+            }
+        }
+    }
+
+    fn white_candidate(&self, pixels: &[[u8; 4]]) -> Option<Candidate> {
+        let hp = &self.highpass;
+        let mut best = None;
+        let mut score = 0.56;
+        for y in 90..H - 21 {
+            for x in 18..W - 18 {
+                let i = y * W + x;
+                if hp[i] > 20
+                    || !hp[i - 13..i - 6].iter().any(|&v| v >= 24)
+                    || !hp[i + 6..i + 13].iter().any(|&v| v >= 24)
+                    || !(10..=17).any(|k| hp[i - k * W] >= 24)
+                {
+                    continue;
+                }
+                for template in &self.templates {
+                    let value = template.correlation(hp, i);
+                    // Java keeps the last equal match in scan and template order.
+                    if value >= score {
+                        best = Some((i, template));
+                        score = value;
+                    }
+                }
+            }
+        }
+        let (i, template) = best?;
+        let cx = (i % W) as i32;
+        let cy = (i / W + template.offset) as i32;
+        let state = self.ring_state(i, template, pixels);
+        (state != State::Unknown || score >= 0.72).then_some(Candidate {
+            cx,
+            cy,
+            score,
+            state,
+        })
+    }
+
+    fn ring_state(&self, center: usize, template: &Template, pixels: &[[u8; 4]]) -> State {
+        let cx = (center % W) as f64;
+        let cy = (center / W + template.offset) as f64;
+        let mut best = 0.0;
+        let mut coverage = 0;
+        let mut transitions = 0;
+        let mut median = 0.0;
+        for rx in template.radii.clone().step_by(2) {
+            for step in 6..=10 {
+                let aspect = f64::from(step) * 0.08;
+                let mut total = 0.0;
+                let mut contrasts = [0.0; 72];
+                let mut count = 0;
+                let mut changes = 0;
+                let mut first = false;
+                let mut previous = false;
+                for (i, &(dx, sin)) in self.directions.iter().enumerate() {
+                    let dy = sin * aspect;
+                    let sample = |r: f64| self.ring[point(cx + r * dx, cy + r * dy)];
+                    let mut peak = 0.0_f32;
+                    for r in rx - 2..=rx + 2 {
+                        peak = peak.max(sample(r as f64));
+                    }
+                    let contrast = peak - sample(rx as f64 * 0.72);
+                    contrasts[i] = contrast;
+                    total += f64::from(contrast);
+                    let on = contrast >= 32.0 && peak >= 145.0;
+                    if on {
+                        count += 1;
+                    }
+                    if i == 0 {
+                        first = on;
+                    } else if previous != on {
+                        changes += 1;
+                    }
+                    previous = on;
+                }
+                if total > best {
+                    best = total;
+                    coverage = count;
+                    transitions = changes + i32::from(first != previous);
+                    contrasts.sort_unstable_by(f32::total_cmp);
+                    median = (contrasts[35] + contrasts[36]) / 2.0;
+                }
+            }
+        }
+        if coverage < 22 || best < 22.0 * 72.0 {
+            return State::Unknown;
+        }
+        let mut bright = 0;
+        for row in pixels[center - 12 * W - 12..].chunks(W).take(25) {
+            for &[b, g, r, _] in &row[..25] {
+                let v = r.max(g).max(b);
+                if v >= 200 && u16::from(r.min(g).min(b)) * 255 >= u16::from(v) * 125 {
+                    bright += 1;
+                }
+            }
+        }
+        if (coverage >= 42 && transitions <= 10)
+            || (coverage >= 36 && transitions <= 6)
+            || (transitions <= 10 && bright >= 170 && median >= 65.0)
+        {
+            State::Hit
+        } else {
+            State::Miss
+        }
+    }
+
+    fn red_candidates(&mut self, out: &mut Vec<Candidate>) {
+        // Keep the original mask for sampling while flood fill consumes red.
+        for (value, &red) in self.ring.iter_mut().zip(&self.red) {
+            *value = u8::from(red) as f32;
+        }
+        let queue = &mut self.highpass;
+        for i in 0..self.red.len() {
+            if !self.red[i] {
+                continue;
+            }
+            let (mut left, mut right, mut top, mut bottom) = (i % W, i % W, i / W, i / W);
+            self.red[i] = false;
+            queue[0] = i as u32;
+            let mut size = 1;
+            let mut head = 0;
+            while head < size {
+                let p = queue[head] as usize;
+                head += 1;
+                let (x, y) = (p % W, p / W);
+                left = left.min(x);
+                right = right.max(x);
+                top = top.min(y);
+                bottom = bottom.max(y);
+                for row in y.saturating_sub(4)..=(y + 4).min(H - 1) {
+                    for col in x.saturating_sub(4)..=(x + 4).min(W - 1) {
+                        let p = row * W + col;
+                        if self.red[p] {
+                            self.red[p] = false;
+                            queue[size] = p as u32;
+                            size += 1;
+                        }
+                    }
+                }
+            }
+            let w = (right - left + 9) as f64;
+            let h = (bottom - top + 9) as f64;
+            if !(90..=2200).contains(&size)
+                || !(42.0..=130.0).contains(&w)
+                || !(32.0..=115.0).contains(&h)
+                || w < 0.85 * h
+                || w > 1.68 * h
+                || (size as f64) < 0.032 * w * h
+                || size as f64 > 0.34 * w * h
+            {
+                continue;
+            }
+            let x = left as f64 - 4.0 + w * 0.5;
+            let y = top as f64 - 4.0 + h * 0.5;
+            if let Some(candidate) = red_candidate(&self.ring, &self.directions, x, y, w, h) {
+                out.push(candidate);
+            }
+        }
+    }
+}
+
+fn red_candidate(
+    mask: &[f32],
+    directions: &[(f64, f64); 72],
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+) -> Option<Candidate> {
+    let cx = x.round_ties_even();
+    let cy = y.round_ties_even();
+    let red = |x, y| mask[point(x, y)] != 0.0;
+    let mut center = 0;
+    for dy in -10..=10 {
+        for dx in -12..=12 {
+            center += i32::from(red(cx + f64::from(dx), cy + f64::from(dy)));
+        }
+    }
+    if center < 6 {
+        return None;
+    }
+    let mut outer = 0;
+    let mut inner = 0;
+    for &(cos, sin) in directions.iter().step_by(2) {
+        let dx = 0.4 * w * cos;
+        let dy = 0.4 * h * sin;
+        if red(x + dx * 0.52, y + dy * 0.52) {
+            inner += 1;
+        }
+        if (-2..=2).any(|a| (-2..=2).any(|b| red(x + dx + f64::from(a), y + dy + f64::from(b)))) {
+            outer += 1;
+        }
+    }
+    (outer >= 11 && inner <= 9).then_some(Candidate {
+        cx: cx as i32,
+        cy: cy as i32,
+        score: 0.0,
+        state: State::Red,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quantizes_before_scaling_and_rejects_bad_lengths() {
+        let mut raw = [0; 1080];
+        raw[..6].copy_from_slice(&[5, 6, 16, 17, 165, 255]);
+        assert!(Detector::new(&raw[..1079], &raw).is_none());
+        assert!(Detector::new(&raw, &[0; 1081]).is_none());
+        let mut detector = Detector::new(&raw, &raw).unwrap();
+        assert_eq!(
+            &detector.templates[3].weights[..6],
+            &[0, 10, 10, 20, 150, 150]
+        );
+        assert!(detector.candidates(&[0; 4]).is_empty());
+    }
+
+    fn red_ring(frame: &mut [u8], x: usize, y: usize, center: bool) {
+        for dy in -20_i32..=20 {
+            for dx in -20_i32..=20 {
+                let radius = dx * dx + dy * dy;
+                if (18 * 18..=400).contains(&radius) || (center && radius <= 4) {
+                    let i = (y as i32 + dy) as usize * W + (x as i32 + dx) as usize;
+                    frame[i * 4 + 2] = 255;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn white_precedes_red_fallbacks_and_next_frame_starts_clean() {
+        let mut frame = vec![0; W * H * 4];
+        let mut pattern = [0; 1080];
+        for (i, v) in pattern.iter_mut().enumerate() {
+            let dx = (i % 30) as i32 - 15;
+            let dy = (i / 30) as i32 - 18;
+            if (81..=121).contains(&(dx * dx + dy * dy)) || (dx.abs() <= 1 && dy < -10) {
+                *v = 165;
+                let p = (400 + dy) as usize * W + (640 + dx) as usize;
+                frame[4 * p..4 * p + 3].fill(255);
+            }
+        }
+        red_ring(&mut frame, 200, 45, true);
+        red_ring(&mut frame, 801, 200, true);
+        red_ring(&mut frame, 300, 300, false);
+        red_ring(&mut frame, 200, 500, true);
+        let mut detector = Detector::new(&pattern, &pattern).unwrap();
+        let candidates = detector.candidates(&frame);
+        assert_eq!(candidates.len(), 3, "{candidates:?}");
+        let white = candidates[0];
+        assert_eq!(
+            (white.cx, white.cy, white.state),
+            (640, 408, State::Unknown)
+        );
+        assert!(white.score >= 0.72);
+        assert_eq!(
+            candidates[1..],
+            [
+                Candidate {
+                    cx: 802,
+                    cy: 200,
+                    score: 0.0,
+                    state: State::Red
+                },
+                Candidate {
+                    cx: 200,
+                    cy: 500,
+                    score: 0.0,
+                    state: State::Red
+                },
+            ]
+        );
+        frame.fill(0);
+        assert!(detector.candidates(&frame).is_empty());
+    }
+
+    #[test]
+    fn ring_continuity_distinguishes_hit_from_miss() {
+        let mut detector = Detector::new(&[0; 1080], &[0; 1080]).unwrap();
+        let pixels = vec![[0; 4]; W * H];
+        let center = 352 * W + 640;
+        let template = &detector.templates[3];
+        for parity in [0, 1] {
+            for &(cos, sin) in detector.directions.iter().skip(parity).step_by(2) {
+                detector.ring[point(640.0 + 60.0 * cos, 360.0 + 60.0 * (sin * 0.64))] = 255.0;
+            }
+            let expected = if parity == 0 { State::Miss } else { State::Hit };
+            assert_eq!(detector.ring_state(center, template, &pixels), expected);
+        }
+    }
+}
