@@ -214,6 +214,16 @@ from .coastal_patrol.telemetry import _build_coastal_tracker_meta, _build_coasta
 from .coastal_patrol import casting, movement, scan, turn, pier, recovery
 
 
+@dataclass(frozen=True)
+class _TargetResult:
+    outcome: CastReelOutcome | _AimCancelled | _CastLoopStop | _CastTargetLost
+    aim: AimResult | None
+    target: FishShadow
+    frame: Frame
+    meta: dict[str, str]
+    recast_used: bool
+
+
 @agent_action("maapetit.coastal_fishing")
 class CoastalFishingAction(CustomAction):
     """Autonomous top-down coastal patrol fishing loop for 《星布谷地》."""
@@ -793,6 +803,216 @@ class CoastalFishingAction(CustomAction):
                 meta={"target_quality": target_quality, "turnarounds": turnarounds},
             )
             tracker.flush(force=True)
+
+        def _aim_at(best_fish: FishShadow, ocean_side: str) -> AimResult:
+            if cast_strategy.aim_engine == "independent":
+                from maapetit.agent.cast_aim_entry import aim_and_cast_reticle_v2
+
+                return aim_and_cast_reticle_v2(
+                    runtime,
+                    adapter,
+                    coastal_vision,
+                    fishing_vision,
+                    mode="strict",
+                    initial_target=best_fish,
+                    ocean_side=ocean_side,
+                    target_quality=target_quality,
+                    abort_check=lambda _frame, _ret: stop_ctrl.timed_stop(),
+                    verify_fish_before_release=cast_strategy.verify_fish_before_release,
+                    predictive_lead=cast_strategy.predictive_lead,
+                    direct_first_move=cast_strategy.direct_first_move,
+                    calibration_mode="coastal",
+                    session_tracker=independent_tracker,
+                    adaptive_predict=adaptive_predict,
+                    horizontal_scale=horizontal_scale_of(runtime),
+                )
+            else:
+                return aim_and_cast_reticle(
+                    runtime,
+                    adapter,
+                    coastal_vision,
+                    fishing_vision,
+                    mode="strict",
+                    initial_target=best_fish,
+                    ocean_side=ocean_side,
+                    target_quality=target_quality,
+                    tracker=adaptive_tracker,
+                    abort_check=lambda _frame, _ret: stop_ctrl.timed_stop(),
+                    verify_fish_before_release=cast_strategy.verify_fish_before_release,
+                    predictive_lead=cast_strategy.predictive_lead,
+                    motion_lead=motion_lead,
+                    adaptive_mode="coastal" if cast_strategy.key == "adaptive_flick" else None,
+                    direct_first_move=cast_strategy.direct_first_move,
+                    **_hs_kwargs(horizontal_scale_of(runtime)),
+                )
+
+        def _cast_once(best_fish: FishShadow, ocean_side: str) -> tuple[AimResult, CastReelOutcome | _AimCancelled] | None:
+            nonlocal last_catch_at, post_catch_wait_total, post_catch_wait_count, aim_s
+            if last_catch_at is not None:
+                post_catch_wait_total += max(
+                    0.0, task_time.monotonic() - last_catch_at
+                )
+                post_catch_wait_count += 1
+                last_catch_at = None
+            if cast_strategy.key == "flick_cast":
+                adaptive_tracker.begin_flick(runtime, "coastal")
+            with timed("cast"):
+                _aim_t0 = task_time.monotonic()
+                try:
+                    aim_res = _aim_at(best_fish, ocean_side)
+                finally:
+                    aim_s += max(0.0, task_time.monotonic() - _aim_t0)
+            if cast_strategy.key == "flick_cast":
+                adaptive_tracker.finish_flick(runtime, aim_res)
+            if aim_res.status == "stopped" or runtime.stopped:
+                return None
+            if aim_res.status == "cancelled":
+                if aim_res.cancel_reason in ("duration_reached", "no_catch_reached"):
+                    return aim_res, CastDurationReached()
+                return aim_res, _AimCancelled()
+            if aim_res.status == "stamina":
+                return aim_res, CastStamina(frame=aim_res.frame)
+            return aim_res, self._finish_cast_and_reel(
+                runtime,
+                adapter,
+                fishing_vision,
+                detector,
+                food_vision,
+                bite_timeout=bite_timeout,
+                reel_timeout=reel_timeout,
+                record_harvest=record_harvest,
+                cast_idx=casts + 1,
+                screenshot_dir=screenshot_dir,
+                mask_screenshot_uid=mask_screenshot_uid,
+                drop_xy=aim_res.drop_xy,
+                tracker=adaptive_tracker,
+                detect_reticle=(
+                    (lambda img: detect_runtime_reticle(coastal_vision, runtime, img))
+                    if coastal_vision.reticle_ready
+                    else None
+                ),
+                duration_expired_fn=_timed_stop_pending,
+                network_guard=network_guard,
+            )
+
+        def _fish_target(
+            best_fish: FishShadow,
+            pre_aim_frame: Frame,
+            frame: Frame,
+            ocean_side: str,
+            stats_tracker: FishingSessionTracker,
+            *,
+            retrying_range: bool,
+        ) -> _TargetResult | None:
+            """Follow one verified fish through stamina recovery and at most one local recast."""
+            nonlocal casts, eats, escaped, misses, hooked_lost, empty_casts
+            exhausted_recoveries = 0
+            recast_used = retrying_range
+            aim_res: AimResult | None = None
+            aim_extra_meta: dict[str, str] = {}
+            loop_outcome: CastReelOutcome | _AimCancelled | _CastLoopStop | _CastTargetLost
+            while True:
+                if _timed_stop_pending():
+                    loop_outcome = CastDurationReached()
+                    break
+                attempt = _cast_once(best_fish, ocean_side)
+                if attempt is None:
+                    return None
+                aim_res, loop_outcome = attempt
+                if isinstance(loop_outcome, (CastDurationReached, CastNetworkFailed, CastNetworkRecovered)):
+                    break
+                if isinstance(loop_outcome, CastStamina):
+                    if _timed_stop_pending():
+                        loop_outcome = CastDurationReached()
+                        break
+                    with timed("eat"):
+                        eat_res = try_fallback_eat(
+                            runtime,
+                            food_vision,
+                            loop_outcome.frame if loop_outcome.frame is not None else frame,
+                            auto_eat=auto_eat,
+                            exhausted_recoveries=exhausted_recoveries,
+                            reason="抛竿时检测到角色没有力气",
+                            mode=_COASTAL_MODE_CONFIG,
+                            cast_strategy_key=cast_strategy.key,
+                            eat_metrics=eat_metrics,
+                            fishing_vision=fishing_vision,
+                            adapter=adapter,
+                            dialogue_detector=detector,
+                        )
+                    exhausted_recoveries = eat_res.next_recoveries
+                    if isinstance(eat_res, FallbackEatStopped) or runtime.stopped:
+                        return None
+                    if isinstance(eat_res, (FallbackEatUnconfirmed, FallbackEatBlocked)):
+                        loop_outcome = _CastLoopStop(eat_res.stop_reason)
+                        break
+                    eats += eat_res.eaten
+                    runtime.log("体力已恢复，原地重新确认刚才的鱼影。", detail=True)
+                    refreshed = reacquire_nearby_fish(runtime, best_fish, retry_candidates)
+                    if refreshed is None:
+                        loop_outcome = _CastTargetLost()
+                        break
+                    best_fish, pre_aim_frame = refreshed
+                    continue
+
+                if not isinstance(loop_outcome, _AimCancelled):
+                    casts += 1
+                if independent_tracker is not None:
+                    casting.record_release(
+                        runtime, independent_tracker, caught=isinstance(loop_outcome, CastCaught),
+                    )
+                if isinstance(loop_outcome, CastStopped) or (runtime.stopped and not isinstance(loop_outcome, CastCaught)):
+                    return None
+                aim_extra_meta = {
+                    "target_quality": target_quality,
+                    "cast_strategy": cast_strategy.key,
+                    "ocean_side": ocean_side,
+                    "ocean_mode": adaptive_tracker.last_ocean_mode,
+                }
+                if isinstance(loop_outcome, CastCaught) and (loop_outcome.stopped or runtime.stopped):
+                    break
+                adapt_note = adaptive_tracker.record_aim_outcome(
+                    aim_res,
+                    candidate=best_fish,
+                    now=task_time.monotonic(),
+                )
+                if adapt_note:
+                    runtime.log(adapt_note, detail=True)
+                if (
+                    recast_used
+                    or not isinstance(loop_outcome, (CastEscaped, CastMiss))
+                    or loop_outcome.frame is None
+                    or _timed_stop_pending()
+                ):
+                    break
+                refreshed = reacquire_nearby_fish(
+                    runtime, best_fish, retry_candidates,
+                    first_frame=loop_outcome.frame, search_radius_px=RECAST_SEARCH_RADIUS_PX,
+                )
+                if refreshed is None:
+                    break
+                recast_used = True
+                bite_tag = "escaped" if isinstance(loop_outcome, CastEscaped) else "miss"
+                if isinstance(loop_outcome, CastEscaped):
+                    escaped += 1
+                else:
+                    misses += 1
+                    if isinstance(loop_outcome, CastMiss) and loop_outcome.after_bite:
+                        hooked_lost += 1
+                    else:
+                        empty_casts += 1
+                _save_cast_progress(stats_tracker)
+                submit_aim_samples(
+                    sampler,
+                    aim_res,
+                    pre_aim_frame=pre_aim_frame,
+                    target=best_fish,
+                    bite_outcome=bite_tag,
+                    extra_meta=aim_extra_meta,
+                )
+                runtime.log(f"第 {casts} 竿收竿后重新找到附近鱼影，原地补抛。", detail=True)
+                best_fish, pre_aim_frame = refreshed
+            return _TargetResult(loop_outcome, aim_res, best_fish, pre_aim_frame, aim_extra_meta, recast_used)
 
         def _summary(ending: str, tracker: FishingSessionTracker) -> str:
             ending = fishing_summary_ending(ending, stop_reason)
@@ -1448,209 +1668,18 @@ class CoastalFishingAction(CustomAction):
                                     },
                                     force=True,
                                 )
-                                exhausted_recoveries = 0
-                                recast_used = retrying_range
-                                aim_res: AimResult | None = None
-                                aim_extra_meta: dict[str, str] = {}
-                                loop_outcome: CastReelOutcome | _AimCancelled | _CastLoopStop | _CastTargetLost
-                                while True:
-                                    if _timed_stop_pending():
-                                        loop_outcome = CastDurationReached()
-                                        break
-                                    if last_catch_at is not None:
-                                        post_catch_wait_total += max(
-                                            0.0, task_time.monotonic() - last_catch_at
-                                        )
-                                        post_catch_wait_count += 1
-                                        last_catch_at = None
-                                    if cast_strategy.key == "flick_cast":
-                                        adaptive_tracker.begin_flick(runtime, "coastal")
-                                    with timed("cast"):
-                                        _aim_t0 = task_time.monotonic()
-                                        try:
-                                            if cast_strategy.aim_engine == "independent":
-                                                from maapetit.agent.cast_aim_entry import aim_and_cast_reticle_v2
-
-                                                aim_res = aim_and_cast_reticle_v2(
-                                                    runtime,
-                                                    adapter,
-                                                    coastal_vision,
-                                                    fishing_vision,
-                                                    mode="strict",
-                                                    initial_target=best_fish,
-                                                    ocean_side=ocean_side,
-                                                    target_quality=target_quality,
-                                                    abort_check=lambda _frame, _ret: stop_ctrl.timed_stop(),
-                                                    verify_fish_before_release=cast_strategy.verify_fish_before_release,
-                                                    predictive_lead=cast_strategy.predictive_lead,
-                                                    direct_first_move=cast_strategy.direct_first_move,
-                                                    calibration_mode="coastal",
-                                                    session_tracker=independent_tracker,
-                                                    adaptive_predict=adaptive_predict,
-                                                    horizontal_scale=horizontal_scale_of(runtime),
-                                                )
-                                            else:
-                                                aim_res = aim_and_cast_reticle(
-                                                    runtime,
-                                                    adapter,
-                                                    coastal_vision,
-                                                    fishing_vision,
-                                                    mode="strict",
-                                                    initial_target=best_fish,
-                                                    ocean_side=ocean_side,
-                                                    target_quality=target_quality,
-                                                    tracker=adaptive_tracker,
-                                                    abort_check=lambda _frame, _ret: stop_ctrl.timed_stop(),
-                                                    verify_fish_before_release=cast_strategy.verify_fish_before_release,
-                                                    predictive_lead=cast_strategy.predictive_lead,
-                                                    motion_lead=motion_lead,
-                                                    adaptive_mode="coastal" if cast_strategy.key == "adaptive_flick" else None,
-                                                    direct_first_move=cast_strategy.direct_first_move,
-                                                    **_hs_kwargs(horizontal_scale_of(runtime)),
-                                                )
-                                        finally:
-                                            aim_s += max(0.0, task_time.monotonic() - _aim_t0)
-                                    if cast_strategy.key == "flick_cast":
-                                        adaptive_tracker.finish_flick(runtime, aim_res)
-                                    if aim_res.status == "stopped" or runtime.stopped:
-                                        return False
-                                    if aim_res.status == "cancelled" and aim_res.cancel_reason in ("duration_reached", "no_catch_reached"):
-                                        loop_outcome = CastDurationReached()
-                                        break
-                                    if aim_res.status == "cancelled":
-                                        loop_outcome = _AimCancelled()
-                                    elif aim_res.status == "stamina":
-                                        loop_outcome = CastStamina(frame=aim_res.frame)
-                                    else:
-                                        loop_outcome = self._finish_cast_and_reel(
-                                            runtime,
-                                            adapter,
-                                            fishing_vision,
-                                            detector,
-                                            food_vision,
-                                            bite_timeout=bite_timeout,
-                                            reel_timeout=reel_timeout,
-                                            record_harvest=record_harvest,
-                                            cast_idx=casts + 1,
-                                            screenshot_dir=screenshot_dir,
-                                            mask_screenshot_uid=mask_screenshot_uid,
-                                            drop_xy=aim_res.drop_xy,
-                                            tracker=adaptive_tracker,
-                                            detect_reticle=(
-                                                (lambda img: detect_runtime_reticle(coastal_vision, runtime, img))
-                                                if coastal_vision.reticle_ready
-                                                else None
-                                            ),
-                                            duration_expired_fn=_timed_stop_pending,
-                                            network_guard=network_guard,
-                                        )
-                                    if isinstance(loop_outcome, (CastDurationReached, CastNetworkFailed, CastNetworkRecovered)):
-                                        break
-                                    if isinstance(loop_outcome, CastStamina):
-                                        if _timed_stop_pending():
-                                            loop_outcome = CastDurationReached()
-                                            break
-                                        with timed("eat"):
-                                            eat_res = try_fallback_eat(
-                                                runtime,
-                                                food_vision,
-                                                loop_outcome.frame if loop_outcome.frame is not None else frame,
-                                                auto_eat=auto_eat,
-                                                exhausted_recoveries=exhausted_recoveries,
-                                                reason="抛竿时检测到角色没有力气",
-                                                mode=_COASTAL_MODE_CONFIG,
-                                                cast_strategy_key=cast_strategy.key,
-                                                eat_metrics=eat_metrics,
-                                                fishing_vision=fishing_vision,
-                                                adapter=adapter,
-                                                dialogue_detector=detector,
-                                            )
-                                        exhausted_recoveries = eat_res.next_recoveries
-                                        if isinstance(eat_res, FallbackEatStopped) or runtime.stopped:
-                                            return False
-                                        if isinstance(eat_res, (FallbackEatUnconfirmed, FallbackEatBlocked)):
-                                            loop_outcome = _CastLoopStop(eat_res.stop_reason)
-                                            break
-                                        eats += eat_res.eaten
-                                        runtime.log("体力已恢复，原地重新确认刚才的鱼影。", detail=True)
-                                        refreshed = reacquire_nearby_fish(runtime, best_fish, retry_candidates)
-                                        if refreshed is None:
-                                            loop_outcome = _CastTargetLost()
-                                            break
-                                    else:
-                                        if not isinstance(loop_outcome, _AimCancelled):
-                                            casts += 1
-                                        # Close the moving-speed learning loop.
-                                        # Coastal CastEscaped only proves that no fish
-                                        # was detected outside the bobber radius; it is
-                                        # not positive proof that a tracked fish moved
-                                        # away.  Only real catches train here; confirmed
-                                        # detected escapes train in inland_lake_fishing.
-                                        if independent_tracker is not None:
-                                            if isinstance(loop_outcome, CastCaught):
-                                                promoted = independent_tracker.confirm_cast_caught()
-                                                if promoted is not None:
-                                                    runtime.log(
-                                                        "移动抛竿速度档自学习：实际钓获，"
-                                                        "直接档≤"
-                                                        f"{independent_tracker.moving_speed_range.direct_max_speed_px_s:.0f}px/s，"
-                                                        "预判档≤"
-                                                        f"{independent_tracker.moving_speed_range.predict_max_speed_px_s:.0f}px/s。",
-                                                        detail=True,
-                                                    )
-                                            else:
-                                                independent_tracker.clear_release_attempt()
-                                        if isinstance(loop_outcome, CastStopped) or (runtime.stopped and not isinstance(loop_outcome, CastCaught)):
-                                            return False
-                                        aim_extra_meta = {
-                                            "target_quality": target_quality,
-                                            "cast_strategy": cast_strategy.key,
-                                            "ocean_side": ocean_side,
-                                            "ocean_mode": adaptive_tracker.last_ocean_mode,
-                                        }
-                                        if isinstance(loop_outcome, CastCaught) and (loop_outcome.stopped or runtime.stopped):
-                                            break
-                                        adapt_note = adaptive_tracker.record_aim_outcome(
-                                            aim_res,
-                                            candidate=best_fish,
-                                            now=task_time.monotonic(),
-                                        )
-                                        if adapt_note:
-                                            runtime.log(adapt_note, detail=True)
-                                        if (
-                                            recast_used
-                                            or not isinstance(loop_outcome, (CastEscaped, CastMiss))
-                                            or loop_outcome.frame is None
-                                            or _timed_stop_pending()
-                                        ):
-                                            break
-                                        refreshed = reacquire_nearby_fish(
-                                            runtime, best_fish, retry_candidates,
-                                            first_frame=loop_outcome.frame, search_radius_px=RECAST_SEARCH_RADIUS_PX,
-                                        )
-                                        if refreshed is None:
-                                            break
-                                        recast_used = True
-                                        bite_tag = "escaped" if isinstance(loop_outcome, CastEscaped) else "miss"
-                                        if isinstance(loop_outcome, CastEscaped):
-                                            escaped += 1
-                                        else:
-                                            misses += 1
-                                            if isinstance(loop_outcome, CastMiss) and loop_outcome.after_bite:
-                                                hooked_lost += 1
-                                            else:
-                                                empty_casts += 1
-                                        _save_cast_progress(stats_tracker)
-                                        submit_aim_samples(
-                                            sampler,
-                                            aim_res,
-                                            pre_aim_frame=pre_aim_frame,
-                                            target=best_fish,
-                                            bite_outcome=bite_tag,
-                                            extra_meta=aim_extra_meta,
-                                        )
-                                        runtime.log(f"第 {casts} 竿收竿后重新找到附近鱼影，原地补抛。", detail=True)
-                                    best_fish, pre_aim_frame = refreshed
+                                result = _fish_target(
+                                    best_fish, pre_aim_frame, frame, ocean_side, stats_tracker,
+                                    retrying_range=retrying_range,
+                                )
+                                if result is None:
+                                    return False
+                                loop_outcome = result.outcome
+                                aim_res = result.aim
+                                best_fish = result.target
+                                pre_aim_frame = result.frame
+                                aim_extra_meta = result.meta
+                                recast_used = result.recast_used
 
                                 last_bag_check_at = 0.0
                                 prev_motion_frame = None

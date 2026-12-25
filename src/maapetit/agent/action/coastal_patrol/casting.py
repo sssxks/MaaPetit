@@ -211,3 +211,20 @@ def _finish_cast_and_reel(
     ):
         emit_radiant_catch(mode="coastal", fish_name=outcome.name, cast_index=cast_idx)
     return outcome
+
+
+def record_release(runtime: Runtime, tracker: CoastalAdaptiveTracker, *, caught: bool) -> None:
+    """Only a catch confirms motion speed. Losing the shadow near the bobber proves no escape."""
+    if not caught:
+        tracker.clear_release_attempt()
+        return
+    promoted = tracker.confirm_cast_caught()
+    if promoted is not None:
+        runtime.log(
+            "移动抛竿速度档自学习：实际钓获，"
+            "直接档≤"
+            f"{tracker.moving_speed_range.direct_max_speed_px_s:.0f}px/s，"
+            "预判档≤"
+            f"{tracker.moving_speed_range.predict_max_speed_px_s:.0f}px/s。",
+            detail=True,
+        )
