@@ -1,9 +1,13 @@
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
+import cv2
+import numpy as np
 import pytest
 
 from android.adb_phone import BUTTON, Phone
-from android.coastal import Cast
+from android.coastal import Cast, observe
+from maapetit._native import FishingHud
 
 
 @pytest.fixture
@@ -28,15 +32,138 @@ def test_focus_loss_blocks_drag_but_allows_release(phone):
         assert [call.args[0][-3] for call in send.call_args_list] == ["DOWN", "UP"]
 
 
-def test_reel_releases_when_capture_fails(phone):
-    def stopped():
-        raise EOFError
+def frame(*, ready=False, bite=False, reel=False, red=False):
+    image = np.zeros((576, 1280, 3), np.uint8)
+    white = (255, 255, 255)
+    if ready:
+        cv2.line(image, (1120, 452), (1128, 428), white, 4)
+        cv2.line(image, (1128, 428), (1152, 412), white, 4)
+        cv2.circle(image, (1162, 286), 27, white, 4)
+    if bite:
+        icon = cv2.imread("resource/image/fishing/bite_icon.png")
+        image[100:120, 100:120] = cv2.resize(icon, (20, 20))
+    if reel:
+        cv2.circle(image, (1138, 419), 20, white, 6)
+    if red:
+        cv2.line(image, (300, 200), (500, 200), (45, 45, 255), 2)
+    return image
 
+
+def test_hud_rejects_invalid_layout():
+    with pytest.raises(ValueError):
+        FishingHud(frame().tobytes())
+    with pytest.raises(ValueError):
+        observe(frame().transpose(1, 0, 2))
+
+
+@pytest.fixture
+def game(phone):
     with (
-        patch.object(phone, "check_game"),
+        patch.object(phone, "check_game") as check,
         patch("android.adb_phone.subprocess.run") as send,
-        patch("android.coastal.get_fish_detector"),
+        patch("android.coastal.get_fish_detector") as detector,
+        patch("android.coastal.CoastalVision") as vision,
+        patch("android.coastal.sleep"),
+        patch("android.coastal.now_ms") as clock,
     ):
-        with pytest.raises(EOFError):
-            Cast(phone, stopped).reel(None)
-        assert [call.args[0][-3] for call in send.call_args_list] == ["DOWN", "UP"]
+        detector.return_value.detect.return_value = [SimpleNamespace(cx=600, cy=300)]
+        ring = vision.return_value.detect_cast_reticle
+        ring.return_value = SimpleNamespace(state="hit")
+        clock.return_value = 0
+        read = Mock()
+        yield SimpleNamespace(
+            cast=Cast(phone, read),
+            read=read,
+            send=send,
+            check=check,
+            clock=clock,
+            ring=ring,
+            fish=detector.return_value.detect,
+        )
+
+
+@pytest.mark.parametrize("case", ["probe", "no_fish", "not_ready", "lost_ready"])
+def test_preflight_never_touches(game, case):
+    if case == "no_fish":
+        game.fish.return_value = []
+    game.read.side_effect = [frame(ready=case != "not_ready"), frame()]
+    game.cast.run(case != "probe", None)
+    game.send.assert_not_called()
+    assert game.read.call_count == (2 if case == "lost_ready" else 1)
+
+
+@pytest.mark.parametrize("hooked", [False, True])
+def test_capture_failure_releases_touch(game, hooked):
+    frames = [frame(ready=True), frame(ready=True)]
+    if hooked:
+        frames.extend([frame(), frame(bite=True)])
+    game.read.side_effect = [*frames, EOFError()]
+    with pytest.raises(EOFError):
+        game.cast.run(True, None)
+    assert [c.args[0][-3] for c in game.send.call_args_list] == ["DOWN", "UP"] * (
+        2 if hooked else 1
+    )
+
+
+def test_late_bite_does_not_press_again(game, tmp_path, capsys):
+    ready = frame(ready=True)
+    game.read.side_effect = [ready, ready, frame(), frame(bite=True)]
+    game.clock.side_effect = [0, 0, 7000, 7000, 31000]
+    game.ring.return_value = None
+    result = tmp_path / "result.png"
+    game.cast.run(True, result)
+    assert [c.args[0][-3] for c in game.send.call_args_list] == ["DOWN", "UP"]
+    assert "等待咬钩超时" in capsys.readouterr().out
+    assert not result.exists()
+
+
+def test_cast_adjust_tension_and_evidence(game, tmp_path, capsys):
+    game.ring.side_effect = [
+        SimpleNamespace(state="miss", cx=500, cy=200),
+        SimpleNamespace(state="hit"),
+    ]
+    ready = frame(ready=True)
+    tension = frame(reel=True, red=True)
+    tension[285:375, :240] = 123
+
+    sent_at = []
+
+    def sent(*args, **kwargs):
+        sent_at.append(game.clock.return_value)
+        game.clock.return_value += 300
+
+    game.send.side_effect = sent
+    frames = iter(
+        [
+            ready,
+            ready,
+            frame(),
+            frame(),
+            frame(),
+            frame(bite=True),
+            tension,
+            tension,
+            frame(reel=True),
+            frame(),
+            frame(),
+            *[frame()] * 10,
+        ]
+    )
+
+    def read():
+        game.clock.return_value += 100
+        return next(frames)
+
+    game.read.side_effect = read
+    result = tmp_path / "result.png"
+    game.cast.run(True, result)
+    events = [c.args[0][-3:] for c in game.send.call_args_list]
+    assert events[1] == ["MOVE", "2194", "851"]
+    assert [e[0] for e in events] == ["DOWN", "MOVE", "UP", "DOWN", "UP", "DOWN", "UP"]
+    # The 300 ms DOWN must not count towards the 180 ms tension threshold.
+    assert sent_at[4] - sent_at[3] == 300 + 200
+    assert "收线结束 finished" in capsys.readouterr().out
+    assert game.check.call_count == 14
+    sheet = cv2.imread(str(result))
+    assert sheet.shape == (14 * 90, 240, 3)
+    assert np.all(sheet[:90] == 123)

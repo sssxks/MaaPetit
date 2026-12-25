@@ -62,7 +62,8 @@ fn align_to_corners(
 
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<fishing::FishingReel>()?;
+    m.add_class::<fishing::FishingHud>()?;
+    m.add_class::<fishing::FishingCast>()?;
     m.add_function(wrap_pyfunction!(select_flower, m)?)?;
     grid::register(m)?;
     vision::register(m)?;

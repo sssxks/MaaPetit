@@ -3,16 +3,15 @@
 import argparse
 from collections.abc import Callable
 from pathlib import Path
-from time import monotonic, sleep
+from time import monotonic_ns, sleep
 
 import cv2
 import numpy as np
 
 from android.adb_phone import BUTTON, Phone
-from maapetit._native import FishingReel
+from maapetit._native import FishingCast, FishingHud
 from maapetit.agent.coastal_ai import get_fish_detector
-from maapetit.agent.coastal_vision import CoastalVision
-from maapetit.agent.fishing_vision import FishingVision
+from maapetit.agent.coastal_vision import CastReticle, CoastalVision
 from maapetit.agent.img_types import Frame
 
 
@@ -21,13 +20,14 @@ def view(frame: Frame) -> Frame:
     return cv2.resize(frame[:, 128:1152], (1280, 720))
 
 
-def button_pixels(frame: Frame) -> int:
-    return int(np.count_nonzero(frame[394:446, 1114:1166].min(2) > 165))
+def observe(frame: Frame) -> FishingHud:
+    if frame.shape != (576, 1280, 3) or frame.dtype != np.uint8:
+        raise ValueError("expected a 1280x576 BGR frame")
+    return FishingHud(cv2.cvtColor(frame, cv2.COLOR_BGR2BGRA).tobytes())
 
 
-def ready(frame: Frame) -> bool:
-    tool = np.count_nonzero(frame[265:305, 1142:1182].min(2) > 165)
-    return tool > 700 and 300 < button_pixels(frame) < 650
+def now_ms() -> int:
+    return monotonic_ns() // 1_000_000
 
 
 class Cast:
@@ -39,92 +39,100 @@ class Cast:
             raise RuntimeError("无法加载鱼影检测模型")
         self.fish = detector
         self.coast = CoastalVision()
-        self.vision = FishingVision()
 
-    def aim(self) -> bool:
-        x, y = BUTTON
-        self.phone.touch(BUTTON)
+    def adjust(self, scene: Frame, ring: CastReticle) -> None:
+        point = self.phone.point
+        if point is None:
+            return
+        fish = self.fish.detect(scene)
+        if not fish:
+            return
+        target = min(fish, key=lambda t: (t.cx - ring.cx) ** 2 + (t.cy - ring.cy) ** 2)
+        # Calibrated drag in physical pixels per viewport pixel.
+        x, y = point
+        x = max(1910, min(2350, round(x + (target.cx - ring.cx) * 0.59)))
+        y = max(530, min(971, round(y + (target.cy - ring.cy) * 0.61)))
+        self.phone.touch((x, y))
+
+    def save_result(self, result: Path, crops: list[Frame]) -> None:
+        for _ in range(10):
+            sleep(0.25)
+            self.phone.check_game()
+            crops.append(self.read()[285:375, :240].copy())
+        with result.open("xb") as output:
+            output.write(cv2.imencode(".png", np.vstack(crops))[1].tobytes())
+
+    def run(self, cast: bool, result: Path | None) -> None:
+        frame = self.read()
+        ready = observe(frame).ready
+        fish = self.fish.detect(view(frame))
+        print(f"鱼影 {len(fish)}，鱼竿就绪 {ready}", flush=True)
+        if not cast or not ready or not fish:
+            return
+
+        core = FishingCast()
+        # Confirm readiness on a fresh frame after potentially slow fish detection.
+        hud = observe(self.read())
+        action = core.step(now_ms(), hud, False, 0, fish=bool(fish))
+        if action != "aim":
+            return
+
+        crops: list[Frame] = []
+        hooked: int | None = None
         try:
+            self.phone.touch(BUTTON)
+            changed = now_ms()
             sleep(1.15)
-            for _ in range(10):
-                scene = view(self.read())
-                ring = self.coast.detect_cast_reticle(scene)
-                if ring and ring.state == "hit":
-                    return True
-                fish = self.fish.detect(scene)
-                if ring and fish:
-                    target = min(
-                        fish,
-                        key=lambda t: (t.cx - ring.cx) ** 2 + (t.cy - ring.cy) ** 2,
-                    )
-                    # Calibrated drag in physical pixels per viewport pixel.
-                    x = max(1910, min(2350, round(x + (target.cx - ring.cx) * 0.59)))
-                    y = max(530, min(971, round(y + (target.cy - ring.cy) * 0.61)))
-                    self.phone.touch((x, y))
-                sleep(0.47)
-            return False
-        finally:
-            self.phone.touch(None)
-
-    def reel(self, crops: list[Frame] | None) -> str:
-        reel = FishingReel()
-        self.phone.touch(BUTTON)
-        start = changed = monotonic()
-        try:
             while True:
                 frame = self.read()
-                red = self.vision.detect_red_line(view(frame)) is not None
-                held = self.phone.point is not None
-                now = monotonic()
-                # Short encounters may skip the reel HUD altogether.
-                if (
-                    crops is not None
-                    and now - start < 2
-                    and now - start >= len(crops) * 0.25
-                ):
-                    crops.append(frame[285:375, :240].copy())
-                action = reel.update(
-                    int((now - start) * 1000),
-                    button_pixels(frame) > 1000,
-                    red,
-                    held,
-                    int((now - changed) * 1000),
+                hud = observe(frame)
+                scene = view(frame) if action in ("aim", "adjust") else None
+                ring = (
+                    self.coast.detect_cast_reticle(scene) if scene is not None else None
                 )
-                if action not in ("hold", "rest"):
-                    return action
-                if (action == "hold") != held:
-                    self.phone.touch(BUTTON if action == "hold" else None)
-                    changed = monotonic()
+                hit = ring is not None and ring.state == "hit"
+                point = self.phone.point
+                now = now_ms()
+                if (
+                    result
+                    and hooked is not None
+                    and len(crops) * 250 <= now - hooked < 2000
+                ):
+                    # Short encounters may skip the reel HUD altogether.
+                    crops.append(frame[285:375, :240].copy())
+                action = core.step(now, hud, point is not None, now - changed, hit=hit)
+                if action == "adjust":
+                    if ring is not None and scene is not None:
+                        self.adjust(scene, ring)
+                        if self.phone.point != point:
+                            changed = now_ms()
+                    sleep(0.47)
+                elif action == "wait":
+                    continue
+                elif action in ("release", "hold", "rest"):
+                    target = BUTTON if action == "hold" else None
+                    if target != point:
+                        self.phone.touch(target)
+                        changed = now_ms()
+                    if action == "release":
+                        print(
+                            "准星命中" if hit else "准星未确认，等待实际咬钩",
+                            flush=True,
+                        )
+                    elif action == "hold" and hooked is None:
+                        hooked = changed
+                        print("咬钩", flush=True)
+                elif action == "no_bite":
+                    print("等待咬钩超时，请检查是否需要手动收竿")
+                    return
+                else:
+                    break
         finally:
             self.phone.touch(None)
 
-    def run(self, cast: bool, result: Path | None):
-        frame = self.read()
-        fish = self.fish.detect(view(frame))
-        print(f"鱼影 {len(fish)}，鱼竿就绪 {ready(frame)}", flush=True)
-        if not cast or not fish or not ready(frame):
-            return
-        if not ready(self.read()):
-            return
-        print("准星命中" if self.aim() else "准星未确认，等待实际咬钩", flush=True)
-        deadline = monotonic() + 24
-        while monotonic() < deadline:
-            if self.vision.detect_bite(view(self.read())):
-                print("咬钩", flush=True)
-                crops: list[Frame] = []
-                status = self.reel(crops if result else None)
-                print(f"收线结束 {status}，请以游戏获得提示为准", flush=True)
-                if result:
-                    for _ in range(10):
-                        sleep(0.25)
-                        self.phone.check_game()
-                        crops.append(self.read()[285:375, :240].copy())
-                    with result.open("xb") as output:
-                        output.write(
-                            cv2.imencode(".png", np.vstack(crops))[1].tobytes()
-                        )
-                return
-        print("等待咬钩超时，请检查是否需要手动收竿")
+        print(f"收线结束 {action}，请以游戏获得提示为准", flush=True)
+        if result:
+            self.save_result(result, crops)
 
 
 def main():

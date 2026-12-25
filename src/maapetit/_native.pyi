@@ -1,10 +1,31 @@
 from collections.abc import Callable, Iterable
 from typing import Literal
 
-class FishingReel:
-    def update(
-        self, elapsed_ms: int, visible: bool, red: bool, held: bool, since_input_ms: int
-    ) -> Literal["hold", "rest", "finished", "no_reel", "timeout"]: ...
+class FishingHud:
+    def __init__(self, bgra: bytes) -> None: ...
+    @property
+    def ready(self) -> bool: ...
+    @property
+    def bite(self) -> bool: ...
+    @property
+    def reel(self) -> bool: ...
+    @property
+    def red(self) -> bool: ...
+
+class FishingCast:
+    def step(
+        self,
+        now_ms: int,
+        hud: FishingHud,
+        held: bool,
+        since_input_ms: int,
+        *,
+        fish: bool = False,
+        hit: bool = False,
+    ) -> Literal[
+        "aim", "adjust", "release", "wait", "hold", "rest",
+        "not_ready", "no_fish", "no_bite", "no_reel", "finished", "timeout",
+    ]: ...
 
 class PlacementError(Exception): ...
 class UnreadablePreview(PlacementError): ...
