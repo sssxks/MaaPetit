@@ -2,4 +2,5 @@
 pub mod coastal;
 pub mod fishing;
 pub mod flower;
+pub mod patrol;
 pub mod placement;
