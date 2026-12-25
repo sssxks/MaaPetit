@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
@@ -56,6 +57,7 @@ class CoastalPatrolHost(Protocol):
         fallback_side: str,
         raised: bool,
         tracker: CoastalAdaptiveTracker,
+        segment_fn: Callable[[Frame], tuple[Frame, Frame | None]] | None = ...,
     ) -> tuple[str | None, bool, Frame | None]: ...
 
     def _backoff_before_smooth_turn(
