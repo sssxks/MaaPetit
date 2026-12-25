@@ -1,0 +1,90 @@
+* { box-sizing:border-box; }
+:root {
+  --paper:#f9f8f1; --ink:#193c35; --muted:#526b61; --fern:#176449;
+  --line:#dde3d8; --wash:#e3efdf;
+  color:var(--ink); background:var(--paper);
+  font:16px/1.45 system-ui,sans-serif; font-variant-numeric:tabular-nums;
+}
+body,h1 { margin:0; }
+.symbols { position:absolute; width:0; height:0; }
+svg { display:block; pointer-events:none; }
+main { width:100%; max-width:480px; margin:auto; padding:12px clamp(12px,5vw,24px) 22px; }
+header,.heading,.summary { display:flex; align-items:center; justify-content:space-between; }
+header { padding-top:4px; }
+header strong { font-size:18px; letter-spacing:-.6px; }
+header span { color:var(--fern); background:var(--wash); font-size:13px; padding:3px 10px; border-radius:20px; }
+.heading { margin:6px 0 12px; }
+h1 { font-size:26px; letter-spacing:.02em; }
+button {
+  appearance:none; font:inherit; font-weight:600; border:none; background:transparent;
+  border-radius:12px; color:inherit; cursor:pointer; min-height:44px;
+  touch-action:manipulation; -webkit-tap-highlight-color:transparent;
+}
+button:disabled { cursor:default; }
+button:active:enabled { filter:brightness(.9); background-color:var(--wash); }
+button:focus-visible { outline:3px solid #96570e; outline-offset:1px; z-index:1; }
+#reset { color:var(--fern); font-size:14px; padding:0 4px 0 14px; }
+#board {
+  display:grid; grid-template-columns:repeat(5,1fr); gap:4px; padding:7px; border-radius:21px;
+  background:#c6d8b8; box-shadow:inset 0 -3px 0 #b2c7aa;
+}
+#board button {
+  position:relative; padding:0; width:100%; aspect-ratio:1; background:#e5edda;
+  display:grid; place-items:center; border-radius:25%;
+}
+#board button:nth-child(even) { background:#eff2e4; }
+#board button:empty:before { content:""; width:5px; height:5px; border-radius:50%; background:#a3bd99; }
+#board svg { width:92%; height:92%; }
+#board .current { box-shadow:inset 0 0 0 3px var(--fern); background:#fff; }
+#board .done:after,#board .skip:after {
+  position:absolute; bottom:1px; right:1px; border-radius:50%; content:"✓";
+  font-size:13px; width:19px; height:19px; color:white; background:var(--fern);
+}
+#board .skip:after { content:"×"; background:#a54332; }
+#board .skip svg { opacity:.44; }
+.pink { color:#ff9da6; --rim:#d55469; }
+.blue { color:#93c5fa; --rim:#4e75c0; }
+.gold { color:#ffcb54; --rim:#db8527; }
+.summary { margin:9px 2px 14px; font-size:13px; color:var(--muted); }
+.labels,.row { display:grid; grid-template-columns:1fr 50px 122px; text-align:center; align-items:center; }
+.labels { color:var(--muted); font-size:14px; margin-bottom:4px; }
+.labels b { text-align:left; color:var(--ink); font-size:16px; padding-left:4px; }
+.row { min-height:54px; border-bottom:1px solid var(--line); }
+.choose { padding:0 5px; display:flex; align-items:center; font-size:15px; }
+.choose svg { width:36px; height:36px; margin-right:4px; }
+.choose[aria-pressed=true] { background:var(--wash); color:var(--fern); box-shadow:inset 0 0 0 1.5px var(--fern); }
+.quantity { display:flex; align-items:center; justify-content:space-between; font-weight:600; }
+.quantity button { width:44px; border-radius:50%; color:var(--fern); font-weight:500; font-size:23px; }
+.quantity button:disabled { color:#a5b3ab; }
+.result { margin:15px 0 12px; }
+#state { display:block; font-size:17px; }
+#detail { font-size:14px; color:var(--muted); margin-top:3px; }
+.error #state,.shortage { color:#a03c24; }
+#actions { display:flex; gap:8px; }
+#actions button { flex:1; min-height:50px; background:var(--wash); color:var(--fern); padding:5px 8px; }
+#actions button:first-child { color:white; background:var(--fern); }
+@media (max-width:350px) {
+  main { padding-inline:12px; }
+  .labels,.row { grid-template-columns:1fr 38px 116px; }
+  .choose { font-size:14px; }
+  .choose svg { width:30px; }
+}
+@media (min-width:700px) {
+  main { max-width:900px; }
+  .workspace { display:grid; grid-template-columns:1fr 1fr; gap:32px; }
+}
+@media (max-height:810px) and (max-width:699px) {
+  main { padding-block:6px 12px; }
+  #board { max-width: min(42vh,100%); min-width:250px; margin:auto; }
+  .heading,.result,.summary { margin-block:5px; }
+  .row { min-height:46px; }
+}
+
+@media (max-height:685px) and (max-width:699px) {
+  header { position:absolute; margin:10px 0 0 108px; padding:0; }
+  header strong { display:none; }
+  .heading { position:relative; margin:0 0 5px; }
+  h1 { font-size:22px; }
+  #reset { padding:0; }
+  #board { max-width:min(40vh,100%); }
+}
