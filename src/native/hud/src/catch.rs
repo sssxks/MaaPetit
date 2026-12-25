@@ -1,0 +1,235 @@
+//! Catch notification geometry and recognition across a stack of toast crops.
+
+use std::{
+    collections::HashMap,
+    ffi::{CStr, CString},
+};
+
+pub const BAND_LEN: usize = 240 * 17;
+const PADDING: usize = 5;
+
+/// Find the rightmost text run in the 240×17 ARGB band starting at row 44.
+/// Return exclusive crop bounds relative to the 240×90 toast.
+pub fn bounds(band: &[u32]) -> Option<[i32; 4]> {
+    const WIDTH: usize = 240;
+    if band.len() != BAND_LEN {
+        return None;
+    }
+    let mut right = 0;
+    let mut left = 0;
+    for x in (0..WIDTH).rev() {
+        let white = band[x..]
+            .iter()
+            .step_by(WIDTH)
+            .filter(|&&p| (p >> 16 & 255) > 170 && (p >> 8 & 255) > 170 && (p & 255) > 170)
+            .take(2)
+            .count();
+        if white == 2 {
+            if right == 0 {
+                right = x + 1;
+            }
+            left = x;
+        } else if right != 0 && left - x >= 6 {
+            if right - left >= 24 {
+                return (left >= PADDING && right <= WIDTH - PADDING)
+                    .then(|| [(left - PADDING) as i32, 40, (right + PADDING) as i32, 64]);
+            }
+            right = 0;
+        }
+    }
+    // A run still open at the left edge has insufficient padding.
+    None
+}
+
+// Subset of zh_text.TRAD_TO_SIMP targeting known fish names.
+const TRADITIONAL: &str = "亞單囉圖寫寶帶擬東條槍機橫櫻淺滿潛烏燈燭獅異紅紋細絲綠綫線繩羅翹腳蓋藍藥豬貍費躉車軍軟過醜鈍鉆銀銼錦鑷鑽閃間陰陽雙雲電頭額馬鬆魚魨鮃鮍鮪鮭鯉鯛鯧鯷鯽鰉鰍鰓鰟鰨鰩鰭鰺鰻鱂鱈鱒鱔鱖鱗鱧鱷鱸鴛鴦鸚麗黃點龍";
+const SIMPLIFIED: &str = "亚单罗图写宝带拟东条枪机横樱浅满潜乌灯烛狮异红纹细丝绿线线绳罗翘脚盖蓝药猪狸费趸车军软过丑钝钻银锉锦镊钻闪间阴阳双云电头额马松鱼鲀鲆鲏鲔鲑鲤鲷鲳鳀鲫鳇鳅鳃鳑鳎鳐鳍鲹鳗鳉鳕鳟鳝鳜鳞鳢鳄鲈鸳鸯鹦丽黄点龙";
+
+fn lines(asset: &str) -> impl Iterator<Item = &str> {
+    asset
+        .split_terminator('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+}
+
+struct Species {
+    name: CString,
+    votes: u8,
+}
+
+pub struct Reader {
+    keys: Vec<String>,
+    catalog: HashMap<String, usize>,
+    species: Vec<Species>,
+    text: String,
+    confirmed: Option<usize>,
+    conflict: bool,
+}
+
+impl Reader {
+    pub fn new(names: &str, keys: &str) -> Option<Self> {
+        let mapping: HashMap<_, _> = TRADITIONAL.chars().zip(SIMPLIFIED.chars()).collect();
+        let normalize = |s: &str| -> String {
+            s.chars()
+                .map(|c| mapping.get(&c).copied().unwrap_or(c))
+                .collect()
+        };
+        let mut catalog = HashMap::new();
+        let mut species = Vec::new();
+        for name in lines(names).filter(|s| !s.is_empty()) {
+            catalog.insert(normalize(name), species.len());
+            species.push(Species {
+                name: CString::new(name).ok()?,
+                votes: 0,
+            });
+        }
+        // Normalize once, keeping every model index including blank and space.
+        let mut alphabet = vec![String::new()];
+        alphabet.extend(lines(keys).map(normalize));
+        alphabet.push(" ".into());
+        Some(Self {
+            keys: alphabet,
+            catalog,
+            species,
+            text: String::new(),
+            confirmed: None,
+            conflict: false,
+        })
+    }
+
+    pub fn reset(&mut self) {
+        for fish in &mut self.species {
+            fish.votes = 0;
+        }
+        self.confirmed = None;
+        self.conflict = false;
+    }
+
+    pub fn result(&self) -> Option<&CStr> {
+        if self.conflict {
+            return None;
+        }
+        Some(&self.species[self.confirmed?].name)
+    }
+
+    pub fn classes(&self) -> usize {
+        self.keys.len()
+    }
+
+    /// One complete frame contributes at most one vote. Stop on a second
+    /// distinct confirmation, even when the first species has more votes.
+    pub fn vote(&mut self, scores: &[f32], crop_width: usize) -> bool {
+        if let Some(index) = self.decode(scores, crop_width) {
+            let fish = &mut self.species[index];
+            if fish.votes < 2 {
+                fish.votes += 1;
+                if fish.votes == 2 && self.confirmed.replace(index).is_some() {
+                    self.conflict = true;
+                }
+            }
+        }
+        self.conflict
+    }
+
+    fn decode(&mut self, scores: &[f32], crop_width: usize) -> Option<usize> {
+        self.text.clear();
+        let mut previous = 0;
+        let mut count = 0usize;
+        let mut total = 0.0;
+        for step in scores.chunks_exact(self.classes()) {
+            let mut best = 0;
+            for i in 1..step.len() {
+                if step[i] > step[best] {
+                    best = i;
+                }
+            }
+            if best != 0 && best != previous {
+                if step[best] < 0.6 {
+                    return None;
+                }
+                total += step[best];
+                count += 1;
+                self.text.push_str(&self.keys[best]);
+            }
+            previous = best;
+        }
+        // A dropped glyph can turn a longer name into another valid species.
+        if count == 0
+            || total < 0.8 * count as f32
+            || (count * 16 + 2 * PADDING).abs_diff(crop_width) > 7
+        {
+            return None;
+        }
+        self.catalog.get(&self.text).copied()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bridges_five_columns_skips_noise_and_rejects_clipping() {
+        let mut band = vec![0; BAND_LEN];
+        for x in (10..40).chain(46..55).chain(60..70).chain(200..223) {
+            band[x] = 0xffffff;
+            band[x + 240] = 0xababab;
+        }
+        assert_eq!(bounds(&band), Some([41, 40, 75, 64]));
+        band[223] = 0xffffff;
+        band[463] = 0xaaaaaa;
+        assert_eq!(bounds(&band), Some([41, 40, 75, 64]));
+        band[463] = 0xffffff;
+        assert_eq!(bounds(&band), Some([195, 40, 229, 64]));
+        band[224..236].fill(0xffffff);
+        band[464..476].fill(0xffffff);
+        assert_eq!(bounds(&band), None);
+        band.fill(0);
+        band[..30].fill(0xffffff);
+        band[240..270].fill(0xffffff);
+        assert_eq!(bounds(&band), None);
+    }
+
+    fn reader() -> Reader {
+        Reader::new("紅魚\r\n红鱼\r\n魚魚\n", "紅\n鱼\n").unwrap()
+    }
+
+    #[test]
+    fn ctc_keeps_first_max_and_checks_only_emitted_scores() {
+        let mut reader = reader();
+        let mut scores = [0., 0.6, 0.6, 0., 0., 0.1, 0., 0., 0., 0., 1., 0.];
+        for width in [35, 49] {
+            assert_eq!(reader.decode(&scores, width), Some(1));
+        }
+        for width in [34, 50] {
+            assert_eq!(reader.decode(&scores, width), None);
+        }
+        scores[1] = 0.79;
+        scores[10] = 0.8;
+        assert_eq!(reader.decode(&scores, 42), None);
+        let mut long = Reader::new("红鱼红", "红\n鱼").unwrap();
+        scores = [0., 1., 0., 0., 0., 0., 0.59, 0., 0., 1., 0., 0.];
+        assert_eq!(long.decode(&scores, 58), None);
+        scores[6] = 0.6;
+        assert_eq!(long.decode(&scores, 58), Some(0));
+    }
+
+    #[test]
+    fn blank_separates_repeats_and_conflicting_confirmations_cancel() {
+        let mut reader = reader();
+        let red = [0., 1., 0., 0., 0., 0., 1., 0.];
+        let pair = [0., 0., 1., 0., 1., 0., 0., 0., 0., 0., 1., 0.];
+        assert!(!reader.vote(&red, 42));
+        assert!(reader.result().is_none());
+        assert!(!reader.vote(&red, 42));
+        assert!(!reader.vote(&red, 42));
+        assert!(!reader.vote(&pair, 42));
+        assert_eq!(reader.result().unwrap().to_str().unwrap(), "红鱼");
+        assert!(reader.vote(&pair, 42));
+        assert!(reader.result().is_none());
+        reader.reset();
+        assert!(!reader.vote(&pair, 42));
+        assert!(reader.result().is_none());
+        assert!(!reader.vote(&pair, 42));
+        assert_eq!(reader.result().unwrap().to_str().unwrap(), "魚魚");
+    }
+}
