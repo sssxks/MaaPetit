@@ -5,6 +5,7 @@ const palette = ['pink', 'blue', 'gold'];
 const byId = id => document.getElementById(id);
 const board = byId('board');
 const colors = byId('colors');
+let scanning = false;
 const actions = byId('actions');
 const rows = 5, cols = 5;
 const sample = [
@@ -83,6 +84,7 @@ function message(title, detail, error = false) {
 
 function updateEditor(required) {
   const locked = trial !== null;
+  byId('scan').disabled = locked || scanning;
   cells.forEach((name, i) => {
     const node = board.children[i];
     const mark = placed.has(i) ? 'done' : skipped.has(i) ? 'skip' : '';
@@ -101,7 +103,7 @@ function updateEditor(required) {
     const [less, value, more] = quantity.children;
     less.disabled = locked || stock[i] === 0;
     value.textContent = stock[i];
-    more.disabled = locked || stock[i] === 99;
+    more.disabled = locked || stock[i] >= 99;
   });
   byId('hint').textContent = locked ? tile(trial.index) + '  ' + cells[trial.index] :
       placed.size || skipped.size ? '已摆 ' + placed.size + ' 株，跳过 ' + skipped.size + ' 格' :
@@ -188,6 +190,64 @@ function render() {
     message('暂时无法摆放', error.message, true);
   }
 }
+
+const readings = byId('readings');
+byId('dismiss').onclick = () => readings.close();
+
+function reportScan(result) {
+  scanning = false;
+  byId('scan').disabled = trial !== null;
+  byId('scan').textContent = '识别截图';
+  if (result === '') return;
+  const list = byId('cards');
+  list.textContent = '';
+  const apply = byId('apply');
+  apply.hidden = true;
+  apply.onclick = null;
+  let note = '没有找到完整花卡。请选择横屏花卉仓库截图，保留底部卡片栏。';
+  if (typeof result === 'string') {
+    note = result;
+  } else if (result.length) {
+    for (const card of result) {
+      const row = document.createElement('div');
+      const value = document.createElement('b');
+      row.textContent = card ? card[0] + (card[1] ? ' 花苞' : ' 盛开') : '未识别花色';
+      value.textContent = card && card[2] ? card[2] + ' 株' : '未读清';
+      row.append(value);
+      list.append(row);
+    }
+    try {
+      const {stock: totals} = invoke('stock', result.filter(Boolean));
+      const matches = totals.filter(([name]) => names.includes(name));
+      if (matches.length && !trial) {
+        note = '仅用这张截图的可读数量替换' + matches.map(([name]) => name).join('、') + '。其他花色不变。';
+        apply.hidden = false;
+        apply.onclick = () => {
+          for (const [name, count] of matches) stock[names.indexOf(name)] = count;
+          readings.close();
+          render();
+        };
+      } else {
+        note = '本页没有可更新的示例花色，模拟库存保持不变。';
+      }
+    } catch (error) {
+      note = error.message;
+    }
+  }
+  byId('scanNote').textContent = note;
+  readings.showModal();
+}
+
+byId('scan').onclick = () => {
+  scanning = true;
+  byId('scan').disabled = true;
+  byId('scan').textContent = '读取中';
+  try {
+    window.Flower.pickScreenshot();
+  } catch (error) {
+    reportScan('请在 Android 样例中选择横屏花卉仓库截图。');
+  }
+};
 
 byId('reset').onclick = reset;
 buildEditor();

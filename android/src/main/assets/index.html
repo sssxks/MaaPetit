@@ -25,7 +25,8 @@
     <header><strong>MaaPetit</strong><span>离线演练</span></header>
     <div class="heading">
       <h1>花田排阵</h1>
-      <button id="reset">恢复示例</button>
+      <button id="scan">识别截图</button>
+      <button id="reset" aria-label="恢复示例">重置</button>
     </div>
     <div class="workspace">
       <section>
@@ -36,9 +37,18 @@
         <div class="labels"><b>花色</b><span>待摆</span><span>模拟库存</span></div>
         <div id="colors"></div>
         <div class="result" role="status"><strong id="state"></strong><div id="detail"></div></div>
-        <div id="actions"></div>
+        <div id="actions" class="buttons"></div>
       </section>
     </div>
   </main>
+  <dialog id="readings" aria-labelledby="scanTitle">
+    <h2 id="scanTitle">识别花卉仓库</h2>
+    <div id="cards"></div>
+    <p id="scanNote"></p>
+    <div class="buttons">
+      <button id="apply">更新模拟库存</button>
+      <button id="dismiss">关闭</button>
+    </div>
+  </dialog>
 </body>
 </html>
