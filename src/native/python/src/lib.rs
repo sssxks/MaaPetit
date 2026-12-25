@@ -1,4 +1,5 @@
 mod grid;
+mod placement;
 mod plan;
 use plan::PyTarget;
 
@@ -102,6 +103,7 @@ fn align_to_corners(
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     grid::register(m)?;
     plan::register(m)?;
+    placement::register(m)?;
     m.add_function(wrap_pyfunction!(corner_indices, m)?)?;
     m.add_function(wrap_pyfunction!(align_to_corners, m)?)?;
     m.add("PlacementError", m.py().get_type::<PlacementError>())?;

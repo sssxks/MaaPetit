@@ -10,6 +10,7 @@ from maa.custom_action import CustomAction
 
 from maapetit._native import (
     PlacementError as PlacementError, align_to_corners as align_to_corners, corner_indices as corner_indices,
+    MAX_PREVIEW_RETRIES, UnreadablePreview, place_flower,
     Target as Target, flower_requirements, recover_flowers,
     DRAG_BOTTOM, DRAG_SIDE, DRAG_TOP, HEADER_BOTTOM,
     can_preview, clear_of_controls, drag_point as drag_point, flower_inventory, flower_targets,
@@ -51,7 +52,6 @@ def parse_targets(params, names) -> list[Target]:
 
 
 MAX_PLACEMENT_SIDE = 15
-MAX_PREVIEW_RETRIES = 2
 MAX_TAB_RETRIES = 2
 DRAG_CLEARANCE_PX = 100
 SCREEN_CENTER = (640, 360)  # The inventory and toolbar disappear while dragging.
@@ -723,13 +723,17 @@ class FlowerPlacement:
         base = self.map_frame
         preview: TilePreview | None = None
 
-        def confirm():
-            nonlocal preview
-            preview = self.preview_tile(pos, extra_frames=retry)
-            return preview is not None and not preview.blocked
+        label = ""
 
-        # Retry only a recalled, unreadable preview. Never retry an uncertain drop.
-        for retry in range(MAX_PREVIEW_RETRIES + 1):
+        def drag(retry: int):
+            nonlocal preview, label
+            preview = None
+
+            def confirm():
+                nonlocal preview
+                preview = self.preview_tile(pos, extra_frames=retry)
+                return preview is not None and not preview.blocked
+
             if self.rt.stopped:
                 raise TaskStopped("已停止摆阵。")
             if retry:
@@ -740,34 +744,23 @@ class FlowerPlacement:
             self.save_progress(target)
             dropped = self.drag_flower(source, confirm)
             self.stage = label + "落位结果未知"
-            if preview is not None:
-                break
+            return (None if preview is None else preview.blocked), dropped
+
+        def recall():
+            nonlocal source
             source = self.check_recall(source)
             self.stage = label + "已收回"
             self.save_progress()
-        else:
-            reason = f"{target.label}重试 {MAX_PREVIEW_RETRIES} 次后仍无法确认红框或绿框，已收回{target.name}。"
-            if self._unreadable_preview is not None:
-                frame, details = self._unreadable_preview
-                self.rt.diagnostic("flower_preview", reason, image=frame, details=details)
-            raise PlacementError(reason)
-        if preview.blocked:
-            self.check_recall(source)
-            self.stage = label + "已收回"
-            self.save_progress()
-            return False
-        if not dropped:
-            raise PlacementError(f"{target.label}已取消拖动{target.name}。")
-        center = preview.center
-        self.check_bar(self.capture())
-        # A new flower does not always highlight on hover. Keep the cursor off the
-        # map and check the tile against its pre-drag image plus the same stack.
-        covered = self.preview_grid is not None and not clear_of_controls(center, self.preview_grid.pitch)
-        after = self.park(clear_grid=True)
-        for attempt in range(2):
+
+        def observe(attempt: int):
+            assert preview is not None
+            center = preview.center
             if attempt:
                 self.rt.sleep(.3)
                 after = self.capture()
+            else:
+                self.check_bar(self.capture())
+                after = self.park(clear_grid=True)
             self.check_bar(after)
             self.check_camera(after)
             current = next((s for s in self.vision.stacks(after)
@@ -780,27 +773,32 @@ class FlowerPlacement:
                 self.check_camera(after)
                 current = next((s for s in self.vision.stacks(after)
                                 if (s.name, s.bud) == (source.name, source.bud)), None)
-            count = current.count if current else (0 if source.count == 1 else None)
-            # When the HUD returns it can completely cover the target. In that
-            # case the live green outline and a one-unit decrease must agree.
-            visible = covered or drop_visible(base, after, center)
-            if visible and source.count and count == source.count-1:
-                if count == 0:
-                    self.stack_positions.pop((source.name, source.bud), None)
-                self.occupied = drag_point(center, self.drag_top, self.drag_bottom)
-                self.placed += 1
-                self.last_confirmed = target.label + target.name
-                self.stage = label + "已落位"
-                if self.checkpoint is not None:
-                    self.confirmed.append(target.index(self.checkpoint[1]["cols"]))
-                    self.save_progress()
-                self.log(f"已摆放 {self.placed} 株，{target.label}放入{target.name}。")
-                return True
-        tile = "已确认绿色可放框" if covered else "目标格已变化" if visible else "未见目标格变化"
-        qty = count if count is not None else "未读到"
-        kind = "花苞" if source.bud else "花株"
-        raise PlacementError(f"{target.label}的{target.name}落位未确认，{tile}，"
-                             f"{kind}库存 {source.count} → {qty}。未重试拖放，请核对该格。")
+            covered = self.preview_grid is not None and not clear_of_controls(center, self.preview_grid.pitch)
+            changed = None if covered else bool(drop_visible(base, after, center))
+            return changed, current is not None, current.count if current else None
+
+        if not source.count:
+            raise PlacementError(f"{target.label}的{target.name}库存数量未读清。")
+        try:
+            if not place_flower(target, source.bud, source.count, drag, recall, observe):
+                return False
+        except UnreadablePreview as error:
+            if self._unreadable_preview is not None:
+                frame, details = self._unreadable_preview
+                self.rt.diagnostic("flower_preview", str(error), image=frame, details=details)
+            raise
+        assert preview is not None
+        if source.count == 1:
+            self.stack_positions.pop((source.name, source.bud), None)
+        self.occupied = drag_point(preview.center, self.drag_top, self.drag_bottom)
+        self.placed += 1
+        self.last_confirmed = target.label + target.name
+        self.stage = label + "已落位"
+        if self.checkpoint is not None:
+            self.confirmed.append(target.index(self.checkpoint[1]["cols"]))
+            self.save_progress()
+        self.log(f"已摆放 {self.placed} 株，{target.label}放入{target.name}。")
+        return True
 
     def progress(self) -> str:
         result = f"已摆放 {self.placed} 株"

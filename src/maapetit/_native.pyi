@@ -1,6 +1,8 @@
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
 class PlacementError(Exception): ...
+class UnreadablePreview(PlacementError): ...
+MAX_PREVIEW_RETRIES: int
 
 class Target:
     def __init__(self, name: str, col: int, row: int) -> None: ...
@@ -60,3 +62,10 @@ def can_preview(point: _Point, grid: Grid, drag_top: int = ..., drag_bottom: int
 def layout_points(
     grid: Grid, rows: int, cols: int, drag_top: int = ..., drag_bottom: int = ...,
 ) -> list[_Point]: ...
+
+def place_flower(
+    target: Target, bud: bool, before: int,
+    drag: Callable[[int], tuple[bool | None, bool]],
+    recall: Callable[[], None],
+    observe: Callable[[int], tuple[bool | None, bool, int | None]],
+) -> bool: ...
