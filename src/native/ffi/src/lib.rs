@@ -1,4 +1,5 @@
 mod coastal;
+mod patrol;
 mod reticle;
 mod touch;
 pub mod vision;

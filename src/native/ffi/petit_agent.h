@@ -38,6 +38,21 @@ void maapetit_reticle_free_v1(petit_reticle *detector);
 int32_t maapetit_coastal_drag_v1(int32_t point[2], double rx, double ry,
                                 const double *fish, uint32_t count);
 
+/* Mask: 320x192 labels, 0 land, 1 sea, 2 pier. Returns 1 for a valid coast,
+ * 0 if unavailable or -1 for bad arguments. Output: normal x/y, distance, pier. */
+int32_t maapetit_shore_v1(const uint8_t *mask, uint32_t len, float out[4]);
+typedef struct petit_patrol petit_patrol;
+enum petit_patrol_action {
+    PATROL_OBSERVE, PATROL_WALK, PATROL_SHORT_WALK, PATROL_FACE_SEA,
+    PATROL_CAST, PATROL_LOST_COAST, PATROL_BLOCKED, PATROL_NOT_READY
+};
+petit_patrol *maapetit_patrol_new_v1(void);
+/* Optional coast[4] and normalized fish[2]. Output: direction or yaw in degrees.
+ * Use one exclusive owner and free the handle once after the final step. */
+int32_t maapetit_patrol_step_v1(petit_patrol *p, int32_t ready, const float *coast,
+                                const float *fish, int32_t stalled, float out[2]);
+void maapetit_patrol_free_v1(petit_patrol *p);
+
 /* One cast per handle. Use a single owner, monotonic milliseconds and held=0/1.
  * Step returns an action or -1. On any terminal action (>=6) or error release
  * the active touch. Free the handle once, after its last use. */
