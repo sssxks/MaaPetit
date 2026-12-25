@@ -81,3 +81,49 @@ pub unsafe extern "C" fn maapetit_patrol_free_v1(p: *mut Patrol) {
         drop(unsafe { Box::from_raw(p) });
     }
 }
+
+use petit_hud::shore::{self, AREA, Tensor, VIEW_BYTES};
+
+/// # Safety
+/// Supply disjoint readable BGRA bytes and writable aligned RGB floats.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_coast_input_v1(
+    bgra: *const u8,
+    len: u32,
+    out: *mut f32,
+    capacity: u32,
+) -> i32 {
+    if bgra.is_null()
+        || len as usize != VIEW_BYTES
+        || out.is_null()
+        || !out.is_aligned()
+        || capacity as usize != 3 * AREA
+    {
+        return -1;
+    }
+    // SAFETY: exact element counts and alignment checked above, caller owns disjoint buffers.
+    unsafe { shore::preprocess(&*bgra.cast(), &mut *out.cast::<Tensor>()) };
+    0
+}
+
+/// # Safety
+/// Supply disjoint readable aligned logits and writable mask bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_coast_mask_v1(
+    logits: *const f32,
+    count: u32,
+    mask: *mut u8,
+    capacity: u32,
+) -> i32 {
+    if logits.is_null()
+        || !logits.is_aligned()
+        || count as usize != 3 * AREA
+        || mask.is_null()
+        || capacity as usize != AREA
+    {
+        return -1;
+    }
+    // SAFETY: exact element counts and alignment checked above, caller owns disjoint buffers.
+    unsafe { shore::mask(&*logits.cast::<Tensor>(), &mut *mask.cast()) };
+    0
+}

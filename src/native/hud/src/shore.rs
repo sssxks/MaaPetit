@@ -1,4 +1,91 @@
-//! Geometry of the desktop model's 320x192 semantic map.
+//! Segmentation and geometry of the desktop model's 320x192 semantic map.
+const WIDTH: usize = 320;
+const HEIGHT: usize = 192;
+pub const AREA: usize = WIDTH * HEIGHT;
+pub const VIEW_BYTES: usize = 1280 * 720 * 4;
+pub type Tensor = [[f32; AREA]; 3];
+
+/// INTER_AREA in byte space, then planar RGB. Each output row spans 15
+/// quarter-rows and each column covers four pixels. Keep Java's f32 order.
+pub fn preprocess(view: &[u8; VIEW_BYTES], [red, green, blue]: &mut Tensor) {
+    const OVERLAP: [&[u8]; 4] = [
+        &[4, 4, 4, 3],
+        &[1, 4, 4, 4, 2],
+        &[2, 4, 4, 4, 1],
+        &[3, 4, 4, 4],
+    ];
+    let (rows, _) = view.as_chunks::<{ 1280 * 4 }>();
+    for y in 0..HEIGHT {
+        let top = y * 15 / 4;
+        let mut sums = [[0.0_f32; 3]; WIDTH];
+        for (row, &quarters) in rows[top..].iter().zip(OVERLAP[y % 4]) {
+            let weight = f32::from(quarters) / 15.0 * 0.25;
+            for (sum, pixels) in sums.iter_mut().zip(row.as_chunks::<16>().0) {
+                for c in 0..3 {
+                    let total = u16::from(pixels[c])
+                        + u16::from(pixels[c + 4])
+                        + u16::from(pixels[c + 8])
+                        + u16::from(pixels[c + 12]);
+                    sum[c] += f32::from(total) * weight;
+                }
+            }
+        }
+        for (x, [b, g, r]) in sums.into_iter().enumerate() {
+            let i = y * WIDTH + x;
+            red[i] = r.round_ties_even() / 255.0;
+            green[i] = g.round_ties_even() / 255.0;
+            blue[i] = b.round_ties_even() / 255.0;
+        }
+    }
+}
+
+fn classify(land: f32, sea: f32, pier: f32) -> u8 {
+    if pier > land && pier > sea {
+        2
+    } else if sea > land {
+        1
+    } else {
+        0
+    }
+}
+
+/// Open sea and pier independently with OpenCV's 3x3 ellipse (a cross).
+/// A surviving center paints its entire cross. These crosses are subsets
+/// of the original class, so different labels can never overwrite each other.
+pub fn mask([land, sea, pier]: &Tensor, out: &mut [u8; AREA]) {
+    let mut rows = [[0_u8; WIDTH]; 3];
+    out.fill(0);
+    // Keep one row of lookahead. Clip the cross at the image edges.
+    for next in 0..=HEIGHT {
+        if next < HEIGHT {
+            for (x, label) in rows[next % 3].iter_mut().enumerate() {
+                let i = next * WIDTH + x;
+                *label = classify(land[i], sea[i], pier[i]);
+            }
+        }
+        let Some(y) = next.checked_sub(1) else {
+            continue;
+        };
+        let above = y.saturating_sub(1);
+        let below = next.min(HEIGHT - 1);
+        let line = &rows[y % 3];
+        for (x, &label) in line.iter().enumerate() {
+            let left = x.saturating_sub(1);
+            let right = (x + 1).min(WIDTH - 1);
+            if label != 0
+                && line[left] == label
+                && line[right] == label
+                && rows[above % 3][x] == label
+                && rows[below % 3][x] == label
+            {
+                out[above * WIDTH + x] = label;
+                out[y * WIDTH + left..=y * WIDTH + right].fill(label);
+                out[below * WIDTH + x] = label;
+            }
+        }
+    }
+}
+
 pub struct Coast {
     pub normal: [f32; 2],
     pub distance: f32,
@@ -44,6 +131,55 @@ pub fn measure(mask: &[u8]) -> Option<Coast> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn area_resize_splits_a_source_row_before_rgb_normalization() {
+        let mut view = vec![0; VIEW_BYTES];
+        let offset = 3 * 1280 * 4;
+        for pixel in view[offset..offset + 16].chunks_exact_mut(4) {
+            pixel.copy_from_slice(&[30, 60, 128, 255]);
+        }
+        let mut input = vec![0.; 3 * AREA];
+        let tensor: &mut Tensor = input.as_chunks_mut::<AREA>().0.try_into().unwrap();
+        preprocess(view.as_slice().try_into().unwrap(), tensor);
+        assert_eq!(tensor[0][0], 26. / 255.);
+        assert_eq!(tensor[0][WIDTH], 9. / 255.);
+        assert_eq!(tensor[1][0], 12. / 255.);
+        assert_eq!(tensor[2][0], 6. / 255.);
+    }
+
+    #[test]
+    fn tied_logits_prefer_land_then_sea() {
+        assert_eq!(classify(1., 1., 1.), 0);
+        assert_eq!(classify(1., 0., 1.), 0);
+        assert_eq!(classify(0., 1., 1.), 1);
+    }
+
+    #[test]
+    fn opening_clips_at_edges_and_keeps_classes_separate() {
+        let mut logits = vec![0.; 3 * AREA];
+        let last = AREA - 1;
+        for i in [0, 1, WIDTH, 5 * WIDTH + 5] {
+            logits[AREA + i] = 1.;
+        }
+        for i in [
+            last,
+            last - 1,
+            last - WIDTH,
+            5 * WIDTH + 4,
+            5 * WIDTH + 6,
+            4 * WIDTH + 5,
+            6 * WIDTH + 5,
+        ] {
+            logits[2 * AREA + i] = 1.;
+        }
+        let mut out = [255; AREA];
+        mask(logits.as_chunks::<AREA>().0.try_into().unwrap(), &mut out);
+        assert_eq!(out.iter().filter(|&&v| v != 0).count(), 6);
+        assert_eq!([out[0], out[1], out[WIDTH]], [1; 3]);
+        assert_eq!([out[last], out[last - 1], out[last - WIDTH]], [2; 3]);
+    }
+
     #[test]
     fn offshore_direction_and_distance_require_a_boundary() {
         let mut mask = vec![0; 320 * 192];

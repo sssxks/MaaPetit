@@ -38,6 +38,15 @@ void maapetit_reticle_free_v1(petit_reticle *detector);
 int32_t maapetit_coastal_drag_v1(int32_t point[2], double rx, double ry,
                                 const double *fish, uint32_t count);
 
+/* Coast segmentation uses disjoint buffers and aligned float planes.
+ * Input: 1280x720 BGRA bytes to 3x192x320 RGB floats.
+ * Mask: 3x192x320 logits (land, sea, pier) to 320x192 opened labels.
+ * Lengths count elements of each buffer. Returns 0 or -1 on invalid arguments. */
+int32_t maapetit_coast_input_v1(const uint8_t *bgra, uint32_t len,
+                                float *out, uint32_t capacity);
+int32_t maapetit_coast_mask_v1(const float *logits, uint32_t count,
+                               uint8_t *mask, uint32_t capacity);
+
 /* Mask: 320x192 labels, 0 land, 1 sea, 2 pier. Returns 1 for a valid coast,
  * 0 if unavailable or -1 for bad arguments. Output: normal x/y, distance, pier. */
 int32_t maapetit_shore_v1(const uint8_t *mask, uint32_t len, float out[4]);

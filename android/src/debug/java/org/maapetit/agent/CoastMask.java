@@ -5,6 +5,9 @@ import ai.onnxruntime.OrtEnvironment;
 import ai.onnxruntime.OrtException;
 import ai.onnxruntime.OrtSession;
 import android.content.Context;
+import com.sun.jna.Library;
+import com.sun.jna.Native;
+import com.sun.jna.Pointer;
 import java.io.DataInputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -18,13 +21,11 @@ final class CoastMask implements AutoCloseable {
     private static final int STRIDE = 1280;
     private static final long[] SHAPE = {1, 3, HEIGHT, WIDTH};
 
-    // Each destination row spans 15 quarter-rows. The overlap repeats every four rows.
-    private static final float[][] WEIGHTS = {
-        {4f/15, 4f/15, 4f/15, 3f/15},
-        {1f/15, 4f/15, 4f/15, 4f/15, 2f/15},
-        {2f/15, 4f/15, 4f/15, 4f/15, 1f/15},
-        {3f/15, 4f/15, 4f/15, 4f/15}
-    };
+    interface Agent extends Library {
+        int maapetit_coast_input_v1(int[] view, int bytes, Pointer input, int capacity);
+        int maapetit_coast_mask_v1(Pointer logits, int count, byte[] mask, int capacity);
+    }
+    private static final Agent API = Native.load("petit_agent", Agent.class);
 
     private final int[] view = new int[STRIDE * 720];
     private final FloatBuffer input = tensorBuffer();
@@ -52,55 +53,24 @@ final class CoastMask implements AutoCloseable {
     synchronized byte[] segment(CoastalCore core) throws Exception {
         if (closed) throw new IllegalStateException("CoastMask is closed");
         core.desktopView(view);
-        preprocess(view, input);
+        input.clear();
+        logits.clear();
+        if (API.maapetit_coast_input_v1(view, view.length * Integer.BYTES,
+                Native.getDirectBufferPointer(input), input.capacity()) != 0) {
+            throw new IllegalStateException("Invalid coast input buffers");
+        }
         var env = OrtEnvironment.getEnvironment();
         try (var images = OnnxTensor.createTensor(env, input, SHAPE);
              var output = OnnxTensor.createTensor(env, logits, SHAPE);
              var result = session.run(Collections.singletonMap("images", images),
                      Collections.singletonMap("logits", output))) {
-            return classify(logits);
-        }
-    }
-
-    // Match INTER_AREA on bytes before blobFromImage converts to planar RGB.
-    private static void preprocess(int[] view, FloatBuffer input) {
-        for (int y = 0; y < HEIGHT; y++) {
-            float[] weights = WEIGHTS[y % 4];
-            int top = (y * 15 / 4) * STRIDE;
-            for (int x = 0; x < WIDTH; x++) {
-                float red = 0, green = 0, blue = 0;
-                int row = top + x * 4;
-                for (float weight : weights) {
-                    int r = 0, g = 0, b = 0;
-                    for (int k = 0; k < 4; k++) {
-                        int pixel = view[row + k];
-                        r += (pixel >>> 16) & 255;
-                        g += (pixel >>> 8) & 255;
-                        b += pixel & 255;
-                    }
-                    red += r * (weight * 0.25f);
-                    green += g * (weight * 0.25f);
-                    blue += b * (weight * 0.25f);
-                    row += STRIDE;
-                }
-                int i = y * WIDTH + x;
-                input.put(i, (float) Math.rint(red) / 255f);
-                input.put(i + AREA, (float) Math.rint(green) / 255f);
-                input.put(i + 2 * AREA, (float) Math.rint(blue) / 255f);
+            byte[] mask = new byte[AREA];
+            if (API.maapetit_coast_mask_v1(Native.getDirectBufferPointer(logits),
+                    logits.capacity(), mask, mask.length) != 0) {
+                throw new IllegalStateException("Invalid coast output buffers");
             }
+            return mask;
         }
-    }
-
-    private static byte[] classify(FloatBuffer logits) {
-        byte[] mask = new byte[AREA];
-        for (int i = 0; i < AREA; i++) {
-            float land = logits.get(i);
-            float ocean = logits.get(i + AREA);
-            float pier = logits.get(i + 2 * AREA);
-            if (pier > land && pier > ocean) mask[i] = 2;
-            else if (ocean > land) mask[i] = 1;
-        }
-        return mask;
     }
 
     @Override public synchronized void close() throws OrtException {
