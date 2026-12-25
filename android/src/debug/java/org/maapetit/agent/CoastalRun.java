@@ -52,9 +52,9 @@ public final class CoastalRun extends Instrumentation {
     }
 
     private NativeRun.Patrol patrol(String mode) {
-        if ("patrol".equals(mode)) return new NativeRun.Patrol(limit("casts"), limit("seconds"));
-        if (args.containsKey("casts") || args.containsKey("seconds"))
-            throw new IllegalArgumentException("casts and seconds require patrol mode");
+        if ("patrol".equals(mode)) return new NativeRun.Patrol(limit("casts"), limit("seconds"), limit("meals"));
+        if (args.containsKey("casts") || args.containsKey("seconds") || args.containsKey("meals"))
+            throw new IllegalArgumentException("casts, seconds and meals require patrol mode");
         return null;
     }
 

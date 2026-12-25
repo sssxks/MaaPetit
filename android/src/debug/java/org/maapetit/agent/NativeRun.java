@@ -12,8 +12,8 @@ final class NativeRun implements AutoCloseable {
     enum Input { DELAY, SWIPE, AIM, ADJUST, RELEASE, HOLD, REST, STOP }
     interface Agent extends Library {
         Pointer maapetit_run_new_v1(int patrol, long now);
-        int maapetit_run_validate_patrol_v1(int casts, int seconds);
-        Pointer maapetit_run_patrol_v1(long now, int casts, int seconds);
+        int maapetit_run_validate_patrol_v2(int casts, int seconds, int meals);
+        Pointer maapetit_run_patrol_v2(long now, int casts, int seconds, int meals);
         void maapetit_run_free_v1(Pointer p);
         int maapetit_run_request_v1(Pointer p);
         int maapetit_run_frame_v1(Pointer p, long now, int flags, int held, long since,
@@ -25,16 +25,16 @@ final class NativeRun implements AutoCloseable {
     private final int[] out = new int[8];
     private Pointer handle;
 
-    record Patrol(int casts, int seconds) {
+    record Patrol(int casts, int seconds, int meals) {
         Patrol {
-            if (API.maapetit_run_validate_patrol_v1(casts, seconds) != 0)
-                throw new IllegalArgumentException("Invalid patrol limits: casts=" + casts + ", seconds=" + seconds);
+            if (API.maapetit_run_validate_patrol_v2(casts, seconds, meals) != 0)
+                throw new IllegalArgumentException("Invalid patrol limits: casts=" + casts + ", seconds=" + seconds + ", meals=" + meals);
         }
     }
 
     NativeRun(Patrol patrol, long now) {
         handle = patrol == null ? API.maapetit_run_new_v1(0, now)
-                : API.maapetit_run_patrol_v1(now, patrol.casts(), patrol.seconds());
+                : API.maapetit_run_patrol_v2(now, patrol.casts(), patrol.seconds(), patrol.meals());
         if (handle == null) throw new IllegalStateException("无法创建任务");
     }
 
@@ -91,6 +91,7 @@ final class NativeRun implements AutoCloseable {
             case "deadline" -> "已到时间";
             case "lost" -> "未找到海岸";
             case "blocked" -> "通行受阻";
+            case "exhausted" -> "体力不足，请检查快捷食物";
             case "not_ready" -> "鱼竿未就绪";
             case "no_fish" -> "未发现鱼影";
             case "no_bite" -> "未等到咬钩，请检查鱼竿";
@@ -103,7 +104,8 @@ final class NativeRun implements AutoCloseable {
         }
         var names = new java.util.ArrayList<String>();
         for (int i = 0; i < fish.length(); i++) names.add(fish.getString(i));
-        return reason + "，尝试 " + result.getInt("attempts") + " 竿，确认 " + fish.length() + " 条" +
+        int meals = result.getInt("meal_requests");
+        return reason + (meals == 0 ? "" : "，点击快捷食物 " + meals + " 次") + "，尝试 " + result.getInt("attempts") + " 竿，确认 " + fish.length() + " 条" +
                 (names.isEmpty() ? "" : "（" + String.join("、", names) + "）");
     }
 
