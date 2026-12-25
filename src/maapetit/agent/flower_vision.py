@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 
 from maapetit._native import (
-    BOTTOM_SHADE_Y as BOTTOM_SHADE_Y, Grid as Grid, drop_visible as drop_visible,
+    FlowerAtlas, BOTTOM_SHADE_Y as BOTTOM_SHADE_Y, Grid as Grid, drop_visible as drop_visible,
     preview_center as preview_center,
 )
 from maapetit.agent import video_annotations
@@ -142,13 +142,6 @@ class Stack:
     card_size: tuple[int, int] = (80, 80)
 
 
-def _features(tiles):
-    # Ignore the quantity overlay, emphasize chroma for the near-identical bud silhouettes.
-    f = tiles[:, 3:26, 4:28].astype(np.float32) - np.array([75, 83, 90], np.float32)
-    f += 1.2 * (f - f.mean(axis=-1, keepdims=True))
-    return f.reshape(len(f), -1)
-
-
 def _mask(area, low, high):
     return cv2.inRange(area, np.array(low, np.uint8), np.array(high, np.uint8))
 
@@ -175,8 +168,7 @@ class FlowerVision:
             self.ui = dict(ui)
         with np.load(DATA / "flower_inventory.npz") as atlas:
             self.names = atlas["names"].tolist()
-            self.icons = _features(atlas["icons"])
-            self.energy = np.square(self.icons).sum(axis=1)
+            self.atlas = FlowerAtlas(atlas["icons"])
 
     def button(self, frame, name: str) -> Point | None:
         # The construction HUD follows the screen edges, independently of map scale.
@@ -270,8 +262,8 @@ class FlowerVision:
                     continue
                 # Even different buds can have nearly identical silhouettes.
                 # The atlas index identifies both flower color and growth stage.
-                icon = self._identify(self._card_tile(before, source))
-                if icon is not None and icon == self._identify(self._card_tile(after, target)):
+                icon = self.atlas.identify(self._card_tile(before, source))
+                if icon is not None and icon == self.atlas.identify(self._card_tile(after, target)):
                     return shift
         return None
 
@@ -355,7 +347,7 @@ class FlowerVision:
         self.unidentified_cards = 0
         for box in self.card_boxes(frame):
             tile = self._card_tile(frame, box)
-            match = self._identify(tile)
+            match = self.atlas.identify(tile)
             if match is None:
                 self.unidentified_cards += 1
             if match is not None:
@@ -363,18 +355,6 @@ class FlowerVision:
                 result.append(Stack(self.names[match//2], match % 2 == 0,
                                     self._count(tile), (x+w//2, y+h//2), (w, h)))
         return result
-
-    def _identify(self, tile):
-        # The artwork is offset by a few pixels inside each card, differently per species.
-        crops = [cv2.resize(tile[y:y+69, x:x+69], (32, 32), interpolation=cv2.INTER_AREA)
-                 for y in range(2, 10) for x in range(1, 11)]
-        candidates = _features(np.stack(crops))
-        dot = 2 * (candidates @ self.icons.T)
-        score = (dot / (np.square(candidates).sum(1)[:, None] + self.energy)).max(axis=0)
-        second, best = np.argsort(score)[-2:]
-        if score[best] >= .90 and score[best] - score[second] >= .012:
-            return int(best)
-        return None
 
     def _count(self, tile) -> int | None:
         roi = tile[55:73, 34:73]

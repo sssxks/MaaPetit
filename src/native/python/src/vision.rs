@@ -60,6 +60,39 @@ impl Frame for Patch {
     }
 }
 
+#[pyclass(frozen, module = "maapetit._native")]
+struct FlowerAtlas(petit_flower::cards::Atlas);
+
+#[pymethods]
+impl FlowerAtlas {
+    #[new]
+    fn new(py: Python<'_>, icons: PyBuffer<u8>) -> PyResult<Self> {
+        if !matches!(icons.shape(), [_, 32, 32, 3]) {
+            return Err(PyValueError::new_err("expected N×32×32×3 flower icons"));
+        }
+        petit_flower::cards::Atlas::new(&icons.to_vec(py)?)
+            .map(Self)
+            .map_err(PyValueError::new_err)
+    }
+
+    fn __len__(&self) -> usize {
+        self.0.icon_count()
+    }
+
+    fn identify(&self, py: Python<'_>, tile: PyBuffer<u8>) -> PyResult<Option<usize>> {
+        if tile.shape() != [80, 80, 3] {
+            return Err(PyValueError::new_err("expected an 80×80×3 BGR card"));
+        }
+        let image = Patch {
+            width: 80,
+            height: 80,
+            pixels: tile.to_vec(py)?,
+            origin: (0, 0),
+        };
+        Ok(py.detach(|| self.0.identify(&image)))
+    }
+}
+
 #[pyfunction(signature=(frame, expected, grid, *, blocked=false))]
 fn preview_center(
     frame: &Bound<'_, PyAny>,
@@ -90,6 +123,7 @@ fn drop_visible(
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<FlowerAtlas>()?;
     m.add("BOTTOM_SHADE_Y", flower::BOTTOM_SHADE_Y)?;
     m.add_function(wrap_pyfunction!(preview_center, m)?)?;
     m.add_function(wrap_pyfunction!(drop_visible, m)?)

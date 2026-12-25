@@ -53,7 +53,7 @@ def test_scan_counts_each_growth_stage_once_even_on_overlapping_pages():
 def test_inventory_assets_and_card_recognition():
     vision = FlowerVision()
     assert len(vision.names) == len(set(vision.names)) == 93
-    assert vision.icons.shape[0] == 186
+    assert len(vision.atlas) == 186
     assert set(vision.ui["labels"]) == set(range(10))
     assert vision.stacks(np.zeros((720, 1280, 3), np.uint8)) == []
 
@@ -2668,7 +2668,7 @@ def test_pickup_uses_content_width_and_measured_card_bounds(monkeypatch):
     frame = np.zeros((720, 1280, 3), np.uint8)
     frame[610:690, :56] = (75, 83, 90)
     vision = FlowerVision(horizontal_scale=.7)
-    monkeypatch.setattr(vision, "_identify", lambda _: 0)
+    monkeypatch.setattr(vision, "atlas", SimpleNamespace(identify=lambda _: 0))
     monkeypatch.setattr(vision, "_count", lambda _: 1)
     source, = vision.stacks(frame)
     assert source.card_size == (56, 80)
