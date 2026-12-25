@@ -117,7 +117,8 @@ def test_late_bite_does_not_press_again(game, tmp_path, capsys):
     assert not result.exists()
 
 
-def test_cast_adjust_tension_and_evidence(game, tmp_path, capsys):
+@pytest.mark.parametrize(("first_red_ms", "release_ms"), [(60, 160), (100, 100)])
+def test_cast_adjust_tension_and_evidence(game, tmp_path, capsys, first_red_ms, release_ms):
     game.ring.side_effect = [
         SimpleNamespace(state="miss", cx=500, cy=200),
         SimpleNamespace(state="hit"),
@@ -151,8 +152,10 @@ def test_cast_adjust_tension_and_evidence(game, tmp_path, capsys):
     )
 
     def read():
-        game.clock.return_value += 100
-        return next(frames)
+        image = next(frames)
+        elapsed = first_red_ms if image is tension and game.clock.return_value == sent_at[3] + 300 else 100
+        game.clock.return_value += elapsed
+        return image
 
     game.read.side_effect = read
     result = tmp_path / "result.png"
@@ -160,10 +163,13 @@ def test_cast_adjust_tension_and_evidence(game, tmp_path, capsys):
     events = [c.args[0][-3:] for c in game.send.call_args_list]
     assert events[1] == ["MOVE", "2194", "851"]
     assert [e[0] for e in events] == ["DOWN", "MOVE", "UP", "DOWN", "UP", "DOWN", "UP"]
-    # The 300 ms DOWN must not count towards the 180 ms tension threshold.
-    assert sent_at[4] - sent_at[3] == 300 + 200
+    # Count from completed DOWN. First red at 60 ms is too early for entry relief,
+    # so wait for the 160 ms pulse. First red at 100 ms releases immediately.
+    assert sent_at[4] - sent_at[3] == 300 + release_ms
     assert "收线结束 finished" in capsys.readouterr().out
     assert game.check.call_count == 14
     sheet = cv2.imread(str(result))
-    assert sheet.shape == (14 * 90, 240, 3)
+    # Earlier release advances the fake transport clock across another 250 ms sampling point.
+    samples = 15 if release_ms == 100 else 14
+    assert sheet.shape == (samples * 90, 240, 3)
     assert np.all(sheet[:90] == 123)
