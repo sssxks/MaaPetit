@@ -4,10 +4,15 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
-from maapetit.agent.img_types import Frame
 from maapetit.agent.coastal_samples import CoastalSampleCollector
 from maapetit.agent.coastal_vision import COAST_RED_LINE_ROI
-from maapetit.agent.fishing_shared import CastEscaped, CastMiss, CastReelPolicy, FishingModeConfig
+from maapetit.agent.fishing_shared import (
+    CastEscaped,
+    CastMiss,
+    CastReelPolicy,
+    FishingModeConfig,
+)
+from maapetit.agent.img_types import Frame
 
 
 class _NoopSampleCollector(CoastalSampleCollector):

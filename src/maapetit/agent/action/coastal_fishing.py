@@ -28,20 +28,18 @@ Workflow:
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Iterator
 from dataclasses import dataclass
-import math
-import os
-from pathlib import Path
-import time as wall_time
-from typing import Any, TypedDict, assert_never
+from typing import assert_never
 
-import cv2
 import numpy as np
 from maa.custom_action import CustomAction
 
-from maapetit.agent.action.auto_recovery import parse_recovery_star_code, recover_position
-from maapetit.agent.img_types import Frame
+from maapetit.agent import debug_hud, star_orders, video_annotations
+from maapetit.agent.action.auto_recovery import (
+    parse_recovery_star_code,
+    recover_position,
+)
 from maapetit.agent.claim_assist import (
     CollectionAssistVision,
     HudFootprintsClaimState,
@@ -51,43 +49,33 @@ from maapetit.agent.claim_assist import (
 )
 from maapetit.agent.client_config import parse_custom_param
 from maapetit.agent.client_events import CatchTiming
-from maapetit.agent.coastal_ai import PierAbsent, PierDetected, PierObstacle, analyze_pier_obstacle
-from maapetit.agent.coastal_pier_pose import (
-    CoastalPierLocalizer,
-    PierPose,
-    PierVoAnchor,
-    is_pose_on_pier_deck,
-    pier_world_delta_to_keys,
-    pier_yaw_align_dx,
-    plan_pier_bypass_waypoints,
+from maapetit.agent.coastal_ai import (
+    PierDetected,
+    analyze_pier_obstacle,
 )
 from maapetit.agent.coastal_samples import CoastalSampleCollector, submit_aim_samples
 from maapetit.agent.coastal_vision import (
-    AimResult,
     COASTAL_FISH_MAX_Y,
-    COAST_RED_LINE_ROI,
-    CastReticle,
+    RECAST_SEARCH_RADIUS_PX,
+    AimResult,
     CoastalAdaptiveTracker,
     CoastalVision,
-    CoastlineState,
     Contour2DPlan,
     FishShadow,
+    RouteRecast,
     ShoreFeatures,
     aim_and_cast_reticle,
-    detect_runtime_reticle,
-    RECAST_SEARCH_RADIUS_PX,
-    RouteRecast,
-    reacquire_nearby_fish,
     analyze_coastline,
     coastal_scene_motion,
     detect_fish_shadows,
     detect_ocean_side,
+    detect_runtime_reticle,
     extend_ocean_with_surf,
     extract_shore_features,
-    match_fish_shadow,
     match_shore_progress,
     normalize_fish_target_quality,
     plan_coastal_contour_2d,
+    reacquire_nearby_fish,
     resolve_coastal_cast_strategy,
     segment_coastal_scene,
     segment_open_ocean,
@@ -95,15 +83,6 @@ from maapetit.agent.coastal_vision import (
 )
 from maapetit.agent.daily.exploration import DialogueDetector
 from maapetit.agent.daily.runtime import Runtime
-from maapetit.agent import debug_hud, star_orders, video_annotations
-from maapetit.agent.game_view import DisplayProfile, horizontal_scale_of
-from maapetit.agent.network_recovery import (
-    NetworkFatal,
-    NetworkOk,
-    NetworkReconnectGuard,
-    NetworkRecovered,
-    NetworkStopped,
-)
 from maapetit.agent.fishing_shared import (
     CastCaught,
     CastDurationReached,
@@ -112,16 +91,13 @@ from maapetit.agent.fishing_shared import (
     CastNetworkFailed,
     CastNetworkRecovered,
     CastReelOutcome,
-    CastReelPolicy,
     CastStamina,
     CastStopped,
     FallbackEatBlocked,
     FallbackEatStopped,
     FallbackEatUnconfirmed,
     FishingEatMetrics,
-    FishingModeConfig,
     StaminaExhausted,
-    _never_expired,
     check_network_guard,
     ensure_stamina,
     fishing_summary_ending,
@@ -135,84 +111,84 @@ from maapetit.agent.fishing_stop import (
     parse_fishing_stop_policy,
 )
 from maapetit.agent.fishing_vision import (
-    MULTIPLAYER_VITALITY_EXHAUSTED_KEYWORDS,
     CENTER_TOAST_ROI,
+    MULTIPLAYER_VITALITY_EXHAUSTED_KEYWORDS,
     FishingVision,
     detect_incoming_call_popup,
     dismiss_fishing_blocking_popup,
-    has_fishing_blocking_popup_cue,
     ensure_fishing_rod_equipped,
     format_harvest_summary,
+    has_fishing_blocking_popup_cue,
     is_cast_line_active,
     is_idle_hud,
     radiant_screenshot_dir,
     recover_unknown_fishing_overlay,
     retract_cast_and_wait,
 )
-from maapetit.agent.stamina import FoodVision, dismiss_overeat_confirm
-from maapetit.agent.game_keys import Binding
+from maapetit.agent.game_keys import Binding as Binding
+from maapetit.agent.game_view import DisplayProfile, horizontal_scale_of
+from maapetit.agent.img_types import Frame
 from maapetit.agent.navigation import controller as _nav_ctrl
-from maapetit.agent.navigation.controller import ForegroundInput
 from maapetit.agent.navigation.map_return import return_to_coast_via_map
-from maapetit.agent.protocols import (
-    DialogueDetectorProtocol,
-    FishingVisionProtocol,
-    FoodVisionProtocol,
-    ForegroundInputProtocol,
-    RuntimeProtocol,
+from maapetit.agent.network_recovery import (
+    NetworkFatal,
+    NetworkOk,
+    NetworkReconnectGuard,
+    NetworkRecovered,
+    NetworkStopped,
 )
 from maapetit.agent.registration import agent_action
+from maapetit.agent.stamina import FoodVision, dismiss_overeat_confirm
 from maapetit.agent.task_control import active_clock, task_time
-from maapetit.agent.time_budget import TimeBudget, start_budget, stop_budget, timed, timed_fn
-
-
-from .coastal_patrol.steering import (
-    _hs_kwargs,
-    _cancel_fish_cooldown_s,
-    _VK_LSHIFT,
-    _LSHIFT_BINDING,
-    _SMOOTH_TURN_BACKOFF_S,
-    _DEFAULT_SMOOTH_TURN_CONFIG,
-    _next_quick_stall_streak,
-    _PxPerDegKwargs,
-    _tracker_px_per_deg_kwargs,
-    _safe_release_binding,
-    _ahead_corridor_water_ratio,
-    _curved_forward_progress_px,
-    _ahead_horizon_ocean_ratio,
-    _safe_is_sprinting,
-    _VALID_PATROL_PROFILES,
-    _normalize_patrol_profile,
-    _should_patrol_sprint,
-    _patrol_steer_step,
-    _contour_2d_steer_step,
-    _INLAND_NUDGE_COOLDOWN_S,
-    _INLAND_NUDGE_MIN_OCEAN_RATIO,
-    _CONTOUR_2D_NUDGE_MIN_OCEAN_RATIO,
-    _CONTOUR_2D_LAND_DEADEND_DIST_PX,
-    _PIER_RETURN_CLEAR_FOOT_MARGIN_PX,
-    _is_pier_in_side_front,
-    _ocean_scan_ratio,
-    _rewind_scan_steps,
-    _pier_return_shoreline_reacquired,
-    _select_inland_nudge_budget,
-    _should_contour_2d_sprint,
-    _apply_concave_bay_steering,
-    _ensure_patrol_sprint,
-    _PatrolSprintSync,
+from maapetit.agent.time_budget import (
+    TimeBudget,
+    start_budget,
+    stop_budget,
+    timed,
+    timed_fn,
 )
+
+from .coastal_patrol import casting, movement, pier, recovery, scan, turn
 from .coastal_patrol.state import (
-    _NoopSampleCollector,
+    _COASTAL_MODE_CONFIG,
     CastStats,
-    _WalkClock,
-    _COASTAL_CAST_REEL_POLICY,
     _AimCancelled,
     _CastLoopStop,
     _CastTargetLost,
-    _COASTAL_MODE_CONFIG,
+    _NoopSampleCollector,
+    _WalkClock,
 )
-from .coastal_patrol.telemetry import _build_coastal_tracker_meta, _build_coastal_telemetry_extra
-from .coastal_patrol import casting, movement, scan, turn, pier, recovery
+from .coastal_patrol.steering import (
+    _SMOOTH_TURN_BACKOFF_S,
+    _ahead_corridor_water_ratio,
+    _ahead_horizon_ocean_ratio,
+    _apply_concave_bay_steering,
+    _cancel_fish_cooldown_s,
+    _contour_2d_steer_step,
+    _curved_forward_progress_px,
+    _hs_kwargs,
+    _is_pier_in_side_front,
+    _next_quick_stall_streak,
+    _normalize_patrol_profile,
+    _patrol_steer_step,
+    _PatrolSprintSync,
+    _safe_is_sprinting,
+    _safe_release_binding,
+    _select_inland_nudge_budget,
+    _should_contour_2d_sprint,
+    _should_patrol_sprint,
+    _tracker_px_per_deg_kwargs,
+)
+from .coastal_patrol.steering import _ensure_patrol_sprint as _ensure_patrol_sprint
+from .coastal_patrol.steering import _ocean_scan_ratio as _ocean_scan_ratio
+from .coastal_patrol.steering import (
+    _pier_return_shoreline_reacquired as _pier_return_shoreline_reacquired,
+)
+from .coastal_patrol.steering import _rewind_scan_steps as _rewind_scan_steps
+from .coastal_patrol.telemetry import (
+    _build_coastal_telemetry_extra,
+    _build_coastal_tracker_meta,
+)
 
 
 @dataclass(frozen=True)
