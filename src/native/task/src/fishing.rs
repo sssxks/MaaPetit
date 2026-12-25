@@ -9,8 +9,66 @@ pub enum ReelAction {
     Timeout,
 }
 
+/// A release is executed by the host, which must check for idle UI before pressing again.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Pull {
+    Hold,
+    RedEntry,
+    RedPulse,
+    Heartbeat,
+}
+
+#[derive(Default)]
+pub struct Tension {
+    active: bool,
+    last_red: Option<f64>,
+    events: u32,
+}
+
+impl Tension {
+    pub fn events(&self) -> u32 {
+        self.events
+    }
+    pub fn active(&self) -> bool {
+        self.active
+    }
+
+    pub fn clear(&mut self) {
+        self.active = false;
+    }
+
+    /// All times in seconds. Only sample after the hookset and while the reel is active.
+    pub fn sample(
+        &mut self,
+        now: f64,
+        red: bool,
+        held: f64,
+        pulse: f64,
+        heartbeat: Option<f64>,
+    ) -> Pull {
+        let entry = red && !self.active;
+        self.active = red;
+        if red {
+            if entry && self.last_red.is_none_or(|last| now - last >= 0.35) {
+                self.events += 1;
+            }
+            self.last_red = Some(now);
+            if entry && held >= 0.08 {
+                return Pull::RedEntry;
+            }
+            if held >= pulse {
+                return Pull::RedPulse;
+            }
+        } else if heartbeat.is_some_and(|limit| held >= limit) {
+            return Pull::Heartbeat;
+        }
+        Pull::Hold
+    }
+}
+
 #[derive(Default)]
 pub struct Reel {
+    tension: Tension,
     seen: bool,
     missing_since: Option<u64>,
 }
@@ -40,10 +98,22 @@ impl Reel {
         } else if elapsed >= 2_000 {
             return ReelAction::NoReel;
         }
-        match held {
-            true if red && since_input >= 180 => ReelAction::Rest,
-            false if since_input < 45 => ReelAction::Rest,
-            _ => ReelAction::Hold,
+        if !held {
+            return if since_input < 45 {
+                ReelAction::Rest
+            } else {
+                ReelAction::Hold
+            };
+        }
+        match self.tension.sample(
+            elapsed as f64 / 1000.,
+            red,
+            since_input as f64 / 1000.,
+            0.16,
+            None,
+        ) {
+            Pull::Hold => ReelAction::Hold,
+            _ => ReelAction::Rest,
         }
     }
 }
@@ -51,6 +121,21 @@ impl Reel {
 #[cfg(test)]
 mod tests {
     use super::{Reel, ReelAction::*};
+
+    #[test]
+    fn tension_entry_pulses_and_reentry_share_one_event() {
+        use super::{Pull::*, Tension};
+        let mut line = Tension::default();
+        assert_eq!(line.sample(1., true, 0.08, 0.16, None), RedEntry);
+        assert_eq!(line.sample(1.15, true, 0.10, 0.16, None), Hold);
+        assert_eq!(line.sample(1.21, true, 0.16, 0.16, None), RedPulse);
+        assert_eq!(line.sample(1.29, false, 0.48, 0.16, Some(0.48)), Heartbeat);
+        assert_eq!(line.sample(1.43, true, 0.09, 0.16, None), RedEntry);
+        assert_eq!(line.events(), 1);
+        line.clear();
+        assert_eq!(line.sample(2., true, 0.04, 0.04, None), RedPulse);
+        assert_eq!(line.events(), 2);
+    }
 
     #[test]
     fn pulse_only_under_tension() {
