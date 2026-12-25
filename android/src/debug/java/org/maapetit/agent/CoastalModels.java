@@ -19,6 +19,8 @@ import java.nio.FloatBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -92,12 +94,24 @@ public final class CoastalModels implements AutoCloseable {
     }
 
     public synchronized JSONObject detect(Bitmap frame) throws OrtException, JSONException {
+        Detection detection = detectTyped(frame);
+        JSONArray fish = new JSONArray();
+        for (Box box : detection.fish()) fish.put(box.json());
+        Reticle reticle = detection.reticle();
+        return new JSONObject().put("fish", fish)
+                .put("reticle", reticle == null ? JSONObject.NULL : reticle.json());
+    }
+
+    /** Boxes are nearest first. A missing reticle is null. */
+    record Detection(List<Box> fish, Reticle reticle) {}
+
+    synchronized Detection detectTyped(Bitmap frame) throws OrtException {
         if (closed) throw new IllegalStateException("CoastalModels closed");
         if (frame.getWidth() != 1280 || frame.getHeight() != 576)
             throw new IllegalArgumentException("Expected a 1280x576 frame");
         canvas.drawBitmap(frame, SOURCE, VIEW, filter);
         scene.getPixels(pixels, 0, W, 0, 0, W, H);
-        return new JSONObject().put("fish", detectFish()).put("reticle", detectReticle());
+        return new Detection(detectFish(), detectReticle());
     }
 
     private static int channel(int color, int shift) {
@@ -136,7 +150,7 @@ public final class CoastalModels implements AutoCloseable {
         return Math.max(0, Math.min(i, limit - 1));
     }
 
-    private record Box(float x, float y, float w, float h, float score, boolean gold) {
+    record Box(float x, float y, float w, float h, float score, boolean gold) {
         boolean overlaps(Box other) {
             float dx = Math.min(x + w, other.x + other.w) - Math.max(x, other.x);
             float dy = Math.min(y + h, other.y + other.h) - Math.max(y, other.y);
@@ -158,7 +172,7 @@ public final class CoastalModels implements AutoCloseable {
         }
     }
 
-    private JSONArray detectFish() throws OrtException, JSONException {
+    private List<Box> detectFish() throws OrtException {
         resize(fish, 0, 0);
         FloatBuffer output = fish.run();
         final int n = 5040; // [1, 6, 5040] center xy, width, height, normal and gold scores
@@ -184,12 +198,8 @@ public final class CoastalModels implements AutoCloseable {
         }
         // Apply the gold threshold and viewport limits after class-agnostic NMS.
         kept.sort(Comparator.comparingDouble(Box::distance));
-        JSONArray result = new JSONArray();
-        for (Box box : kept) {
-            if (box.gold && box.score < 0.35) continue;
-            if (box.cy() >= 65 && box.cy() <= 595) result.put(box.json());
-        }
-        return result;
+        kept.removeIf(box -> (box.gold && box.score < 0.35) || box.cy() < 65 || box.cy() > 595);
+        return Collections.unmodifiableList(kept);
     }
 
     private static final int TEMPLATE_WIDTH = 30, TEMPLATE_HEIGHT = 36;
@@ -348,7 +358,19 @@ public final class CoastalModels implements AutoCloseable {
         return false;
     }
 
-    private Object detectReticle() throws OrtException, JSONException {
+    enum State { MISS, HIT, RED }
+    enum Label { NONE, MISS, SOLID, RED }
+    private static final Label[] LABELS = Label.values();
+
+    record Reticle(int cx, int cy, State state, double score, Label label, double confidence) {
+        JSONObject json() throws JSONException {
+            return new JSONObject().put("cx", cx).put("cy", cy)
+                    .put("state", state.name().toLowerCase(Locale.ROOT)).put("score", score)
+                    .put("label", label.name().toLowerCase(Locale.ROOT)).put("confidence", confidence);
+        }
+    }
+
+    private Reticle detectReticle() throws OrtException {
         prepareReticle();
         int best = 0;
         Template matchTemplate = null;
@@ -371,14 +393,13 @@ public final class CoastalModels implements AutoCloseable {
         }
         if (matchTemplate != null) {
             int cx = best % W, cy = best / W + matchTemplate.offset;
-            String state = ringState(cx, cy, matchTemplate);
+            State state = ringState(cx, cy, matchTemplate);
             if (state != null || score >= 0.72) {
-                JSONObject result = classify(cx, cy, score, state, false);
+                Reticle result = classify(cx, cy, score, state, false);
                 if (result != null) return result;
             }
         }
-        JSONObject invalid = redReticle();
-        return invalid == null ? JSONObject.NULL : invalid;
+        return redReticle();
     }
 
     private static int point(double x, double y) {
@@ -393,7 +414,7 @@ public final class CoastalModels implements AutoCloseable {
         }
     }
 
-    private String ringState(int cx, int cy, Template template) {
+    private State ringState(int cx, int cy, Template template) {
         int offset = template.offset;
         double best = 0;
         int coverage = 0, transitions = 0;
@@ -438,39 +459,37 @@ public final class CoastalModels implements AutoCloseable {
                 if (v >= 200 && Math.min(r, Math.min(g, b)) * 255 >= v * 125) bright++;
             }
         return (coverage >= 42 && transitions <= 10) || (coverage >= 36 && transitions <= 6)
-                || (transitions <= 10 && bright >= 170 && median >= 65) ? "hit" : "miss";
+                || (transitions <= 10 && bright >= 170 && median >= 65) ? State.HIT : State.MISS;
     }
 
-    private JSONObject classify(int cx, int cy, double score, String state, boolean invalid)
-            throws OrtException, JSONException {
+    private Reticle classify(int cx, int cy, double score, State state, boolean invalid)
+            throws OrtException {
         resize(reticle, cx, cy);
         FloatBuffer logits = reticle.run();
-        if (logits.remaining() != 4) throw new IllegalStateException("Unexpected reticle_cls output");
-        int label = 0;
-        for (int i = 1; i < 4; i++) if (logits.get(i) > logits.get(label)) label = i;
+        if (logits.remaining() != LABELS.length) throw new IllegalStateException("Unexpected reticle_cls output");
+        int best = 0;
+        for (int i = 1; i < LABELS.length; i++) if (logits.get(i) > logits.get(best)) best = i;
         double sum = 0;
-        for (int i = 0; i < 4; i++) sum += Math.exp(logits.get(i) - logits.get(label));
+        for (int i = 0; i < LABELS.length; i++) sum += Math.exp(logits.get(i) - logits.get(best));
         double confidence = 1 / sum;
+        Label label = LABELS[best];
         if (invalid) {
-            if (label != 3 || confidence < 0.70) return null;
-            state = "red";
+            if (label != Label.RED || confidence < 0.70) return null;
+            state = State.RED;
         } else if (state == null) {
-            if (confidence < 0.85 || (label != 1 && label != 2)) return null;
-            state = label == 2 ? "hit" : "miss";
+            if (confidence < 0.85 || (label != Label.MISS && label != Label.SOLID)) return null;
+            state = label == Label.SOLID ? State.HIT : State.MISS;
         } else {
-            if (label == 0 && confidence >= 0.80) return null;
-            if (label == 1 && confidence >= 0.50) state = "miss";
-            if (label == 2 && confidence >= 0.72) state = "hit";
-            if (label == 3 && confidence >= 0.78) state = "red";
+            if (label == Label.NONE && confidence >= 0.80) return null;
+            if (label == Label.MISS && confidence >= 0.50) state = State.MISS;
+            if (label == Label.SOLID && confidence >= 0.72) state = State.HIT;
+            if (label == Label.RED && confidence >= 0.78) state = State.RED;
         }
-        return new JSONObject().put("cx", cx).put("cy", cy).put("state", state)
-                .put("score", state.equals("red") ? confidence : score)
-                .put("label", new String[]{"none", "miss", "solid", "red"}[label])
-                .put("confidence", confidence);
+        return new Reticle(cx, cy, state, state == State.RED ? confidence : score, label, confidence);
     }
 
     // Reuse the high-pass buffer as a flood-fill queue once white matching is done.
-    private JSONObject redReticle() throws OrtException, JSONException {
+    private Reticle redReticle() throws OrtException {
         int[] queue = highpass;
         boolean[] mask = red;
         for (int i = 0; i < mask.length; i++) ring[i] = mask[i] ? 1 : 0;
@@ -513,7 +532,7 @@ public final class CoastalModels implements AutoCloseable {
                 if (hits > 0) outer++;
             }
             if (outer >= 11 && inner <= 9) {
-                JSONObject result = classify(cx, cy, 0, null, true);
+                Reticle result = classify(cx, cy, 0, null, true);
                 if (result != null) return result;
             }
         }
