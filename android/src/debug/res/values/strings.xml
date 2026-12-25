@@ -1,14 +1,17 @@
 <resources>
     <string name="last_probe">上次识别　%1$s</string>
     <string name="last_cast">上次抛竿任务　%1$s</string>
+    <string name="last_patrol">上次近岸巡逻　%1$s</string>
+    <string name="last_unknown">上次运行　%1$s</string>
     <string name="interrupted">未收到结果，请检查游戏</string>
     <string name="brand">MaaPetit</string>
     <string name="coastal_title">海岸钓鱼</string>
     <string name="flower_entry">花田排阵  ›</string>
     <string name="last_run">上次运行</string>
-    <string name="coast_hint">先在岸边装备鱼竿，俯视水面。启动后将切回游戏，识别到鱼影才会抛竿。每次最多一竿，消耗游戏体力。</string>
+    <string name="coast_hint">先走到海岸边，装备鱼竿，面朝大海俯视水面。启动后会切回游戏，抛竿会消耗体力。切出游戏即可停止巡逻。</string>
     <string name="probe">只识别鱼影</string>
     <string name="cast">抛一竿</string>
+    <string name="patrol">近岸巡逻（最多 3 竿或 3 分钟）</string>
     <string name="connect">连接 Shizuku</string>
     <string name="start_service">请先启动 Shizuku，再返回此页</string>
     <string name="allow_service">请在 Shizuku 的授权应用中允许 MaaPetit</string>
