@@ -19,13 +19,52 @@ pub enum Intent {
     NotReady,
 }
 
+/// Two observations in the same normalized viewport. A different candidate
+/// starts a fresh pair. The caller decides how many missed frames to tolerate.
+#[derive(Default)]
+pub struct TargetLock {
+    pending: Option<[f32; 2]>,
+    missed: bool,
+}
+
+impl TargetLock {
+    pub fn observe(&mut self, point: [f32; 2]) -> bool {
+        self.missed = false;
+        if self
+            .pending
+            .take()
+            .is_some_and(|old| (point[0] - old[0]).hypot(point[1] - old[1]) < 0.12)
+        {
+            return true;
+        }
+        self.pending = Some(point);
+        false
+    }
+
+    pub fn pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub fn miss(&mut self) {
+        if self.missed {
+            self.reset();
+        } else {
+            self.missed = self.pending();
+        }
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
 #[derive(Default)]
 pub struct Patrol {
     reverse: bool,
     recovering: bool,
     misses: u8,
     turns: u8,
-    target: Option<[f32; 2]>,
+    target: TargetLock,
     leave_spot: bool,
 }
 
@@ -38,11 +77,12 @@ impl Patrol {
         stalled: bool,
     ) -> Intent {
         use Intent::*;
-        let previous = self.target.take();
         if !ready {
+            self.target.reset();
             return NotReady;
         }
         let Some(shore) = shore else {
+            self.target.reset();
             self.misses = self.misses.saturating_add(1);
             return if self.misses < 3 { Observe } else { LostCoast };
         };
@@ -50,6 +90,7 @@ impl Patrol {
         let [x, y] = shore.normal;
         let angle = x.atan2(-y).to_degrees();
         if angle.abs() > 42. {
+            self.target.reset();
             self.turns = self.turns.saturating_add(1);
             return if self.turns > 4 {
                 Blocked
@@ -61,15 +102,13 @@ impl Patrol {
         if !self.leave_spot
             && let Some(point) = fish
         {
-            if let Some(old) = previous
-                && (point[0] - old[0]).hypot(point[1] - old[1]) < 0.12
-            {
+            if self.target.observe(point) {
                 self.leave_spot = true;
                 return Cast(point);
             }
-            self.target = Some(point);
             return Observe;
         }
+        self.target.reset();
         if stalled || shore.pier {
             if self.recovering {
                 return Blocked;
@@ -97,6 +136,23 @@ impl Patrol {
 #[cfg(test)]
 mod tests {
     use super::{Intent::*, *};
+    #[test]
+    fn switching_targets_restarts_confirmation_even_after_a_grace_frame() {
+        let mut lock = TargetLock::default();
+        assert!(!lock.observe([0.2, 0.4]));
+        lock.miss();
+        assert!(!lock.observe([0.7, 0.4]));
+        lock.miss();
+        assert!(lock.observe([0.72, 0.41]));
+        assert!(!lock.pending());
+        assert!(!lock.observe([0.7, 0.4]));
+        lock.miss();
+        lock.miss();
+        assert!(!lock.observe([0.7, 0.4]));
+        lock.reset();
+        assert!(!lock.pending());
+    }
+
     fn coast() -> Option<Shore> {
         Some(Shore {
             normal: [0., -1.],
