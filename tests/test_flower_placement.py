@@ -58,6 +58,17 @@ def test_inventory_assets_and_card_recognition():
     assert vision.stacks(np.zeros((720, 1280, 3), np.uint8)) == []
 
 
+@pytest.mark.parametrize("quantity", [1, 10, 31, 123, 999])
+def test_quantity_uses_right_aligned_digits_and_rejects_a_shifted_suffix(quantity):
+    vision = FlowerVision()
+    tile = np.zeros((80, 80, 3), np.uint8)
+    for i, digit in enumerate(reversed(str(quantity))):
+        sample = vision.ui["digits"][np.flatnonzero(vision.ui["labels"] == int(digit))[0]]
+        tile[58:70, 59-i*9:67-i*9] = np.stack([sample-8, sample, sample+7], axis=2)
+    assert vision.digits.count(tile) == quantity
+    assert vision.digits.count(np.roll(tile, -7, axis=1)) is None
+
+
 def test_inventory_matches_every_bud_and_bloom_in_the_atlas():
     vision = FlowerVision()
     frame = inventory_page(35, icons=[0])
@@ -2669,7 +2680,7 @@ def test_pickup_uses_content_width_and_measured_card_bounds(monkeypatch):
     frame[610:690, :56] = (75, 83, 90)
     vision = FlowerVision(horizontal_scale=.7)
     monkeypatch.setattr(vision, "atlas", SimpleNamespace(identify=lambda _: 0))
-    monkeypatch.setattr(vision, "_count", lambda _: 1)
+    monkeypatch.setattr(vision, "digits", SimpleNamespace(count=lambda _: 1))
     source, = vision.stacks(frame)
     assert source.card_size == (56, 80)
     run = preview_fixture()

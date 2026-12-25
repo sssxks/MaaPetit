@@ -42,6 +42,18 @@ impl Patch {
         })
     }
 
+    fn card(py: Python<'_>, tile: PyBuffer<u8>) -> PyResult<Self> {
+        if tile.shape() != [80, 80, 3] {
+            return Err(PyValueError::new_err("expected an 80×80×3 BGR card"));
+        }
+        Ok(Self {
+            width: 80,
+            height: 80,
+            pixels: tile.to_vec(py)?,
+            origin: (0, 0),
+        })
+    }
+
     fn local(&self, p: Point) -> Point {
         (
             p.0.saturating_sub(self.origin.0),
@@ -80,16 +92,35 @@ impl FlowerAtlas {
     }
 
     fn identify(&self, py: Python<'_>, tile: PyBuffer<u8>) -> PyResult<Option<usize>> {
-        if tile.shape() != [80, 80, 3] {
-            return Err(PyValueError::new_err("expected an 80×80×3 BGR card"));
-        }
-        let image = Patch {
-            width: 80,
-            height: 80,
-            pixels: tile.to_vec(py)?,
-            origin: (0, 0),
-        };
+        let image = Patch::card(py, tile)?;
         Ok(py.detach(|| self.0.identify(&image)))
+    }
+}
+
+#[pyclass(frozen, module = "maapetit._native")]
+struct FlowerDigits(petit_flower::digits::Digits);
+
+#[pymethods]
+impl FlowerDigits {
+    #[new]
+    fn new(py: Python<'_>, digits: PyBuffer<u8>, labels: PyBuffer<i32>) -> PyResult<Self> {
+        if !matches!(digits.shape(), [_, 12, 8]) || labels.dimensions() != 1 {
+            return Err(PyValueError::new_err(
+                "expected N×12×8 digit masks and N labels",
+            ));
+        }
+        let labels = labels
+            .to_vec(py)?
+            .into_iter()
+            .map(u8::try_from)
+            .collect::<Result<Vec<_>, _>>()?;
+        petit_flower::digits::Digits::new(&digits.to_vec(py)?, &labels)
+            .map(Self)
+            .map_err(PyValueError::new_err)
+    }
+
+    fn count(&self, py: Python<'_>, tile: PyBuffer<u8>) -> PyResult<Option<u32>> {
+        Ok(self.0.count(&Patch::card(py, tile)?))
     }
 }
 
@@ -124,6 +155,7 @@ fn drop_visible(
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<FlowerAtlas>()?;
+    m.add_class::<FlowerDigits>()?;
     m.add("BOTTOM_SHADE_Y", flower::BOTTOM_SHADE_Y)?;
     m.add_function(wrap_pyfunction!(preview_center, m)?)?;
     m.add_function(wrap_pyfunction!(drop_visible, m)?)

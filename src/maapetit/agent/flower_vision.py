@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 
 from maapetit._native import (
-    FlowerAtlas, BOTTOM_SHADE_Y as BOTTOM_SHADE_Y, Grid as Grid, drop_visible as drop_visible,
+    FlowerAtlas, FlowerDigits, BOTTOM_SHADE_Y as BOTTOM_SHADE_Y, Grid as Grid, drop_visible as drop_visible,
     preview_center as preview_center,
 )
 from maapetit.agent import video_annotations
@@ -166,6 +166,7 @@ class FlowerVision:
         self.sx = horizontal_scale
         with np.load(DATA / "flower_ui.npz") as ui:
             self.ui = dict(ui)
+            self.digits = FlowerDigits(self.ui["digits"], self.ui["labels"])
         with np.load(DATA / "flower_inventory.npz") as atlas:
             self.names = atlas["names"].tolist()
             self.atlas = FlowerAtlas(atlas["icons"])
@@ -353,26 +354,8 @@ class FlowerVision:
             if match is not None:
                 x, y, w, h = box
                 result.append(Stack(self.names[match//2], match % 2 == 0,
-                                    self._count(tile), (x+w//2, y+h//2), (w, h)))
+                                    self.digits.count(tile), (x+w//2, y+h//2), (w, h)))
         return result
-
-    def _count(self, tile) -> int | None:
-        roi = tile[55:73, 34:73]
-        mask = _mask(roi, (126, 143, 149), (186, 206, 215))
-        boxes = [(x, y, w, h) for x, y, w, h in _rects(mask) if 9 <= h <= 15]
-        # A 1 is narrower and can sit half a pixel left of 27 on wide cards (e.g. 31).
-        if not boxes or not 26 <= boxes[-1][0]+boxes[-1][2]/2 <= 32:
-            return None
-        number = 0
-        for x, y, w, h in boxes:
-            digit = cv2.resize(roi[y:y+h, x:x+w, 1], (8, 12), interpolation=cv2.INTER_AREA)
-            errors = np.abs(self.ui["digits"].astype(np.int16) - digit).mean(axis=(1, 2))
-            idx = int(errors.argmin())
-            other = errors[self.ui["labels"] != self.ui["labels"][idx]]
-            if errors[idx] > 22 or other.min() - errors[idx] < 2:
-                return None
-            number = number * 10 + int(self.ui["labels"][idx])
-        return number or None
 
 
 @lru_cache(maxsize=2)
