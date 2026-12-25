@@ -17,6 +17,12 @@ impl TargetLock {
         self.0.pending()
     }
 
+    fn select(&self, points: Vec<[f32; 2]>) -> PyResult<usize> {
+        self.0
+            .select(&points)
+            .ok_or_else(|| PyValueError::new_err("no candidates"))
+    }
+
     fn observe(&mut self, x: f32, y: f32) -> bool {
         self.0.observe(x, y)
     }

@@ -1296,16 +1296,24 @@ class CoastalFishingAction(CustomAction):
                         else:
                             closer = range_retry.observe(castable, walk_clock.elapsed)
                             castable = [closer] if closer is not None else []
-                    video_annotations.publish_fish(raw_fishes, castable[0] if castable else None, eligible=castable)
-                    if castable:
+                    selected = 0
+                    if target_lock.pending and len(castable) > 1:
+                        selected = target_lock.select([(f.cx, f.cy) for f in castable])
+                    candidate = castable[selected] if castable else None
+                    video_annotations.publish_fish(raw_fishes, candidate, eligible=castable)
+                    if candidate is not None:
                         video_annotations.publish("path", ())
                         _sync_sprint(frame, now, want=False)
-                        best_fish = castable[0]
+                        best_fish = candidate
+                        close = best_fish.cy >= 180.0 or best_fish.dist_to_player <= 400.0
+                        confirmed = close and target_lock.observe(best_fish.cx, best_fish.cy)
+                        if not close:
+                            target_lock.miss()
                         debug_hud.update_fishing(
                             mode="coastal",
                             phase="fish_spotted",
                             phase_label="发现鱼影",
-                            detail=f"候选鱼影 ({int(best_fish.cx)},{int(best_fish.cy)}) 距 {int(best_fish.dist_to_player)}px · 确认 {int(target_lock.pending) + 1}/2",
+                            detail=f"候选鱼影 ({int(best_fish.cx)},{int(best_fish.cy)}) 距 {int(best_fish.dist_to_player)}px · 确认 {2 if confirmed else int(close)}/2",
                             cast_no=stats.casts,
                             catches=catches,
                             clear_timer=True,
@@ -1321,8 +1329,7 @@ class CoastalFishingAction(CustomAction):
                             },
                         )
                         # If fish is still far ahead near top of screen, keep walking closer first.
-                        if best_fish.cy >= 180.0 or best_fish.dist_to_player <= 400.0:
-                            confirmed = target_lock.observe(best_fish.cx, best_fish.cy)
+                        if close:
                             if not confirmed:
                                 # Stop walking on the first close sighting so momentum & steering
                                 # don't carry the player past the fish before frame 2 confirms it.
