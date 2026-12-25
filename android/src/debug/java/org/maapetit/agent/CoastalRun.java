@@ -193,6 +193,7 @@ public final class CoastalRun extends Instrumentation {
                         return switch (action) {
                             case NOT_READY -> "鱼竿未就绪";
                             case NO_FISH -> "未发现鱼影";
+                            case CANCELLED -> "鱼竿已收回，未等到咬钩";
                             case NO_BITE -> "未等到咬钩，请检查鱼竿";
                             case NO_REEL, FINISHED -> "已提竿，渔获待确认";
                             default -> "收线超时，请检查鱼竿";

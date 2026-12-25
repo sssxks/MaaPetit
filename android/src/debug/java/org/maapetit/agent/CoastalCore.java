@@ -24,7 +24,7 @@ final class CoastalCore implements AutoCloseable {
     static final int READY = 1, BITE = 2, REEL = 4, RED = 8, FISH = 16, HIT = 32;
     enum Action {
         AIM, ADJUST, RELEASE, WAIT, HOLD, REST,
-        NOT_READY, NO_FISH, NO_BITE, NO_REEL, FINISHED, TIMEOUT
+        NOT_READY, NO_FISH, NO_BITE, NO_REEL, FINISHED, TIMEOUT, CANCELLED
     }
     private static final Agent AGENT = Native.load("petit_agent", Agent.class);
     private final int[] pixels = new int[1280 * 576];

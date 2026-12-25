@@ -1,5 +1,60 @@
-//! One hooked fish. The adapter owns the input clock and the final catch evidence.
+//! Waiting for a bite and landing one fish. The adapter owns the input clock and the final catch evidence.
 //! A disappearing reel can mean either a catch or an escape.
+
+/// The idle tool HUD can linger briefly after release. Three later idle frames
+/// indicate a cancelled cast. A bite on the same frame always takes precedence.
+pub struct BiteWait {
+    timeout_s: f64,
+    idle_frames: u8,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum BiteAction {
+    Wait,
+    Hook,
+    Cancelled,
+    Timeout,
+}
+
+impl BiteWait {
+    pub fn new(timeout_s: f64) -> Self {
+        Self {
+            timeout_s,
+            idle_frames: 0,
+        }
+    }
+
+    pub fn idle_frames(&self) -> u8 {
+        self.idle_frames
+    }
+
+    pub fn reset_idle(&mut self) {
+        self.idle_frames = 0;
+    }
+
+    pub fn check_idle(&self, elapsed_s: f64) -> bool {
+        elapsed_s >= 1.8 && elapsed_s < self.timeout_s
+    }
+
+    pub fn step(&mut self, elapsed_s: f64, bite: bool, idle: bool) -> BiteAction {
+        if elapsed_s >= self.timeout_s {
+            return BiteAction::Timeout;
+        }
+        if bite {
+            return BiteAction::Hook;
+        }
+        if idle && self.check_idle(elapsed_s) {
+            self.idle_frames = self.idle_frames.saturating_add(1);
+            if self.idle_frames >= 3 {
+                return BiteAction::Cancelled;
+            }
+        } else {
+            self.reset_idle();
+        }
+        BiteAction::Wait
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum ReelAction {
     Hold,
@@ -166,6 +221,24 @@ impl Reel {
 #[cfg(test)]
 mod tests {
     use super::{Reel, ReelAction::*};
+
+    #[test]
+    fn idle_after_cast_is_interruptible_until_third_frame() {
+        use super::{
+            BiteAction::{Hook, Timeout, Wait},
+            BiteWait,
+        };
+        let mut wait = BiteWait::new(10.);
+        for time in [0.3, 0.8, 1.79, 1.8, 1.9] {
+            assert_eq!(wait.step(time, false, true), Wait);
+        }
+        assert_eq!(wait.step(2., false, false), Wait);
+        assert_eq!(wait.step(2.1, false, true), Wait);
+        assert_eq!(wait.step(2.2, false, true), Wait);
+        assert_eq!(wait.step(2.3, true, true), Hook);
+        let mut wait = BiteWait::new(10.);
+        assert_eq!(wait.step(10., true, false), Timeout);
+    }
 
     #[test]
     fn tension_entry_pulses_and_reentry_share_one_event() {

@@ -500,6 +500,15 @@ class FishingSharedTests(unittest.TestCase):
             )
         self.assertEqual(esc, fs.BiteEscaped(frame="f2"))
 
+    def test_bite_captured_at_deadline_does_not_hook(self) -> None:
+        vision = SimpleNamespace(detect_bite=lambda _frame: SimpleNamespace(scale=1.0))
+        with patch.object(fs.task_time, "monotonic", side_effect=[0.0, 0.9, 1.0]):
+            result = fs.wait_for_bite(
+                _FakeRuntime(["late"]), _FakeAdapter(), vision, SimpleNamespace(), _FakeFoodVision(),
+                initial_frame="start", bite_timeout=1.0,
+            )
+        self.assertIsInstance(result, fs.BiteTimeout)
+
     def test_wait_for_bite_tab_return_stamina_and_network_guard(self) -> None:
         vision = SimpleNamespace(
             tool_tab_ready=True,

@@ -117,6 +117,9 @@ class Cast:
                     elif action == "hold" and hooked is None:
                         hooked = changed
                         print("咬钩", flush=True)
+                elif action == "cancelled":
+                    print("鱼竿已收回，未等到咬钩")
+                    return
                 elif action == "no_bite":
                     print("等待咬钩超时，请检查是否需要手动收竿")
                     return

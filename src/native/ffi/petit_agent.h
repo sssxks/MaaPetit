@@ -45,7 +45,7 @@ typedef struct petit_cast petit_cast;
 enum petit_cast_action {
     PETIT_AIM, PETIT_ADJUST, PETIT_RELEASE, PETIT_WAIT, PETIT_HOLD, PETIT_REST,
     PETIT_NOT_READY, PETIT_NO_FISH, PETIT_NO_BITE, PETIT_NO_REEL,
-    PETIT_FINISHED, PETIT_TIMEOUT
+    PETIT_FINISHED, PETIT_TIMEOUT, PETIT_CANCELLED
 };
 petit_cast *maapetit_cast_new_v1(void);
 int32_t maapetit_cast_step_v1(petit_cast *cast, uint64_t now_ms, uint32_t flags,

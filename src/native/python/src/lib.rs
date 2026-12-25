@@ -67,6 +67,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "RED_RELEASE_S",
         petit_task::fishing::RELEASE_MS as f64 / 1000.,
     )?;
+    m.add_class::<fishing::BiteWait>()?;
     m.add_class::<fishing::FishingReel>()?;
     m.add_class::<fishing::FishingHud>()?;
     m.add_class::<fishing::FishingCast>()?;

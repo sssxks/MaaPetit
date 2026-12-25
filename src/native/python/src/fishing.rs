@@ -78,6 +78,7 @@ impl FishingCast {
             Action::NotReady => "not_ready",
             Action::NoFish => "no_fish",
             Action::NoBite => "no_bite",
+            Action::Cancelled => "cancelled",
             Action::NoReel => "no_reel",
             Action::Finished => "finished",
             Action::Timeout => "timeout",
@@ -136,6 +137,40 @@ impl FishingReel {
             Pull::RedEntry => "entry",
             Pull::RedPulse => "pulse",
             Pull::Heartbeat => "heartbeat",
+        }
+    }
+}
+
+#[pyclass]
+pub struct BiteWait(petit_task::fishing::BiteWait);
+
+#[pymethods]
+impl BiteWait {
+    #[new]
+    fn new(timeout_s: f64) -> Self {
+        Self(petit_task::fishing::BiteWait::new(timeout_s))
+    }
+
+    #[getter]
+    fn idle_frames(&self) -> u8 {
+        self.0.idle_frames()
+    }
+
+    fn reset_idle(&mut self) {
+        self.0.reset_idle();
+    }
+
+    fn check_idle(&self, elapsed_s: f64) -> bool {
+        self.0.check_idle(elapsed_s)
+    }
+
+    fn step(&mut self, elapsed_s: f64, bite: bool, idle: bool) -> &'static str {
+        use petit_task::fishing::BiteAction;
+        match self.0.step(elapsed_s, bite, idle) {
+            BiteAction::Wait => "wait",
+            BiteAction::Hook => "hook",
+            BiteAction::Cancelled => "cancelled",
+            BiteAction::Timeout => "timeout",
         }
     }
 }

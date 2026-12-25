@@ -163,6 +163,7 @@ pub unsafe extern "C" fn maapetit_cast_step_v1(
         Action::NoReel => 9,
         Action::Finished => 10,
         Action::Timeout => 11,
+        Action::Cancelled => 12,
     }
 }
 

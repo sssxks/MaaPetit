@@ -1,5 +1,5 @@
 //! One cast, using observations from a game adapter. The host owns input and time.
-use crate::fishing::{Reel, ReelAction};
+use crate::fishing::{BiteAction, BiteWait, Reel, ReelAction};
 
 #[derive(Default)]
 pub struct Observation {
@@ -22,6 +22,7 @@ pub enum Action {
     NotReady,
     NoFish,
     NoBite,
+    Cancelled,
     NoReel,
     Finished,
     Timeout,
@@ -37,6 +38,7 @@ pub enum Cast {
     },
     Waiting {
         start: u64,
+        wait: BiteWait,
     },
     Reeling {
         start: u64,
@@ -70,19 +72,23 @@ impl Cast {
             }
             Self::Aiming { start, attempts } => {
                 if obs.hit || *attempts >= 9 || now.saturating_sub(*start) >= 7000 {
-                    *self = Self::Waiting { start: now };
+                    *self = Self::Waiting {
+                        start: now,
+                        wait: BiteWait::new(24.),
+                    };
                     Action::Release
                 } else {
                     *attempts += 1;
                     Action::Adjust
                 }
             }
-            Self::Waiting { start } => {
-                if now.saturating_sub(*start) >= 24_000 {
-                    return self.stop(Action::NoBite);
-                }
-                if !obs.bite {
-                    return Action::Wait;
+            Self::Waiting { start, wait } => {
+                let elapsed_s = now.saturating_sub(*start) as f64 / 1000.;
+                match wait.step(elapsed_s, obs.bite, obs.ready) {
+                    BiteAction::Timeout => return self.stop(Action::NoBite),
+                    BiteAction::Cancelled => return self.stop(Action::Cancelled),
+                    BiteAction::Wait => return Action::Wait,
+                    BiteAction::Hook => {}
                 }
                 *self = Self::Reeling {
                     start: now,

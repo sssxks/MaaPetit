@@ -105,6 +105,15 @@ def test_capture_failure_releases_touch(game, hooked):
     )
 
 
+def test_idle_after_cast_stops_before_stale_bite(game, capsys):
+    ready = frame(ready=True)
+    game.read.side_effect = [ready, ready, frame(), ready, ready, ready, frame(bite=True)]
+    game.clock.side_effect = [0, 0, 1200, 1200, 3000, 3100, 3200]
+    game.cast.run(True, None)
+    assert [c.args[0][-3] for c in game.send.call_args_list] == ["DOWN", "UP"]
+    assert "鱼竿已收回" in capsys.readouterr().out
+
+
 def test_late_bite_does_not_press_again(game, tmp_path, capsys):
     ready = frame(ready=True)
     game.read.side_effect = [ready, ready, frame(), frame(bite=True)]

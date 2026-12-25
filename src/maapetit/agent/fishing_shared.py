@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, assert_never
 
+from maapetit._native import BiteWait
 from maapetit.agent import debug_hud, fishing_vision as _fv
 from maapetit.agent.client_events import CatchTiming, confirmed, trace_now
 from maapetit.agent.fishing_bite import BiteProbe
@@ -516,9 +517,10 @@ def wait_for_bite(
     gate never triggers a reel and leaves the vision-driven escape check
     untouched; `check_escape` still wins when both would retract.
     """
-    bite_deadline = task_time.monotonic() + bite_timeout
     bite_start = task_time.monotonic()
-    tab_return_streak = occluded_hud_streak = 0
+    bite_deadline = bite_start + bite_timeout
+    wait = BiteWait(bite_timeout)
+    occluded_hud_streak = 0
     last_popup_check_at = last_net_check_at = bite_start
     frame = initial_frame
     dismiss_overlay = make_overlay_dismisser(runtime)
@@ -557,7 +559,10 @@ def wait_for_bite(
                 return early_net
 
         hit = vision.detect_bite(frame) if bite_probe is None else bite_probe.detect(vision, frame, now_b)
+        elapsed = now_b - bite_start
         if hit is not None:
+            if wait.step(elapsed, True, False) != "hook":
+                break
             if debug_hud.is_active():
                 cc_v = float(getattr(hit, "cc_score", 0.0) or 0.0)
                 sq_v = float(getattr(hit, "sq_score", 0.0) or 0.0)
@@ -608,49 +613,50 @@ def wait_for_bite(
                 cleared, after_pop = _fv.dismiss_fishing_blocking_popup(runtime, frame)
                 occluded_hud_streak = 0
                 if cleared:
-                    tab_return_streak = 0
+                    wait.reset_idle()
                     reset_escape()
                     frame = after_pop
                     continue
                 last_popup_check_at = now_b + 3.8
 
-        if vision.tool_tab_ready and (now_b - bite_start) >= 1.8:
-            if vision.is_tool_visible(frame):
-                tab_return_streak += 1
-                if tab_return_streak >= 3:
-                    if network_guard is not None:
-                        tab_net = check_network_guard(
-                            network_guard,
-                            runtime,
-                            frame,
-                            vision,
-                            adapter,
-                            dismiss_overlay_fn=dismiss_overlay,
-                        )
-                        early_tab = _map_network_outcome(tab_net, frame)
-                        if early_tab is not None:
-                            return early_tab
-                    if vision.rod_action_ready and not vision.is_fishing_rod_equipped(frame):
-                        cleared_tab, _ = _fv.dismiss_fishing_blocking_popup(runtime, frame)
-                        if cleared_tab:
-                            tab_return_streak = occluded_hud_streak = 0
-                            continue
-                    cancelled_by_stamina = (
-                        is_zero_hunger(food_vision, frame)
-                        or runtime.find_text(
-                            NO_STAMINA_KEYWORDS, roi=CENTER_TOAST_ROI, frame=frame, ignore_case=True
-                        )
-                        is not None
-                    )
-                    if runtime.stopped:
-                        return BiteStopped()
-                    if duration_expired_fn():
-                        return BiteDurationReached(frame=frame, cast_cancelled=True)
-                    if cancelled_by_stamina:
-                        return BiteStamina(frame=frame)
-                    return BiteCancelled(frame=frame)
-            else:
-                tab_return_streak = 0
+        # Ignore frames consumed by passive input or popup recovery.
+        idle = wait.check_idle(elapsed) and vision.tool_tab_ready and vision.is_tool_visible(frame)
+        decision = wait.step(elapsed, False, idle)
+        if decision == "timeout":
+            break
+        if decision == "cancelled":
+            if network_guard is not None:
+                tab_net = check_network_guard(
+                    network_guard,
+                    runtime,
+                    frame,
+                    vision,
+                    adapter,
+                    dismiss_overlay_fn=dismiss_overlay,
+                )
+                early_tab = _map_network_outcome(tab_net, frame)
+                if early_tab is not None:
+                    return early_tab
+            if vision.rod_action_ready and not vision.is_fishing_rod_equipped(frame):
+                cleared_tab, _ = _fv.dismiss_fishing_blocking_popup(runtime, frame)
+                if cleared_tab:
+                    wait.reset_idle()
+                    occluded_hud_streak = 0
+                    continue
+            cancelled_by_stamina = (
+                is_zero_hunger(food_vision, frame)
+                or runtime.find_text(
+                    NO_STAMINA_KEYWORDS, roi=CENTER_TOAST_ROI, frame=frame, ignore_case=True
+                )
+                is not None
+            )
+            if runtime.stopped:
+                return BiteStopped()
+            if duration_expired_fn():
+                return BiteDurationReached(frame=frame, cast_cancelled=True)
+            if cancelled_by_stamina:
+                return BiteStamina(frame=frame)
+            return BiteCancelled(frame=frame)
 
         knock_silent: float | None = None
         knock_protects_visual = False
@@ -727,7 +733,7 @@ def wait_for_bite(
                 bite={
                     "elapsed_s": max(0.0, now_b - bite_start),
                     "timeout_s": bite_timeout,
-                    "tab_streak": tab_return_streak,
+                    "tab_streak": wait.idle_frames,
                     "hit": False,
                 },
             )
