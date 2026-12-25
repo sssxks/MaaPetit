@@ -10,6 +10,21 @@ RED_RELEASE_S: float
 def patrol_landmark_progress(
     observation: tuple[bool, int, float, float, float], walked_s: float, legacy: bool, warned: bool
 ) -> Literal["check", "warn", "turn"]: ...
+def patrol_shoreline_turn(
+    ocean_left: bool, error_px: float, previous_px: float, *, legacy: bool = ...,
+    front_ocean_ratio: float = ..., corridor_ratio: float = ...,
+    ahead_x_px: float | None = ..., side_x_px: float | None = ...,
+) -> tuple[float, bool, bool, int]: ...
+def patrol_contour_turn(ocean_left: bool, bearing_deg: float, previous_deg: float) -> tuple[bool, bool, int]: ...
+def patrol_nudge_budget(
+    contour: bool, repeated_stall: bool, since_nudge_s: float, cooldown_s: float,
+    ocean_ratio: float, corridor_ratio: float, shore_distance_px: float | None,
+) -> tuple[int, float]: ...
+def patrol_sprint(
+    *, ocean_ratio: float, corridor_ratio: float, straight_ticks: int, running: bool, can_run: bool,
+    pier_seen: bool = ..., bypassing_pier: bool = ..., always: bool = ..., error_px: float | None = ...,
+    contour: tuple[float, float, float] | None = ..., includes_current: bool = ...,
+) -> tuple[int, bool]: ...
 def patrol_motion_stall(previous: int, motion: float, coast_ahead: bool, following_pier: bool) -> tuple[int, bool]: ...
 
 def match_fish_shadow(

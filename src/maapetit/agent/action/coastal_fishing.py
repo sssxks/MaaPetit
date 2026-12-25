@@ -34,7 +34,7 @@ from typing import assert_never
 
 from maa.custom_action import CustomAction
 
-from maapetit._native import patrol_landmark_progress, patrol_motion_stall
+from maapetit._native import patrol_landmark_progress, patrol_motion_stall, patrol_shoreline_turn, patrol_sprint
 from maapetit._native import TargetLock
 from maapetit.agent import debug_hud, star_orders, video_annotations
 from maapetit.agent.action.auto_recovery import (
@@ -152,7 +152,7 @@ from .coastal_patrol.steering import (
     _SMOOTH_TURN_BACKOFF_S,
     _ahead_corridor_water_ratio,
     _ahead_horizon_ocean_ratio,
-    _apply_concave_bay_steering,
+    _apply_concave_bay_steering as _apply_concave_bay_steering,
     _cancel_fish_cooldown_s,
     _contour_2d_steer_step,
     _curved_forward_progress_px as _curved_forward_progress_px,
@@ -161,15 +161,15 @@ from .coastal_patrol.steering import (
     _next_quick_stall_streak,
     _normalize_patrol_profile,
     _ocean_scan_ratio,
-    _patrol_steer_step,
+    _patrol_steer_step as _patrol_steer_step,
     _PatrolSprintSync,
     _pier_return_shoreline_reacquired,
     _rewind_scan_steps,
     _safe_is_sprinting,
     _safe_release_binding,
     _select_inland_nudge_budget,
-    _should_contour_2d_sprint,
-    _should_patrol_sprint,
+    _should_contour_2d_sprint as _should_contour_2d_sprint,
+    _should_patrol_sprint as _should_patrol_sprint,
     _tracker_px_per_deg_kwargs,
 )
 from .coastal_patrol.telemetry import (
@@ -2066,42 +2066,22 @@ class CoastalFishingAction(CustomAction):
                 ever_saw_coast = True
 
                 ahead_corridor_ratio = _ahead_corridor_water_ratio(steer_ocean)
+                # The active profile fixes the feedback unit for the whole patrol.
                 if isinstance(steer_signal, Contour2DPlan):
-                    err_x = float(steer_signal.bearing_deg)
+                    bearing_deg = float(steer_signal.bearing_deg)
                     need_pivot, turning_seaward, steer_dx = _contour_2d_steer_step(
-                        ocean_side,
-                        err_x,
-                        last_err_x,
+                        ocean_side, bearing_deg, last_err_x,
                     )
-                elif legacy_steering:
-                    err_x = steer_signal
-                    if coast.front_ocean_ratio >= 0.68:
-                        inland_sign = 1.0 if ocean_side == "left" else -1.0
-                        if err_x * inland_sign < 145.0:
-                            err_x = inland_sign * max(abs(err_x), 165.0)
-                    need_pivot = abs(err_x) > 215.0
-                    turning_seaward = (
-                        (ocean_side == "left" and err_x < -215.0)
-                        or (ocean_side == "right" and err_x > 215.0)
-                    )
-                    if need_pivot:
-                        steer_dx = int(max(-260, min(260, round(err_x * 0.50))))
-                    elif abs(err_x) > 38.0:
-                        gain = 0.20 if (last_err_x * err_x < 0 and abs(last_err_x) < 180.0) else 0.28
-                        dx_cand = int(max(-145, min(145, round(err_x * gain))))
-                        steer_dx = dx_cand if abs(dx_cand) >= 12 else 0
-                    else:
-                        steer_dx = 0
+                    last_err_x = bearing_deg
                 else:
-                    err_x = _apply_concave_bay_steering(
-                        ocean_side,
-                        steer_signal,
+                    last_err_x, need_pivot, turning_seaward, steer_dx = patrol_shoreline_turn(
+                        ocean_side == "left", steer_signal, last_err_x,
+                        legacy=legacy_steering,
                         front_ocean_ratio=coast.front_ocean_ratio,
-                        ahead_x=coast.ahead_x,
-                        side_x=coast.side_x,
-                        ahead_corridor_ratio=ahead_corridor_ratio,
+                        corridor_ratio=ahead_corridor_ratio,
+                        ahead_x_px=coast.ahead_x,
+                        side_x_px=coast.side_x,
                     )
-                    need_pivot, turning_seaward, steer_dx = _patrol_steer_step(ocean_side, err_x, last_err_x)
                 if need_pivot:
                     _sync_sprint(frame, now, want=False)
                     straight_patrol_ticks = 0
@@ -2113,7 +2093,6 @@ class CoastalFishingAction(CustomAction):
                         walking = False
                     dx = steer_dx
                     _nav_ctrl.relative_camera(runtime.controller, dx, 0, humanize=False)
-                    last_err_x = err_x
                     prev_motion_frame = None
                     turn_in_place_ticks += 1
                     turn_in_place_yaw_accum += dx
@@ -2199,7 +2178,6 @@ class CoastalFishingAction(CustomAction):
 
                 if steer_dx != 0:
                     _nav_ctrl.relative_camera(runtime.controller, steer_dx, 0, humanize=False)
-                last_err_x = err_x
 
                 # 7. Hold forward key to patrol along the shoreline & sync no-stamina auto-sprint.
                 if not walking:
@@ -2209,77 +2187,23 @@ class CoastalFishingAction(CustomAction):
                     prev_motion_at = now
                     stall_ticks = 0
                     straight_patrol_ticks = 0
-                if isinstance(steer_signal, Contour2DPlan):
-                    if (
-                        abs(steer_signal.bearing_deg) <= 12.0
-                        and abs(steer_signal.preview_bearing_deg) <= 18.0
-                        and steer_signal.dist_to_lane_px <= 110.0
-                        and coast.ocean_ratio >= 0.18
-                        and ahead_corridor_ratio < 0.18
-                        and pier_seen_ticks == 0
-                        and stall_ticks == 0
-                        and not castable
-                        and not target_lock.pending
-                    ):
-                        straight_patrol_ticks = min(10, straight_patrol_ticks + 1)
-                    else:
-                        straight_patrol_ticks = 0
-                    if always_sprint:
-                        want_sprint = (
-                            walking
-                            and (not castable)
-                            and not target_lock.pending
-                            and stall_ticks == 0
-                        )
-                    else:
-                        want_sprint = (
-                            pier_seen_ticks == 0
-                            and (not (unified_pier_contour and (effective_has_pier or contour_pier_active)))
-                            and _should_contour_2d_sprint(
-                                walking=walking,
-                                plan=steer_signal,
-                                ocean_ratio=coast.ocean_ratio,
-                                ahead_corridor_ratio=ahead_corridor_ratio,
-                                has_fish_candidate=bool(castable),
-                                fish_confirm_streak=int(target_lock.pending),
-                                turn_in_place=False,
-                                stall_ticks=stall_ticks,
-                                currently_sprinting=_safe_is_sprinting(
-                                    frame,
-                                    horizontal_scale=getattr(runtime, "capture_horizontal_scale", 1.0),
-                                ),
-                                straight_patrol_ticks=straight_patrol_ticks,
-                            )
-                        )
-                else:
-                    if (
-                        abs(err_x) <= 95.0
-                        and coast.ocean_ratio >= 0.18
-                        and ahead_corridor_ratio < 0.18
-                        and pier_seen_ticks == 0
-                        and stall_ticks == 0
-                        and not castable
-                        and not target_lock.pending
-                    ):
-                        straight_patrol_ticks = min(10, straight_patrol_ticks + 1)
-                    else:
-                        straight_patrol_ticks = 0
-                    want_sprint = _should_patrol_sprint(
-                        walking=walking,
-                        err_x=err_x,
-                        ocean_ratio=coast.ocean_ratio,
-                        ahead_corridor_ratio=ahead_corridor_ratio,
-                        has_fish_candidate=bool(castable),
-                        fish_confirm_streak=int(target_lock.pending),
-                        pier_seen_ticks=pier_seen_ticks,
-                        turn_in_place=False,
-                        stall_ticks=stall_ticks,
-                        currently_sprinting=_safe_is_sprinting(
-                            frame,
-                            horizontal_scale=getattr(runtime, "capture_horizontal_scale", 1.0),
-                        ),
-                        straight_patrol_ticks=straight_patrol_ticks,
-                    )
+                plan = steer_signal if isinstance(steer_signal, Contour2DPlan) else None
+                bypassing_pier = unified_pier_contour and (effective_has_pier or contour_pier_active)
+                check_speed = plan is None or (not always_sprint and pier_seen_ticks == 0 and not bypassing_pier)
+                straight_patrol_ticks, want_sprint = patrol_sprint(
+                    error_px=last_err_x if plan is None else None,
+                    contour=(plan.bearing_deg, plan.preview_bearing_deg, plan.dist_to_lane_px) if plan else None,
+                    ocean_ratio=coast.ocean_ratio,
+                    corridor_ratio=ahead_corridor_ratio,
+                    straight_ticks=straight_patrol_ticks,
+                    running=check_speed and _safe_is_sprinting(
+                        frame, horizontal_scale=getattr(runtime, "capture_horizontal_scale", 1.0),
+                    ),
+                    can_run=walking and not castable and not target_lock.pending and stall_ticks == 0,
+                    pier_seen=pier_seen_ticks > 0,
+                    bypassing_pier=bypassing_pier,
+                    always=always_sprint,
+                )
                 _sync_sprint(frame, now, want=want_sprint and range_retry is None)
                 if debug_hud.is_active():
                     cd_remain = max(0.0, skip_fish_until - now)

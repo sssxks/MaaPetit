@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 from collections.abc import Callable
 from typing import Any, TypedDict
+from maapetit._native import patrol_contour_turn, patrol_nudge_budget, patrol_shoreline_turn, patrol_sprint
 from maapetit.agent.img_types import Frame
 from maapetit.agent.coastal_ai import PierAbsent, PierObstacle
 from maapetit.agent.coastal_vision import CoastalAdaptiveTracker, CoastlineState, Contour2DPlan
@@ -142,28 +143,12 @@ def _should_patrol_sprint(
     currently_sprinting: bool = False,
     straight_patrol_ticks: int = 3,
 ) -> bool:
-    """判定海钓巡逻当前帧是否应开启无体力奔跑（直道收紧 `95 / 125 px` + 连续直道确认，弯道/正前方脚前深水提前降速）。"""
-    if (
-        (not walking)
-        or has_fish_candidate
-        or fish_confirm_streak > 0
-        or pier_seen_ticks > 0
-        or turn_in_place
-        or stall_ticks > 0
-    ):
-        return False
-    min_ocean = 0.14 if currently_sprinting else 0.18
-    if float(ocean_ratio) < min_ocean:
-        return False
-    max_corridor = 0.28 if currently_sprinting else 0.18
-    if float(ahead_corridor_ratio) >= max_corridor:
-        return False
-    if (not currently_sprinting) and int(straight_patrol_ticks) < 3:
-        return False
-    if err_x is None:
-        return True
-    err_limit = 125.0 if currently_sprinting else 95.0
-    return abs(float(err_x)) <= err_limit
+    return patrol_sprint(
+        error_px=err_x, ocean_ratio=ocean_ratio, corridor_ratio=ahead_corridor_ratio,
+        straight_ticks=max(0, straight_patrol_ticks), includes_current=True, running=currently_sprinting,
+        can_run=walking and not has_fish_candidate and fish_confirm_streak <= 0 and not turn_in_place and stall_ticks <= 0,
+        pier_seen=pier_seen_ticks > 0,
+    )[1]
 
 
 def _patrol_steer_step(
@@ -171,31 +156,7 @@ def _patrol_steer_step(
     err_x: float,
     last_err_x: float,
 ) -> tuple[bool, bool, int]:
-    """计算海岸巡逻转向动作：`(need_pivot, turning_seaward, dx)`。
-
-    - 海岸线向海侧急弯拉远（`seaward_err > 165 px`）时提前停步原地转向海侧，防止继续前冲脱岸；
-    - 持续同向过弯（`abs(err_x) >= 95 px` 且无来回摆动）时提高转向增益，显著收小弯道外摆弧度。
-    """
-    err = float(err_x)
-    prev = float(last_err_x)
-    seaward_err = -err if ocean_side == "left" else err
-    turning_seaward = seaward_err > 165.0
-    if turning_seaward or abs(err) > 215.0:
-        dx = int(max(-260, min(260, round(err * 0.50))))
-        return (True, turning_seaward, dx)
-    if abs(err) <= 38.0:
-        return (False, False, 0)
-    if prev * err < 0.0 and abs(prev) < 180.0:
-        gain = 0.20
-        cap = 145
-    elif abs(err) >= 95.0 and prev * err > 0.0:
-        gain = 0.42
-        cap = 165
-    else:
-        gain = 0.28
-        cap = 145
-    dx = int(max(-cap, min(cap, round(err * gain))))
-    return (False, False, dx if abs(dx) >= 12 else 0)
+    return patrol_shoreline_turn(ocean_side == "left", err_x, last_err_x)[1:]
 
 
 def _contour_2d_steer_step(
@@ -203,36 +164,11 @@ def _contour_2d_steer_step(
     bearing_deg: float,
     last_bearing_deg: float,
 ) -> tuple[bool, bool, int]:
-    """2D 等高线纯追踪转向律：返回 `(need_pivot, turning_seaward, dx)`。
-
-    - 航向偏角 `|bearing| > 55°`（90° 内凹湾、急转尖峰或刚贴岸大角度回正）时原地平滑转向；
-    - 常规及中急弯道（`<= 55°`）保持步行按真实几何夹角比例转向，持续同向过弯自动提升增益收紧贴岸半径。
-    """
-    b = float(bearing_deg)
-    prev = float(last_bearing_deg)
-    turning_seaward = (ocean_side == "left" and b < -55.0) or (ocean_side == "right" and b > 55.0)
-    if abs(b) > 55.0:
-        dx = int(max(-260, min(260, round(b * 4.5))))
-        return (True, turning_seaward, dx)
-    if abs(b) <= 5.5:
-        return (False, False, 0)
-    if prev * b < 0.0 and abs(prev) < 35.0:
-        gain = 2.0
-        cap = 155
-    elif abs(b) >= 16.0 and prev * b > 0.0:
-        gain = 3.6
-        cap = 195
-    else:
-        gain = 2.6
-        cap = 155
-    dx = int(max(-cap, min(cap, round(b * gain))))
-    return (False, False, dx if abs(dx) >= 12 else 0)
+    return patrol_contour_turn(ocean_side == "left", bearing_deg, last_bearing_deg)
 
 
 _INLAND_NUDGE_COOLDOWN_S: float = 20.0
 _INLAND_NUDGE_MIN_OCEAN_RATIO: float = 0.12
-_CONTOUR_2D_NUDGE_MIN_OCEAN_RATIO: float = 0.14
-_CONTOUR_2D_LAND_DEADEND_DIST_PX: float = 95.0
 _PIER_RETURN_CLEAR_FOOT_MARGIN_PX: float = 40.0
 
 
@@ -334,31 +270,10 @@ def _select_inland_nudge_budget(
     player_ocean_dist_px: float | None = None,
     cooldown_s: float = _INLAND_NUDGE_COOLDOWN_S,
 ) -> tuple[int, float]:
-    """决定卡阻后是否允许内陆轻绕及其最大阶数与保海下限 `(max_stages, min_ocean_ratio)`。
-
-    返回 `max_stages == 0` 表示直接跳过内陆轻绕、立刻触发平滑掉头：
-    - 已有连续卡阻（`quick_stall_streak != 0`）或距上次轻绕不足 `20s` 步行时间时，
-      不再原地反复轻绕，直接掉头（根治 2 级星球尽头反复轻绕死循环）；
-    - 在 2D 等高线模式下，若前方走廊为陆地障碍（非浅滩尖角，且角色已离水线较远 `>= 95px`），
-      直接判定为尽头崖壁/大块陆地障碍并掉头；即便贴水线轻碰也仅允许 1 阶轻绕并收紧保海护栏（`0.14`），
-      绝不进入 2/3 阶深层内陆绕行。
-    """
-    if quick_stall_streak != 0 or (float(walk_time) - float(last_inland_nudge_walk)) < float(cooldown_s):
-        return (0, _INLAND_NUDGE_MIN_OCEAN_RATIO)
-    if use_contour_2d:
-        if float(ocean_ratio) < _CONTOUR_2D_NUDGE_MIN_OCEAN_RATIO:
-            return (0, _CONTOUR_2D_NUDGE_MIN_OCEAN_RATIO)
-        solid_land_barrier = (
-            float(ahead_corridor_ratio) < 0.15
-            and player_ocean_dist_px is not None
-            and float(player_ocean_dist_px) >= _CONTOUR_2D_LAND_DEADEND_DIST_PX
-        )
-        if solid_land_barrier:
-            return (0, _CONTOUR_2D_NUDGE_MIN_OCEAN_RATIO)
-        return (1, _CONTOUR_2D_NUDGE_MIN_OCEAN_RATIO)
-    if float(ocean_ratio) < 0.10:
-        return (0, _INLAND_NUDGE_MIN_OCEAN_RATIO)
-    return (3, _INLAND_NUDGE_MIN_OCEAN_RATIO)
+    return patrol_nudge_budget(
+        use_contour_2d, quick_stall_streak != 0, walk_time - last_inland_nudge_walk,
+        cooldown_s, ocean_ratio, ahead_corridor_ratio, player_ocean_dist_px,
+    )
 
 
 def _should_contour_2d_sprint(
@@ -374,30 +289,14 @@ def _should_contour_2d_sprint(
     currently_sprinting: bool = False,
     straight_patrol_ticks: int = 5,
 ) -> bool:
-    """2D 等高线模式智能奔跑控速：结合 280px 远处弯道前瞻角提前减速，仅在确认拉直的开阔岸道提速。"""
-    if (
-        (not walking)
-        or plan is None
-        or has_fish_candidate
-        or fish_confirm_streak > 0
-        or turn_in_place
-        or stall_ticks > 0
-    ):
+    if plan is None:
         return False
-    min_ocean = 0.14 if currently_sprinting else 0.18
-    max_corridor = 0.28 if currently_sprinting else 0.18
-    if float(ocean_ratio) < min_ocean or float(ahead_corridor_ratio) >= max_corridor:
-        return False
-    max_dist = 150.0 if currently_sprinting else 110.0
-    if float(plan.dist_to_lane_px) > max_dist:
-        return False
-    max_bearing = 18.0 if currently_sprinting else 12.0
-    max_preview = 25.0 if currently_sprinting else 18.0
-    if abs(float(plan.bearing_deg)) > max_bearing or abs(float(plan.preview_bearing_deg)) > max_preview:
-        return False
-    if (not currently_sprinting) and int(straight_patrol_ticks) < 5:
-        return False
-    return True
+    return patrol_sprint(
+        contour=(plan.bearing_deg, plan.preview_bearing_deg, plan.dist_to_lane_px),
+        ocean_ratio=ocean_ratio, corridor_ratio=ahead_corridor_ratio,
+        straight_ticks=max(0, straight_patrol_ticks), includes_current=True, running=currently_sprinting,
+        can_run=walking and not has_fish_candidate and fish_confirm_streak <= 0 and not turn_in_place and stall_ticks <= 0,
+    )[1]
 
 
 def _apply_concave_bay_steering(
@@ -409,21 +308,10 @@ def _apply_concave_bay_steering(
     side_x: float | None = None,
     ahead_corridor_ratio: float,
 ) -> float:
-    """仅当脚前直行走廊真正被 90° 内凹深水挡死时原地向内陆过弯；常规斜对海面贴边保持流畅步行蹭边。"""
-    inland_sign = 1.0 if ocean_side == "left" else -1.0
-    inward_bend = 0.0
-    if ahead_x is not None and side_x is not None:
-        inward_bend = (float(ahead_x) - float(side_x)) * inland_sign
-    fr = float(front_ocean_ratio)
-    cor = float(ahead_corridor_ratio)
-    if (cor >= 0.45 and fr >= 0.58) or (cor >= 0.35 and fr >= 0.58 and inward_bend >= 240.0):
-        if err_x * inland_sign < 230.0:
-            return inland_sign * max(abs(err_x), 230.0)
-    if fr >= 0.68 and err_x * inland_sign < 145.0:
-        # 与 v0.1.17 一致：远海铺满视野顶端时仅柔和向内陆轻偏（165px < 215px，保持步行不中断），
-        # 允许角色维持约 15-18° 斜角紧贴水线蹭边过弯。
-        return inland_sign * max(abs(err_x), 165.0)
-    return err_x
+    return patrol_shoreline_turn(
+        ocean_side == "left", err_x, 0.0, front_ocean_ratio=front_ocean_ratio,
+        corridor_ratio=ahead_corridor_ratio, ahead_x_px=ahead_x, side_x_px=side_x,
+    )[0]
 
 
 def _ensure_patrol_sprint(
