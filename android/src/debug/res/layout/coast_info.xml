@@ -1,5 +1,5 @@
 <merge xmlns:android="http://schemas.android.com/apk/res/android">
-    <TextView style="@style/CoastText" android:text="@string/last_run" />
+    <TextView android:id="@+id/last_run" style="@style/CoastText" android:text="@string/last_run" />
     <TextView android:id="@+id/result" style="@style/CoastText" android:textSize="19sp"
         android:layout_marginTop="4dp" android:textStyle="bold" android:textColor="#193C35"/>
     <View android:layout_width="match_parent" android:layout_height="1dp"

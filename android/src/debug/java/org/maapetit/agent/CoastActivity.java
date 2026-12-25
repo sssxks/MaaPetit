@@ -1,4 +1,5 @@
 package org.maapetit.agent;
+
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -7,6 +8,8 @@ import android.os.RemoteException;
 import android.view.View;
 import android.widget.Button;
 import android.widget.TextView;
+import java.text.DateFormat;
+import java.util.Date;
 import rikka.shizuku.Shizuku;
 
 public final class CoastActivity extends Activity {
@@ -55,8 +58,17 @@ public final class CoastActivity extends Activity {
         probe.setVisibility(allowed ? View.VISIBLE : View.GONE);
         cast.setVisibility(allowed ? View.VISIBLE : View.GONE);
         state.setText(allowed ? R.string.connected : up ? R.string.authorize : R.string.offline);
+        var prefs = getSharedPreferences("coastal", MODE_PRIVATE);
+        long stamp = prefs.getLong("time", 0);
+        TextView label = findViewById(R.id.last_run);
+        if (stamp > 0) {
+            String time = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM)
+                    .format(new Date(stamp));
+            label.setText(getString(prefs.getBoolean("cast", false)
+                    ? R.string.last_cast : R.string.last_probe, time));
+        }
         TextView result = findViewById(R.id.result);
-        result.setText(getSharedPreferences("coastal", MODE_PRIVATE).getString("last", getString(R.string.empty)));
+        result.setText(prefs.getString("last", getString(R.string.empty)));
     }
 
     private void begin(boolean doCast) {
@@ -69,6 +81,13 @@ public final class CoastActivity extends Activity {
             // Shizuku 13.6 on HyperOS 3 crashes before a UserService constructor
             // runs. Use the server's process API for this fixed command only.
             var server = moe.shizuku.server.IShizukuService.Stub.asInterface(Shizuku.getBinder());
+            // A failed shell launch must not leave an old catch on screen as the new result.
+            if (!getSharedPreferences("coastal", MODE_PRIVATE).edit()
+                    .putLong("time", System.currentTimeMillis()).putBoolean("cast", doCast)
+                    .putString("last", getString(R.string.interrupted)).commit()) {
+                state.setText(R.string.launch_failed);
+                return;
+            }
             startActivity(game);
             // Instrumentation restarts this app. Its UiAutomation connection is
             // owned by am, so am must outlive the launcher's binder connection.

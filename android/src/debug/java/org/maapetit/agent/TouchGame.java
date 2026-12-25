@@ -22,7 +22,19 @@ final class TouchGame extends CastSession {
         if (!inForeground()) throw new IllegalStateException("请将星布谷地切到前台");
     }
 
-    Bitmap frame() {
+    @Override void beforeCast(CoastalCore core) {
+        // A cold model invocation can outlive the frame that authorized aiming.
+        Bitmap fresh = frame();
+        try {
+            if ((core.observe(fresh) & CoastalCore.READY) == 0) {
+                throw new IllegalStateException("抛竿前鱼竿状态已变化");
+            }
+        } finally {
+            fresh.recycle();
+        }
+    }
+
+    @Override Bitmap frame() {
         requireGame();
         Bitmap image = ui.takeScreenshot();
         if (image == null) throw new IllegalStateException("截图失败");

@@ -14,6 +14,7 @@ abstract class CastSession implements AutoCloseable {
     abstract long now();
     abstract void delay(long millis);
     abstract void requireGame();
+    void beforeCast(CoastalCore core) {}
     abstract void emit(long down, int action, int x, int y);
 
     boolean held() { return held; }
@@ -41,6 +42,7 @@ abstract class CastSession implements AutoCloseable {
 
     void release() {
         if (!held) return;
+        requireGame();
         send(MotionEvent.ACTION_UP);
         held = false;
     }

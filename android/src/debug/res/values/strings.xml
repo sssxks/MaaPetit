@@ -1,4 +1,7 @@
 <resources>
+    <string name="last_probe">上次识别　%1$s</string>
+    <string name="last_cast">上次抛竿任务　%1$s</string>
+    <string name="interrupted">未收到结果，请检查游戏</string>
     <string name="brand">MaaPetit</string>
     <string name="coastal_title">海岸钓鱼</string>
     <string name="flower_entry">花田排阵  ›</string>

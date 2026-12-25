@@ -61,7 +61,9 @@ public final class CoastalRun extends Instrumentation {
     private void remember(String message) {
         // finish() tears down the instrumentation process immediately.
         if (!getTargetContext().getSharedPreferences("coastal", 0)
-                .edit().putString("last", message).commit()) {
+                .edit().putLong("time", System.currentTimeMillis())
+                .putBoolean("cast", "cast".equals(args.getString("mode")))
+                .putString("last", message).commit()) {
             Log.w("MaaPetit", "Could not persist the field test result");
         }
     }
@@ -172,7 +174,11 @@ public final class CoastalRun extends Instrumentation {
                     previous = action;
                 }
                 switch (action) {
-                    case AIM -> { game.hold(); game.delay(1150); }
+                    case AIM -> {
+                        game.beforeCast(core);
+                        game.hold();
+                        game.delay(1150);
+                    }
                     case ADJUST -> { game.adjust(predictions); game.delay(470); }
                     case RELEASE -> { game.release(); aiming = false; }
                     case WAIT -> game.delay(15);
