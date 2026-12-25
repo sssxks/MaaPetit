@@ -163,36 +163,65 @@ pub unsafe extern "C" fn maapetit_flower_changed_v1(
     catch_unwind(|| i32::from(vision::drop_visible(&a, &b, (x, y)))).unwrap_or(-1)
 }
 
-/// Identify a batch of 80×80 cards against packed 32×32 BGR icon pairs.
-/// Returns zero on success. Each output is an icon index or -1 for unknown.
+#[repr(C)]
+pub struct FlowerAtlas {
+    icons: *const u8,
+    digits: *const u8,
+    labels: *const u8,
+    icons_len: u32,
+    samples: u32,
+}
+
+#[repr(C)]
+pub struct Stack {
+    icon: i32,
+    count: u32,
+}
+
+/// Read icon and quantity together. Invalid inputs leave the output untouched.
 ///
 /// # Safety
-/// The caller must provide readable data for icons_len bytes, count aligned
-/// Image descriptors with live immutable pixels, and a separate writable
-/// array of count i32 values. No pointer is retained after the call.
+/// Provide an aligned atlas with icons_len icon bytes, samples * 96 glyph bytes
+/// and samples label bytes. Provide count aligned Image descriptors with live
+/// immutable pixels and a separate writable array of count Stacks. All input
+/// storage must remain immutable for the call. No pointers are retained.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn maapetit_flower_identify_v1(
-    icons: *const u8,
-    icons_len: u32,
+pub unsafe extern "C" fn maapetit_flower_read_v1(
+    atlas: *const FlowerAtlas,
     cards: *const Image,
     count: u32,
-    out: *mut i32,
+    out: *mut Stack,
 ) -> i32 {
+    // SAFETY: non-null atlas descriptors are aligned and live by contract.
+    let Some(data) = (unsafe { atlas.as_ref() }) else {
+        return -1;
+    };
     let n = count as usize;
-    let len = icons_len as usize;
-    if icons.is_null()
+    let len = data.icons_len as usize;
+    let samples = data.samples as usize;
+    if data.icons.is_null()
+        || data.digits.is_null()
+        || data.labels.is_null()
         || cards.is_null()
         || out.is_null()
         || n == 0
         || len > isize::MAX as usize
+        || samples > isize::MAX as usize / 96
         || n > isize::MAX as usize / size_of::<Image>()
     {
         return -1;
     }
-    // SAFETY: both readable ranges meet the caller contract and fit isize.
-    let icons = unsafe { slice::from_raw_parts(icons, len) };
-    let cards = unsafe { slice::from_raw_parts(cards, n) };
+    // SAFETY: the caller owns all four readable ranges, bounded to fit isize.
+    let (icons, digits, labels, cards) = unsafe {
+        (
+            slice::from_raw_parts(data.icons, len),
+            slice::from_raw_parts(data.digits, samples * 96),
+            slice::from_raw_parts(data.labels, samples),
+            slice::from_raw_parts(cards, n),
+        )
+    };
     let result = catch_unwind(|| {
+        let digits = petit_flower::digits::Digits::new(digits, labels).ok()?;
         let atlas = petit_flower::cards::Atlas::new(icons).ok()?;
         cards
             .iter()
@@ -202,22 +231,60 @@ pub unsafe extern "C" fn maapetit_flower_identify_v1(
                 if tile.size() != (80, 80) {
                     return None;
                 }
-                Some(atlas.identify(&tile).map_or(-1, |index| index as i32))
+                Some(Stack {
+                    icon: atlas.identify(&tile).map_or(-1, |index| index as i32),
+                    count: digits.count(&tile).unwrap_or(0),
+                })
             })
             .collect::<Option<Vec<_>>>()
     });
-    let Ok(Some(indices)) = result else {
+    let Ok(Some(stacks)) = result else {
         return -1;
     };
     // SAFETY: n results fit the caller's output array and the private allocation
     // does not overlap it. No partial results are published on malformed input.
-    unsafe { out.copy_from_nonoverlapping(indices.as_ptr(), n) };
+    unsafe { out.copy_from_nonoverlapping(stacks.as_ptr(), n) };
     0
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn truncated_second_tile_does_not_publish_the_first_stack() {
+        let icons = [0; 2 * 32 * 32 * 3];
+        let digits = [0; 10 * 96];
+        let labels = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+        let atlas = FlowerAtlas {
+            icons: icons.as_ptr(),
+            icons_len: icons.len() as u32,
+            digits: digits.as_ptr(),
+            samples: 10,
+            labels: labels.as_ptr(),
+        };
+        let pixels = [0; 80 * 80 * 3];
+        let card = Image {
+            data: pixels.as_ptr(),
+            len: pixels.len() as u32,
+            width: 80,
+            height: 80,
+            stride: 240,
+            format: 0,
+        };
+        let mut cards = [Image { ..card }, card];
+        let mut out = [Stack { icon: 3, count: 1 }, Stack { icon: 4, count: 2 }];
+        let read = |cards: &[Image; 2], out: &mut [Stack; 2]| {
+            // SAFETY: both descriptors refer to live storage, with separate output.
+            unsafe { maapetit_flower_read_v1(&atlas, cards.as_ptr(), 2, out.as_mut_ptr()) }
+        };
+        cards[1].len -= 1;
+        assert_eq!(read(&cards, &mut out), -1);
+        assert_eq!((out[0].icon, out[0].count), (3, 1));
+        cards[1].len += 1;
+        assert_eq!(read(&cards, &mut out), 0);
+        assert_eq!((out[0].icon, out[0].count), (-1, 0));
+    }
 
     #[test]
     fn padded_rgba_and_bgr_agree_without_reading_last_row_padding() {

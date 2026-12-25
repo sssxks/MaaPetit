@@ -41,10 +41,18 @@ int32_t maapetit_flower_changed_v1(const PetitImage *before, const PetitImage *a
                                   int32_t x, int32_t y);
 
 /* Raw C-order 32×32×3 BGR icons (skip the .npy header), bud then bloom.
- * Pass count normalized 80×80 cards and count writable indices.
- * Returns 0 on success, -1 on invalid arguments. Unknown cards get index -1. */
-int32_t maapetit_flower_identify_v1(const uint8_t *icons, uint32_t icons_len,
-                                   const PetitImage *cards, uint32_t count, int32_t *indices);
+ * Digits are samples × 12 × 8 bytes, with one uint8_t label per sample. */
+typedef struct {
+    const uint8_t *icons, *digits, *labels;
+    uint32_t icons_len, samples;
+} PetitFlowerAtlas;
+typedef struct { int32_t icon; uint32_t count; } PetitFlowerStack;
+
+/* Pass count normalized 80×80 cards and count writable stacks.
+ * Returns 0 on success, -1 on invalid arguments without writing output.
+ * An unknown icon is -1. An unreadable quantity is 0. */
+int32_t maapetit_flower_read_v1(const PetitFlowerAtlas *atlas, const PetitImage *cards,
+                               uint32_t count, PetitFlowerStack *out);
 
 #ifdef __cplusplus
 }
