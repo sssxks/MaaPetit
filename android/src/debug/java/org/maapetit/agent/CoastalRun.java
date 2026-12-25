@@ -6,6 +6,7 @@ import android.app.UiAutomation;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.os.Bundle;
+import android.os.Debug;
 import android.os.SystemClock;
 import android.util.Log;
 import java.io.File;
@@ -59,19 +60,38 @@ public final class CoastalRun extends Instrumentation {
 
     private String replay(CoastalCore core, CoastalModels models) throws Exception {
         File dir = new File(getTargetContext().getFilesDir(), "coastal-frames");
-        File[] files = dir.listFiles((d, name) -> name.endsWith(".jpg") || name.endsWith(".frame.png"));
+        boolean lossless = "png".equals(args.getString("format"));
+        File[] files = dir.listFiles((d, name) -> (!lossless && name.endsWith(".jpg")) || name.endsWith(".frame.png"));
         if (files == null || files.length == 0) throw new IllegalArgumentException("Missing replay frames");
         Arrays.sort(files);
+        boolean sample = "yes".equals(args.getString("profile"));
+        if (sample) {
+            File trace = new File(getTargetContext().getCacheDir(), "coastal.trace");
+            Debug.startMethodTracingSampling(trace.getAbsolutePath(), 32 * 1024 * 1024, 5000);
+        }
+        try {
+            return replayFrames(core, models, files);
+        } finally {
+            if (sample) Debug.stopMethodTracing();
+        }
+    }
+
+    private String replayFrames(CoastalCore core, CoastalModels models, File[] files) throws Exception {
         for (File file : files) {
             Bitmap frame = BitmapFactory.decodeFile(file.getAbsolutePath());
             if (frame == null) throw new IllegalArgumentException(file.getName());
             try {
+                long start = SystemClock.elapsedRealtimeNanos();
                 int flags = core.observe(frame);
+                long hud = SystemClock.elapsedRealtimeNanos();
                 boolean detect = "yes".equals(args.getString("all")) || file.getName().startsWith("aim");
                 var scene = detect ? models.detect(core) : null;
+                long end = SystemClock.elapsedRealtimeNanos();
                 String predictions = "";
                 if (scene != null) {
                     var result = scene.json();
+                    result.put("hudUs", (hud - start) / 1000);
+                    result.put("detectUs", (end - hud) / 1000);
                     if (scene.reticle() != null && scene.reticle().state() == CoastalModels.State.MISS) {
                         int[] drag = CoastalCore.drag(TouchGame.ROD_X, TouchGame.ROD_Y, scene);
                         if (drag != null) result.put("drag", new org.json.JSONArray(drag));

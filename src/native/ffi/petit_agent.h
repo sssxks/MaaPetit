@@ -21,6 +21,17 @@ int32_t maapetit_coastal_view_v1(const uint8_t *bgra, uint32_t len,
  * len counts bytes, capacity counts floats. Returns 0 or -1. */
 int32_t maapetit_coastal_input_v1(const uint8_t *bgra, uint32_t len, int32_t cx,
                                  int32_t cy, float *out, uint32_t capacity);
+
+/* Both templates are 30x36 grayscale. Keep the returned detector exclusive
+ * until freed. It copies the weights and reuses its own scratch space. */
+typedef struct petit_reticle petit_reticle;
+petit_reticle *maapetit_reticle_new_v1(const uint8_t *miss, const uint8_t *hit, uint32_t len);
+/* For 1280x720 BGRA, return number of proposals or -1 on error. Each proposal
+ * needs four doubles: x, y, score, state (0 unknown, 1 miss, 2 hit, 3 red).
+ * If capacity in proposals is too small the output is left untouched. */
+int32_t maapetit_reticle_candidates_v1(petit_reticle *detector, const uint8_t *bgra,
+                                      uint32_t len, double *out, uint32_t capacity);
+void maapetit_reticle_free_v1(petit_reticle *detector);
 /* point is the current physical touch (x,y), updated in place. Fish and ring
  * coordinates are in the 1280x720 view. Returns 1 for a target, 0 if absent,
  * or -1 for an invalid buffer. Supply twice count doubles, up to 5040 fish. */

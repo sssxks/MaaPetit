@@ -13,6 +13,9 @@ final class CoastalCore implements AutoCloseable {
         int maapetit_coastal_view_v1(int[] bgra, int length, int[] view, int capacity);
         int maapetit_coastal_drag_v1(int[] point, double rx, double ry, double[] fish, int count);
         int maapetit_coastal_input_v1(int[] view, int bytes, int cx, int cy, Pointer out, int count);
+        Pointer maapetit_reticle_new_v1(byte[] miss, byte[] hit, int size);
+        int maapetit_reticle_candidates_v1(Pointer detector, int[] pixels, int bytes, double[] out, int count);
+        void maapetit_reticle_free_v1(Pointer detector);
         Pointer maapetit_cast_new_v1();
         int maapetit_cast_step_v1(Pointer cast, long now, int flags, int held, long sinceInput);
         void maapetit_cast_free_v1(Pointer cast);
@@ -66,6 +69,37 @@ final class CoastalCore implements AutoCloseable {
                 centers, scene.fish().size());
         if (accepted < 0) throw new IllegalStateException("Invalid fish coordinates");
         return accepted == 1 ? point : null;
+    }
+
+    static final class Finder implements AutoCloseable {
+        private Pointer handle;
+        private double[] proposals = new double[4 * 8];
+
+        Finder(byte[] miss, byte[] hit) {
+            if (miss.length != hit.length) throw new IllegalArgumentException("Mismatched templates");
+            handle = AGENT.maapetit_reticle_new_v1(miss, hit, miss.length);
+            if (handle == null) throw new IllegalArgumentException("Invalid reticle templates");
+        }
+
+        int find(int[] pixels) {
+            while (true) {
+                int count = AGENT.maapetit_reticle_candidates_v1(handle, pixels, pixels.length * 4,
+                        proposals, proposals.length / 4);
+                if (count < 0) throw new IllegalStateException("Reticle detection failed");
+                if (count <= proposals.length / 4) return count;
+                proposals = new double[count * 4];
+            }
+        }
+
+        int x(int index) { return (int) proposals[4 * index]; }
+        int y(int index) { return (int) proposals[4 * index + 1]; }
+        double score(int index) { return proposals[4 * index + 2]; }
+        int state(int index) { return (int) proposals[4 * index + 3]; }
+
+        @Override public void close() {
+            AGENT.maapetit_reticle_free_v1(handle);
+            handle = null;
+        }
     }
 
     Action step(long now, int flags, boolean held, long sinceInput) {
