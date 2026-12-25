@@ -1,24 +1,27 @@
 # MaaPetit Android 实验
 
-## 在手机上钓一竿
+## 在手机上钓鱼
 
 调试包的首页是「海岸钓鱼」，右上角保留「花田排阵」。包名沿用 `org.maapetit.flower.preview`，签名一致时可以直接覆盖旧版。已验证的手机为小米 Civi 3、Android 15、横屏 2400×1080、默认触控布局，游戏包名为 `com.HoYoverse.Planet`。
 
-1. 在游戏里走到海岸，装备鱼竿，俯视水面，让可抛到的鱼影位于画面中部。先检查体力。程序不会补充体力、找路或重复抛竿。
+1. 先检查体力，走到海岸，装备鱼竿，面向大海并将镜头调到俯视。请使用默认触控布局。当前版本不会从内陆寻路到海岸或自动补充体力。
 2. 切到 MaaPetit，点击「连接 Shizuku」。授权会让调试应用拥有 shell 能力，只在信任此构建时授权。测试使用 Shizuku 13.6。需要撤销时可在 Shizuku 授权应用中关闭。
 3. 点击「只识别鱼影」。应用切回游戏后会在手机上截图和推理，不操作鱼竿。回到 MaaPetit 查看上次结果。
-4. 确认鱼竿就绪且附近有鱼，再点「抛一竿」。这会实际消耗游戏体力。运行期间保持游戏在前台。切出游戏会中断后续触控，必要时回来手动收竿。
+4. 选择「抛一竿」或「近岸巡逻」。两者都会实际消耗游戏体力。切出游戏可停止后续操作，必要时回到游戏手动收竿。
+
+「抛一竿」适合画面中已有可抛到的鱼影时使用。「近岸巡逻」会沿海岸寻找目标，停步复核，朝鱼影调整朝向，抛竿并读取渔获，再继续沿岸移动。最多抛三竿，满三分钟停止发起新一竿，正在进行的那一竿会处理完。未确认的渔获不会计入鱼名列表。连续丢失海岸、受阻无法恢复、提前收竿、鱼竿未就绪或咬钩超时都会停止。当前只支持局部转向和折返，复杂码头绕行与自动补给仍由桌面任务提供。
 
 手机通过 Shizuku 启动调试包中的 [CoastalRun](src/debug/java/org/maapetit/agent/CoastalRun.java)。系统启动测试时会重启 MaaPetit 进程，花田演练中未保存的进度会丢失。截图、ONNX 推理、Rust 决策、触控和鱼名识别都在手机内完成。常规运行只在本地保存上次结果文字。获得提示中同一图鉴鱼名至少出现两帧才算确认，多个鱼名同时满足条件时保留待确认状态。小鱼可能没有卷线轮动画。
 
 ### 从电脑启动手机端任务
 
-也可以通过 ADB 直接启动同一测试入口，无需授权 Shizuku。启动前请先把游戏切到前台。第一条命令只观察，第二条会抛竿。
+也可以通过 ADB 直接启动同一测试入口，无需授权 Shizuku。启动前请先把游戏切到前台。第一条命令只观察，后两条分别启动单竿和近岸巡逻，请按需选一条执行。
 
 ```powershell
 $runner = "org.maapetit.flower.preview/org.maapetit.agent.CoastalRun"
 adb shell am instrument -w -e mode probe $runner
 adb shell am instrument -w -e mode cast $runner
+adb shell am instrument -w -e mode patrol $runner
 ```
 
 只有在抛竿命令另加 `-e evidence yes` 时才写入一次获得提示的局部拼图。输出出现 `cache/coastal.png` 后，可以用 `adb exec-out run-as org.maapetit.flower.preview cat cache/coastal.png > result.png` 取回，Windows 使用 PowerShell 7.4 或更高版本以保留二进制数据。旧缓存可能在下次成功写入前保留。

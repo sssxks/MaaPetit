@@ -22,7 +22,17 @@
 | 红线控线 | 首次见红且已按住 80 毫秒时立即松手。持续红线默认按住 160 毫秒，松开至少 45 毫秒 | [桌面](../maapetit/agent/fishing_vision.py) 保留初提竿保护、HDR 心跳和重新按下前的界面检查。手机根据实际触控完成时间计算间隔 |
 | 结束确认 | 首次发现结束信号后等待复核，期间信号消失就恢复收线 | 桌面检查连续两帧空闲界面，手机检查已出现的卷线轮消失至少 100 毫秒。两端各自核对渔获证据 |
 
-桌面巡逻、选鱼、瞄准与补抛仍由 [coastal_fishing.py](../maapetit/agent/action/coastal_fishing.py) 编排。触屏使用独立的拖动标定和单竿流程。修改共享规则后运行 [跨端对照测试](../../tests/test_android_coastal.py) 和桌面回归，并重新构建 APK。
+### 巡逻与平台边界
+
+[Run](task/src/coastal_run.rs) 组合 [Patrol](task/src/patrol.rs) 和 [Cast](task/src/coastal.rs)，持有当前阶段、截止时间、实际提起鱼竿的次数和确认过的鱼名。每次只请求一种观测，调用方根据返回的动作完成输入后再提交下一帧。收线结束后单独请求渔获证据，读取完成后再决定继续还是停止。用 [三竿现场记录](task/tests/patrol_trace.rs) 可以在没有手机和图像的环境里回归流程。
+
+| 边界 | 输入和职责 |
+| --- | --- |
+| Rust 任务 | 接受海岸方向、距离、码头、目标和鱼竿状态。给出移动、转向、朝向目标、控竿和停止等意图。任务 crate 不依赖 HUD、ONNX 或系统 API。 |
+| Rust 游戏适配 | [海岸分割与几何](hud/src/shore.rs)、[可达鱼影](hud/src/targets.rs)、[鱼影和准星分类](hud/src/detection.rs)、[渔获文字判定](hud/src/catch.rs) 提供观测。[触屏导航](hud/src/navigation.rs) 和 [瞄准](hud/src/aim.rs) 处理布局与手势。 |
+| 绑定与 Android 宿主 | [C ABI](ffi/src/run.rs) 组合任务和适配器。[NativeRun](../../android/src/debug/java/org/maapetit/agent/NativeRun.java) 负责句柄、缓冲区、输入派发和结果展示。Android 提供截图、时钟、前台校验、位图操作、模型执行与触控。 |
+
+桌面正式巡逻仍由 [coastal_fishing.py](../maapetit/agent/action/coastal_fishing.py) 编排，使用 [PC 观测接口](../maapetit/agent/action/coastal_patrol/observations.py) 和原有追踪、补抛、绕障策略。Android 的近岸巡逻使用上述 Rust 任务。桌面与 Android 共用咬钩及收线规则，电脑端 ADB 测试入口仍仅执行单竿。修改规则后运行 [跨端对照测试](../../tests/test_android_coastal.py) 和桌面回归，再重新构建 APK。
 
 [手机 HUD](hud/src/fishing.rs) 读取 1280×576 紧密排列的 BGRA。鱼影和准星模型使用中间的 1024×576 画面，[缩放](hud/src/viewport.rs) 到桌面模型的 1280×720 视口。游戏触点仍在 2400×1080 物理坐标中。卷线轮消失和咬钩后没有卷线轮均不直接代表捕获成功。
 
