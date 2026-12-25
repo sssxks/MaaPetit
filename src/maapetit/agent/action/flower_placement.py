@@ -3,9 +3,10 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
-from math import ceil, dist, remainder
+from math import dist, remainder
 import json
 import sys
+from typing import NamedTuple
 
 from maa.custom_action import CustomAction
 
@@ -13,7 +14,7 @@ from maapetit._native import (
     PlacementError as PlacementError, align_to_corners as align_to_corners, corner_indices as corner_indices,
     MAX_PREVIEW_RETRIES, UnreadablePreview, place_flower,
     Target as Target, MAX_PLACEMENT_SIDE, plan_flowers, select_flower,
-    DRAG_BOTTOM, DRAG_SIDE, DRAG_TOP, HEADER_BOTTOM,
+    DRAG_BOTTOM, DRAG_SIDE, DRAG_TOP, flower_drag_limits, flower_pickup,
     can_preview, clear_of_controls, drag_point as drag_point, flower_inventory,
     layout_points as layout_points, over_load_meter as over_load_meter, reachable, same_tile,
 )
@@ -24,7 +25,7 @@ from maapetit.agent.flower_vision import (
     BOTTOM_SHADE_Y, Grid, Point, Stack, camera_moved, drop_visible, grid_near,
     preview_center, vision_for,
 )
-from maapetit.agent.game_view import REFERENCE_VIEWPORT, DisplayProfile, GameViewport
+from maapetit.agent.game_view import DisplayProfile, GameViewport
 from maapetit.agent.navigation.models import NavigationError
 from maapetit.agent.registration import agent_action
 from maapetit.agent.task_control import TaskStopped
@@ -43,27 +44,20 @@ def inventory_counts(stacks, required: Mapping[str, int] | None = None):
 
 
 MAX_TAB_RETRIES = 2
-DRAG_CLEARANCE_PX = 100
 SCREEN_CENTER = (640, 360)  # The inventory and toolbar disappear while dragging.
 MAP_CENTER = (640, 256)  # Between the construction toolbar and inventory, in 1280×720.
 
 
-def drag_margin(client_height: int, viewport: GameViewport = REFERENCE_VIEWPORT) -> int:
-    # At 1080p the old 50 px margin only clears 75 client pixels. Both edges pan.
-    height = round(client_height * viewport.height / viewport.frame_size[1])
-    return max(DRAG_TOP, ceil(DRAG_CLEARANCE_PX * 720 / (height or 1080)))
+class DragLimits(NamedTuple):
+    side: int
+    top: int
+    bottom: int
 
 
-def pickup_side_margin(client_width: int, viewport: GameViewport = REFERENCE_VIEWPORT) -> int:
+def drag_limits(client_width: int, client_height: int, viewport: GameViewport) -> DragLimits:
     width = round(client_width * viewport.content_size[0] / viewport.frame_size[0])
-    return max(DRAG_SIDE, ceil(DRAG_CLEARANCE_PX * 1280 / (width or 1280)))
-
-
-def drag_top_limit(client_height: int, viewport: GameViewport = REFERENCE_VIEWPORT) -> int:
-    # At native 16:10, wide layouts can span the load meter. Pass below it
-    # within the same tile. A letterboxed viewport still has 16:9 geometry.
-    top = HEADER_BOTTOM if viewport.detected_profile == DisplayProfile.FULLSCREEN else DRAG_TOP
-    return max(top, drag_margin(client_height, viewport))
+    height = round(client_height * viewport.height / viewport.frame_size[1])
+    return DragLimits(*flower_drag_limits((width, height), viewport.detected_profile == DisplayProfile.FULLSCREEN))
 
 
 class FlowerPlacement:
@@ -310,28 +304,14 @@ class FlowerPlacement:
         raise PlacementError("拖花时未识别到俯视粗网格，请检查镜头和物品栏。")
 
     def drag_flower(self, source: Stack, preview: Callable[[], bool]) -> bool:
-        x, y = source.center
-        w, h = source.card_size
-        # A scrolled card can lie entirely inside the camera pan zone. Keep
-        # the press inside the card, with a 10% inset from its rounded edges.
-        safe_x = max(self.pickup_side, min(1280-self.pickup_side, x))
-        reach = 2*w//5
-        start_x = max(x-reach, min(x+reach, safe_x))
-        start_y = max(y-2*h//5, min(y, self.drag_bottom))
+        press, lift, hold = flower_pickup(source.center, source.card_size, self.pickup_side, self.drag_bottom)
 
         def lift_and_preview():
-            # Clear the pan zone before the first wait. Scale the inward move
-            # by the card aspect so the lift stays steeper than a page swipe.
-            rise = 24 + ceil(abs(safe_x-start_x) * h / w)
-            lift_y = min(start_y-rise, self.drag_bottom)
-            self.move((safe_x, lift_y), .06)
-            hold_x = safe_x
-            if x != safe_x:
-                hold_x += w//2 if x < safe_x else -(w//2)
-            self.move((hold_x, lift_y-96), .3)
+            self.move(lift, .06)
+            self.move(hold, .3)
             return preview()
 
-        return self.rt.drag_with_preview((start_x, start_y), lift_and_preview,
+        return self.rt.drag_with_preview(press, lift_and_preview,
                                          cancel_key="stow_tool", confirm_cancel=self.confirm_cancel)
 
     def preview_tile(self, point: Point, *, extra_frames: int = 0) -> TilePreview | None:
@@ -814,9 +794,7 @@ class FlowerPlacement:
         self.read_inventory(flowers, required)
         self.log("整阵库存充足。")
         width, height = self.rt.controller.resolution
-        self.pickup_side = pickup_side_margin(width, self.rt.viewport)
-        self.drag_top = drag_top_limit(height, self.rt.viewport)
-        self.drag_bottom = 720 - drag_margin(height, self.rt.viewport)
+        self.pickup_side, self.drag_top, self.drag_bottom = drag_limits(width, height, self.rt.viewport)
         self.prepare_camera(params["rows"], params["cols"])
         sites = self.find_site(params["rows"], params["cols"], params.get("obstacles", []),
                                preferred_names=required.keys())

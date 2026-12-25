@@ -1389,7 +1389,7 @@ def test_top_left_tile_can_be_reached_from_beside_the_name():
     (0, 67), (720, 100), (900, 80), (1080, 67), (1200, 60), (1440, 50), (2160, 50),
 ])
 def test_drag_top_reserves_at_least_100_client_pixels(height, limit):
-    assert action.drag_top_limit(height) == limit
+    assert action.drag_limits(0, height, REFERENCE_VIEWPORT).top == limit
     assert drag_point((300, 30), limit) == (300, limit)
     assert drag_point((300, 690), limit) == (300, 670)
     if height:
@@ -1398,7 +1398,7 @@ def test_drag_top_reserves_at_least_100_client_pixels(height, limit):
 
 def test_1080p_nudges_before_picking_up_if_top_row_cannot_be_reached_safely():
     run = preview_fixture()
-    run.drag_top = action.drag_top_limit(1080)
+    run.drag_top = action.drag_limits(0, 1080, REFERENCE_VIEWPORT).top
     grid = Grid((666, 360), (52.7, 0.), (0., 52.5))
     assert layout_points(grid, 13, 13)[0] == (244, 45)
     assert not layout_points(grid, 13, 13, run.drag_top)
@@ -1418,7 +1418,7 @@ def test_1080p_nudges_before_picking_up_if_top_row_cannot_be_reached_safely():
 
 def test_1080p_top_corners_and_actual_drop_use_the_same_safe_pointer():
     run = preview_fixture()
-    run.drag_top = action.drag_top_limit(1080)
+    run.drag_top = action.drag_limits(0, 1080, REFERENCE_VIEWPORT).top
     grid = Grid((663, 367), (52.66, 0.), (-.03, 52.67))
     run.locate_grid.return_value = grid
     points = layout_points(grid, 13, 13, run.drag_top)
@@ -1440,7 +1440,7 @@ def test_1080p_top_corners_and_actual_drop_use_the_same_safe_pointer():
 
 def test_1080p_inward_probe_rejects_next_row_and_recall_stays_in_bounds():
     run = preview_fixture()
-    run.drag_top = action.drag_top_limit(1080)
+    run.drag_top = action.drag_limits(0, 1080, REFERENCE_VIEWPORT).top
     run.preview_grid = Grid((663, 367), (52.66, 0.), (-.03, 52.67))
     point = (874, 51)
     run.rt.capture.side_effect = lambda: preview_frame((874, 104))
@@ -1458,16 +1458,16 @@ def test_letterboxed_16_10_uses_the_height_of_the_16_9_game_area():
     frame[40:760] = 128
     viewport, _ = parse_game_frame(frame)
     assert viewport.height == 720 and viewport.vertical_scale == 1.
-    assert action.drag_top_limit(1200, viewport) == 67
-    assert action.drag_top_limit(1600, viewport) == 50
+    assert action.drag_limits(0, 1200, viewport).top == 67
+    assert action.drag_limits(0, 1600, viewport).top == 50
 
 
 @pytest.mark.parametrize("size", [(1280, 800), (1152, 720)])
 def test_native_16_10_probes_below_the_load_meter_in_the_same_column(size):
     viewport = GameViewport(size, 0, size[1])
     run = preview_fixture()
-    run.drag_top = action.drag_top_limit(1600, viewport)
-    assert run.drag_top == action.drag_top_limit(1200, viewport) == 70
+    run.drag_top = action.drag_limits(0, 1600, viewport).top
+    assert run.drag_top == action.drag_limits(0, 1200, viewport).top == 70
     # Measured at 2560×1600. The top-right tile sits under the load meter.
     grid = Grid((633, 298), (58.486, -.046), (-.048, 52.749))
     aligned = Grid((633, 317), grid.right, grid.down)
@@ -1880,8 +1880,7 @@ def test_full_width_zoomed_out_placement_stays_in_bounds(monkeypatch, width, hei
     grid = Grid((636, 352), (41.7 / viewport.vertical_scale, -.05), (.06, 41.7))
     run.hover_grid = Mock(return_value=grid)
     run.locate_grid.return_value = grid
-    top = action.drag_top_limit(height, viewport)
-    bottom = 720 - action.drag_margin(height, viewport)
+    _, top, bottom = action.drag_limits(width, height, viewport)
     points = layout_points(grid, 15, 15, top, bottom)
     if (width, height) == (1920, 1080):
         # Keep the rightmost column clear of the load meter on the 1080p map.
@@ -2158,7 +2157,7 @@ def corner_grid_only(point):
 def test_any_corner_can_use_two_local_grids_only_for_alignment(rows, cols, index):
     run = preview_fixture()
     if rows == 7:
-        run.drag_top = action.drag_top_limit(1080)
+        run.drag_top = action.drag_limits(0, 1080, REFERENCE_VIEWPORT).top
     points = layout_points(CENTER_GRID, rows, cols, run.drag_top)
     x, y = points[index]
     measured = (x+3, y+2)
@@ -2675,7 +2674,7 @@ def test_edge_card_pickup_stays_on_card_then_clears_edges_in_both_drags(
 
 def test_pickup_uses_content_width_and_measured_card_bounds(monkeypatch):
     viewport = GameViewport((1600, 720), 0, 720, left=160, width=1280)
-    assert action.pickup_side_margin(1600, viewport) == 100
+    assert action.drag_limits(1600, 0, viewport).side == 100
     frame = np.zeros((720, 1280, 3), np.uint8)
     frame[610:690, :56] = (75, 83, 90)
     vision = FlowerVision(horizontal_scale=.7)
@@ -2684,7 +2683,7 @@ def test_pickup_uses_content_width_and_measured_card_bounds(monkeypatch):
     source, = vision.stacks(frame)
     assert source.card_size == (56, 80)
     run = preview_fixture()
-    run.pickup_side = action.pickup_side_margin(1828)
+    run.pickup_side = action.drag_limits(1828, 0, REFERENCE_VIEWPORT).side
     run.drag_flower(source, lambda: False)
     x, y = run.rt.drag_with_preview.call_args.args[0]
     assert 28 < x < 56

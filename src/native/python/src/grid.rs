@@ -1,6 +1,6 @@
 use super::PlacementError;
-use petit_hud::flower::{self, DRAG_BOTTOM, DRAG_TOP, DragArea};
 use petit_flower::grid::{Grid, Point, Shape, Vector};
+use petit_hud::flower::{self, DRAG_BOTTOM, DRAG_TOP, DragArea};
 use pyo3::prelude::*;
 
 #[pyclass(name = "Grid", module = "maapetit._native", frozen, eq)]
@@ -100,7 +100,20 @@ fn layout_points(
     .fit(grid.0, shape))
 }
 
+#[pyfunction]
+fn flower_drag_limits(size: Point, fullscreen: bool) -> (i32, i32, i32) {
+    let (side, area) = flower::drag_limits(size, fullscreen);
+    (side, area.top, area.bottom)
+}
+
+#[pyfunction]
+fn flower_pickup(center: Point, size: Point, side: i32, bottom: i32) -> PyResult<[Point; 3]> {
+    flower::pickup(center, size, side, bottom).map_err(PlacementError::new_err)
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(flower_pickup, m)?)?;
+    m.add_function(wrap_pyfunction!(flower_drag_limits, m)?)?;
     m.add_class::<PyGrid>()?;
     m.add("DRAG_TOP", DRAG_TOP)?;
     m.add("DRAG_BOTTOM", DRAG_BOTTOM)?;

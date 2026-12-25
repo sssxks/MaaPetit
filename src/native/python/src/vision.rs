@@ -1,9 +1,9 @@
 use super::grid::PyGrid;
-use petit_hud::flower;
 use petit_flower::{
     grid::Point,
     vision::{self, Frame},
 };
+use petit_hud::flower;
 use pyo3::{buffer::PyBuffer, exceptions::PyValueError, prelude::*, types::PySlice};
 
 struct Patch {

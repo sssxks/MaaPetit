@@ -19,6 +19,59 @@ pub const DRAG_SIDE: i32 = 60;
 pub const DRAG_TOP: i32 = 50;
 pub const DRAG_BOTTOM: i32 = 670;
 
+/// The game starts panning within 100 physical pixels of a content edge.
+/// Size excludes letterboxing. Use the 16:10 header limit only on native fullscreen.
+pub fn drag_limits((width, height): Point, fullscreen: bool) -> (i32, DragArea) {
+    let width = if width > 0 { width as u32 } else { 1280 };
+    let height = if height > 0 { height as u32 } else { 1080 };
+    let side = DRAG_SIDE.max(128_000u32.div_ceil(width) as i32);
+    let margin = DRAG_TOP.max(72_000u32.div_ceil(height) as i32);
+    let top = if fullscreen {
+        margin.max(HEADER_BOTTOM)
+    } else {
+        margin
+    };
+    (
+        side,
+        DragArea {
+            top,
+            bottom: 720 - margin,
+        },
+    )
+}
+
+/// Press inside the rounded card, leave the pan zone, then hold above the bar.
+pub fn pickup(
+    (x, y): Point,
+    (w, h): Point,
+    side: i32,
+    bottom: i32,
+) -> Result<[Point; 3], &'static str> {
+    if !(0..1280).contains(&x)
+        || !(0..720).contains(&y)
+        || !(1..=1280).contains(&w)
+        || !(1..=720).contains(&h)
+        || !(0..=640).contains(&side)
+        || !(0..720).contains(&bottom)
+    {
+        return Err("无法安全拖起花卡，请检查画面尺寸。");
+    }
+    let safe = x.clamp(side, 1280 - side);
+    let reach = 2 * w / 5;
+    let press = (
+        safe.clamp(x - reach, x + reach),
+        bottom.clamp(y - 2 * h / 5, y),
+    );
+    // Keep the initial slope steeper than a horizontal inventory swipe.
+    let rise = 24 + (safe.abs_diff(press.0) * h as u32).div_ceil(w as u32) as i32;
+    let lift = (safe, (press.1 - rise).clamp(0, bottom));
+    let hold = (
+        (safe + (safe - x).signum() * (w / 2)).clamp(0, 1279),
+        (lift.1 - 96).max(0),
+    );
+    Ok([press, lift, hold])
+}
+
 pub fn over_load_meter((x, y): Point) -> bool {
     (900..=1025).contains(&x) && y < HEADER_BOTTOM
 }

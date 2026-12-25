@@ -35,6 +35,9 @@ DRAG_BOTTOM: int
 DRAG_SIDE: int
 HEADER_BOTTOM: int
 
+def flower_drag_limits(size: _Point, fullscreen: bool) -> tuple[int, int, int]: ...
+def flower_pickup(center: _Point, size: _Point, side: int, bottom: int) -> list[_Point]: ...
+
 class Grid:
     def __init__(self, center: _Point, right: _Vector, down: _Vector, perspective: float = ...) -> None: ...
     @property
