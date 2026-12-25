@@ -150,3 +150,99 @@ pub fn boxes(frame: &impl Frame, sx: f64, sy: f64, highlighted: bool) -> Vec<Bou
     out.sort_unstable();
     out
 }
+
+pub struct Card(Vec<[u8; 3]>);
+
+impl Frame for Card {
+    fn size(&self) -> (usize, usize) {
+        (80, 80)
+    }
+    fn bgr(&self, x: usize, y: usize) -> [u8; 3] {
+        self.0[y * 80 + x]
+    }
+}
+
+/// Resample a detected card at pixel centers, with edge replication.
+/// Keep the 80×80 patch hot for the many candidate artwork alignments.
+pub fn card(frame: &impl Frame, b: Bounds) -> Option<Card> {
+    let (w, h) = frame.size();
+    if b.width > w.min(1280)
+        || b.height > h.min(720)
+        || b.width == 0
+        || b.height == 0
+        || b.x.checked_add(b.width)? > w
+        || b.y.checked_add(b.height)? > h
+    {
+        return None;
+    }
+    let taps = |n: usize| -> [(usize, usize, u32); 80] {
+        std::array::from_fn(|i| {
+            let pos = ((2 * i + 1) * n).saturating_sub(80);
+            let lo = pos / 160;
+            (lo, (lo + 1).min(n - 1), (pos % 160) as u32)
+        })
+    };
+    let blend = |a: [u8; 3], b: [u8; 3], t: u32| -> [u32; 3] {
+        std::array::from_fn(|i| u32::from(a[i]) * (160 - t) + u32::from(b[i]) * t)
+    };
+    let mut pixels = Vec::with_capacity(6400);
+    let horizontal = taps(b.width);
+    for (y0, y1, v) in taps(b.height) {
+        for &(x0, x1, u) in &horizontal {
+            let row = |y| {
+                blend(
+                    frame.bgr(b.x + x0, b.y + y),
+                    frame.bgr(b.x + x1, b.y + y),
+                    u,
+                )
+            };
+            let (a, c) = (row(y0), row(y1));
+            pixels.push(std::array::from_fn(|i| {
+                ((a[i] * (160 - v) + c[i] * v + 12800) / 25600) as u8
+            }));
+        }
+    }
+    Some(Card(pixels))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Page;
+    impl Frame for Page {
+        fn size(&self) -> (usize, usize) {
+            (1280, 720)
+        }
+        fn bgr(&self, x: usize, y: usize) -> [u8; 3] {
+            match (x, y) {
+                (40..=99, 610..=689) => [75, 83, 90],
+                (105..=164, 610..=689) => [95, 104, 112],
+                (0..=1279, 600..=600) => [75, 83, 90],
+                _ => [0; 3],
+            }
+        }
+    }
+
+    #[test]
+    fn separate_hover_from_stock_on_an_ultrawide_page() {
+        let first = boxes(&Page, 0.75, 1., false);
+        assert_eq!(
+            first,
+            [Bounds {
+                x: 40,
+                y: 610,
+                width: 60,
+                height: 80
+            }]
+        );
+        assert_eq!(
+            boxes(&Page, 0.75, 1., true),
+            [Bounds { x: 105, ..first[0] }]
+        );
+        let tile = card(&Page, first[0]).unwrap();
+        for x in [0, 40, 79] {
+            assert_eq!(tile.bgr(x, 79), [75, 83, 90]);
+        }
+    }
+}

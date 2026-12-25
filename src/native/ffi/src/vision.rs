@@ -178,6 +178,92 @@ pub struct Stack {
     count: u32,
 }
 
+struct Reader {
+    icons: petit_flower::cards::Atlas,
+    digits: petit_flower::digits::Digits,
+}
+
+impl Reader {
+    // SAFETY: all three input arrays must be present for their declared lengths.
+    unsafe fn open(data: &FlowerAtlas) -> Option<Self> {
+        let len = data.icons_len as usize;
+        let samples = data.samples as usize;
+        if data.icons.is_null()
+            || data.digits.is_null()
+            || data.labels.is_null()
+            || len > isize::MAX as usize
+            || samples > isize::MAX as usize / 96
+        {
+            return None;
+        }
+        // SAFETY: the ranges fit isize and are valid by the caller contract.
+        let (icons, digits, labels) = unsafe {
+            (
+                slice::from_raw_parts(data.icons, len),
+                slice::from_raw_parts(data.digits, samples * 96),
+                slice::from_raw_parts(data.labels, samples),
+            )
+        };
+        Some(Self {
+            icons: petit_flower::cards::Atlas::new(icons).ok()?,
+            digits: petit_flower::digits::Digits::new(digits, labels).ok()?,
+        })
+    }
+
+    fn read(&self, tile: &impl Frame) -> Stack {
+        Stack {
+            icon: self.icons.identify(tile).map_or(-1, |index| index as i32),
+            count: self.digits.count(tile).unwrap_or(0),
+        }
+    }
+}
+
+/// Scan the visible inventory in a 1280×720 construction frame.
+/// Return the required number of stacks, or -1 for invalid arguments.
+/// No writes occur if the output array is too short.
+///
+/// # Safety
+/// Same atlas contract as [maapetit_flower_read_v1]. The input frame must
+/// remain live and immutable. Provide capacity separate writable stacks.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_flower_scan_v1(
+    atlas: *const FlowerAtlas,
+    frame: *const Image,
+    sx: f64,
+    sy: f64,
+    out: *mut Stack,
+    capacity: u32,
+) -> i32 {
+    use petit_hud::inventory;
+    if atlas.is_null()
+        || frame.is_null()
+        || (out.is_null() && capacity != 0)
+        || !(0.5..=1.5).contains(&sx)
+        || !(0.5..=1.5).contains(&sy)
+    {
+        return -1;
+    }
+    let result = catch_unwind(|| {
+        // SAFETY: both descriptors and all backing arrays live through this call.
+        let (reader, image) = unsafe { (Reader::open(&*atlas)?, (*frame).view()?) };
+        if image.size() != (1280, 720) {
+            return None;
+        }
+        let boxes = inventory::boxes(&image, sx, sy, false);
+        let n = i32::try_from(boxes.len()).ok()?;
+        if n > 0 && boxes.len() <= capacity as usize {
+            let stacks = boxes
+                .into_iter()
+                .map(|b| Some(reader.read(&inventory::card(&image, b)?)))
+                .collect::<Option<Vec<_>>>()?;
+            // SAFETY: the separate caller output fits all n initialized stacks.
+            unsafe { out.copy_from_nonoverlapping(stacks.as_ptr(), stacks.len()) }
+        }
+        Some(n)
+    });
+    result.ok().flatten().unwrap_or(-1)
+}
+
 /// Read icon and quantity together. Invalid inputs leave the output untouched.
 ///
 /// # Safety
@@ -192,49 +278,24 @@ pub unsafe extern "C" fn maapetit_flower_read_v1(
     count: u32,
     out: *mut Stack,
 ) -> i32 {
-    // SAFETY: non-null atlas descriptors are aligned and live by contract.
-    let Some(data) = (unsafe { atlas.as_ref() }) else {
-        return -1;
-    };
     let n = count as usize;
-    let len = data.icons_len as usize;
-    let samples = data.samples as usize;
-    if data.icons.is_null()
-        || data.digits.is_null()
-        || data.labels.is_null()
+    if atlas.is_null()
         || cards.is_null()
         || out.is_null()
         || n == 0
-        || len > isize::MAX as usize
-        || samples > isize::MAX as usize / 96
         || n > isize::MAX as usize / size_of::<Image>()
     {
         return -1;
     }
-    // SAFETY: the caller owns all four readable ranges, bounded to fit isize.
-    let (icons, digits, labels, cards) = unsafe {
-        (
-            slice::from_raw_parts(data.icons, len),
-            slice::from_raw_parts(data.digits, samples * 96),
-            slice::from_raw_parts(data.labels, samples),
-            slice::from_raw_parts(cards, n),
-        )
-    };
     let result = catch_unwind(|| {
-        let digits = petit_flower::digits::Digits::new(digits, labels).ok()?;
-        let atlas = petit_flower::cards::Atlas::new(icons).ok()?;
+        // SAFETY: the atlas and n readable descriptors are live by contract.
+        let (reader, cards) = unsafe { (Reader::open(&*atlas)?, slice::from_raw_parts(cards, n)) };
         cards
             .iter()
             .map(|image| {
                 // SAFETY: each descriptor's backing pixels outlive the whole batch.
                 let tile = unsafe { image.view() }?;
-                if tile.size() != (80, 80) {
-                    return None;
-                }
-                Some(Stack {
-                    icon: atlas.identify(&tile).map_or(-1, |index| index as i32),
-                    count: digits.count(&tile).unwrap_or(0),
-                })
+                (tile.size() == (80, 80)).then(|| reader.read(&tile))
             })
             .collect::<Option<Vec<_>>>()
     });

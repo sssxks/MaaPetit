@@ -57,6 +57,12 @@ typedef struct { int32_t icon; uint32_t count; } PetitFlowerStack;
 int32_t maapetit_flower_read_v1(const PetitFlowerAtlas *atlas, const PetitImage *cards,
                                uint32_t count, PetitFlowerStack *out);
 
+/* Scan a 1280×720 inventory frame. sx, sy are the horizontal and vertical
+ * card scales relative to 16:9. Returns stack count or -1 on error.
+ * If capacity is insufficient, nothing is written. */
+int32_t maapetit_flower_scan_v1(const PetitFlowerAtlas *atlas, const PetitImage *frame,
+                               double sx, double sy, PetitFlowerStack *out, uint32_t capacity);
+
 #ifdef __cplusplus
 }
 #endif
