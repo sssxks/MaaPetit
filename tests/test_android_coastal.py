@@ -112,7 +112,7 @@ def game(phone):
     ):
         detector.return_value.detect.return_value = [SimpleNamespace(cx=600, cy=300)]
         ring = vision.return_value.detect_cast_reticle
-        ring.return_value = SimpleNamespace(state="hit")
+        ring.return_value = SimpleNamespace(state="hit", cx=600, cy=300)
         clock.return_value = 0
         read = Mock()
         yield SimpleNamespace(
@@ -174,7 +174,7 @@ def test_late_bite_does_not_press_again(game, tmp_path, capsys):
 def test_cast_adjust_tension_and_evidence(game, tmp_path, capsys, first_red_ms, release_ms):
     game.ring.side_effect = [
         SimpleNamespace(state="miss", cx=500, cy=200),
-        SimpleNamespace(state="hit"),
+        SimpleNamespace(state="hit", cx=600, cy=300),
     ]
     ready = frame(ready=True)
     tension = frame(reel=True, red=True)

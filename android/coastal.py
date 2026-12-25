@@ -40,12 +40,11 @@ class Cast:
         self.fish = detector
         self.coast = CoastalVision()
 
-    def adjust(self, scene: Frame, ring: CastReticle) -> None:
+    def adjust(self, centers: list[tuple[float, float]], ring: CastReticle) -> None:
         point = self.phone.point
         if point is None:
             return
-        fish = self.fish.detect(scene)
-        target = FishingCast.drag(point, (ring.cx, ring.cy), [(f.cx, f.cy) for f in fish])
+        target = FishingCast.drag(point, (ring.cx, ring.cy), centers)
         if target is not None:
             self.phone.touch(target)
 
@@ -85,7 +84,14 @@ class Cast:
                 ring = (
                     self.coast.detect_cast_reticle(scene) if scene is not None else None
                 )
-                hit = ring is not None and ring.state == "hit"
+                centers = (
+                    [(f.cx, f.cy) for f in self.fish.detect(scene)]
+                    if scene is not None and ring is not None else []
+                )
+                hit = (
+                    ring is not None and ring.state == "hit"
+                    and FishingCast.aligned((ring.cx, ring.cy), centers)
+                )
                 point = self.phone.point
                 now = now_ms()
                 if (
@@ -98,7 +104,7 @@ class Cast:
                 action = core.step(now, hud, point is not None, now - changed, hit=hit)
                 if action == "adjust":
                     if ring is not None and scene is not None:
-                        self.adjust(scene, ring)
+                        self.adjust(centers, ring)
                         if self.phone.point != point:
                             changed = now_ms()
                     sleep(0.47)

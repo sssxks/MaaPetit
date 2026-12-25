@@ -7,22 +7,32 @@ fn in_view([x, y]: Center) -> bool {
     (0.0..1280.0).contains(&x) && (0.0..720.0).contains(&y)
 }
 
-/// Match the closest fish in the 1280×720 model view to the reticle, then
-/// apply the calibrated drag in physical touch coordinates. Keep the last
-/// point when either detection is missing, so release preserves the aim.
-pub fn drag(point: [i32; 2], ring: Center, fish: &[Center]) -> Option<[i32; 2]> {
+fn nearest_offset(ring: Center, fish: &[Center]) -> Option<Center> {
     if !in_view(ring) {
         return None;
     }
-    let [dx, dy] = fish
-        .iter()
+    fish.iter()
         .copied()
         .filter(|&center| in_view(center))
         .map(|[x, y]| [x - ring[0], y - ring[1]])
         .min_by(|a, b| {
             let distance = |p: &Center| p[0] * p[0] + p[1] * p[1];
             distance(a).total_cmp(&distance(b))
-        })?;
+        })
+}
+
+/// A solid reticle can still graze a moving school. Correct visible offsets
+/// before release. When the fish is occluded the reticle remains the only cue.
+pub fn aligned(ring: Center, fish: &[Center]) -> bool {
+    in_view(ring)
+        && nearest_offset(ring, fish).is_none_or(|[dx, dy]| dx.abs() <= 32. && dy.abs() <= 70.)
+}
+
+/// Match the closest fish in the 1280×720 model view to the reticle, then
+/// apply the calibrated drag in physical touch coordinates. Keep the last
+/// point when either detection is missing, so release preserves the aim.
+pub fn drag(point: [i32; 2], ring: Center, fish: &[Center]) -> Option<[i32; 2]> {
+    let [dx, dy] = nearest_offset(ring, fish)?;
     Some([
         (f64::from(point[0]) + dx * 0.59)
             .round()
@@ -34,6 +44,14 @@ pub fn drag(point: [i32; 2], ring: Center, fish: &[Center]) -> Option<[i32; 2]> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grazing_hits_from_field_runs_need_correction() {
+        assert!(!aligned([571., 280.], &[[611., 206.]]));
+        assert!(!aligned([630., 230.], &[[565., 256.]]));
+        assert!(aligned([630., 230.], &[[629., 164.]]));
+        assert!(aligned([630., 230.], &[]));
+    }
 
     #[test]
     fn nearest_fish_reproduces_the_field_drag() {

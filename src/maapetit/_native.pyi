@@ -76,6 +76,8 @@ class TargetLock:
 
 class FishingCast:
     @staticmethod
+    def aligned(ring: tuple[float, float], fish: list[tuple[float, float]]) -> bool: ...
+    @staticmethod
     def drag(
         point: tuple[int, int], ring: tuple[float, float], fish: list[tuple[float, float]]
     ) -> tuple[int, int] | None: ...

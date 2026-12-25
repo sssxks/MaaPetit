@@ -12,6 +12,7 @@ final class CoastalCore {
         void maapetit_rod_button_v1(int[] point);
         int maapetit_coastal_observe_v2(int[] bgra, int length);
         int maapetit_coastal_view_v1(int[] bgra, int length, int[] view, int capacity);
+        int maapetit_coastal_aligned_v1(double rx, double ry, double[] fish, int count);
         int maapetit_coastal_drag_v1(int[] point, double rx, double ry, double[] fish, int count);
         int maapetit_coastal_input_v1(int[] view, int bytes, int cx, int cy, Pointer out, int count);
         Pointer maapetit_reticle_new_v1(byte[] miss, byte[] hit, int size);
@@ -55,18 +56,31 @@ final class CoastalCore {
         return point;
     }
 
-    static int[] drag(int x, int y, CoastalModels.Detection scene) {
-        var ring = scene.reticle();
-        if (ring == null || scene.fish().isEmpty()) return null;
-        int[] point = {x, y};
+    private static double[] centers(CoastalModels.Detection scene) {
         double[] centers = new double[scene.fish().size() * 2];
         int i = 0;
         for (var fish : scene.fish()) {
             centers[i++] = fish.cx();
             centers[i++] = fish.cy();
         }
+        return centers;
+    }
+
+    static boolean aligned(CoastalModels.Detection scene) {
+        var ring = scene.reticle();
+        if (ring == null || ring.state() != CoastalModels.State.HIT) return false;
+        int result = AGENT.maapetit_coastal_aligned_v1(ring.cx(), ring.cy(),
+                scene.fish().isEmpty() ? null : centers(scene), scene.fish().size());
+        if (result < 0) throw new IllegalStateException("Invalid fish coordinates");
+        return result == 1;
+    }
+
+    static int[] drag(int x, int y, CoastalModels.Detection scene) {
+        var ring = scene.reticle();
+        if (ring == null || scene.fish().isEmpty()) return null;
+        int[] point = {x, y};
         int accepted = AGENT.maapetit_coastal_drag_v1(point, ring.cx(), ring.cy(),
-                centers, scene.fish().size());
+                centers(scene), scene.fish().size());
         if (accepted < 0) throw new IllegalStateException("Invalid fish coordinates");
         return accepted == 1 ? point : null;
     }

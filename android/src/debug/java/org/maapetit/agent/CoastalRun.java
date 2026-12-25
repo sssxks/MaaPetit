@@ -202,8 +202,7 @@ public final class CoastalRun extends Instrumentation {
                     frame.recycle();
                 }
                 if (scene != null && !scene.fish().isEmpty()) flags |= CoastalCore.FISH;
-                if (scene != null && scene.reticle() != null && scene.reticle().state() == CoastalModels.State.HIT)
-                    flags |= CoastalCore.HIT;
+                if (scene != null && CoastalCore.aligned(scene)) flags |= CoastalCore.HIT;
                 var input = task.frame(game, flags, scan ? core.pixels() : null, map, scene);
                 if (input != previous || request != lastRequest || flags != lastFlags || scene != null) {
                     report((game.now()-start) + "ms " + request + " " + input + " flags=" + flags +
