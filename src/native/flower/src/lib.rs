@@ -1,4 +1,5 @@
 pub mod grid;
+pub mod placement;
 pub mod plan;
 
 use std::collections::{HashMap, HashSet};
