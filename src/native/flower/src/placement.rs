@@ -17,7 +17,15 @@ pub enum Drag {
 pub enum Stack {
     Missing,
     Unreadable,
-    Count(u32),
+    Count(NonZeroU32),
+}
+
+impl Stack {
+    /// A visible card with a zero OCR reading is unreadable. Only a missing
+    /// card can establish that the last item was consumed.
+    pub fn visible(count: u32) -> Self {
+        NonZeroU32::new(count).map_or(Self::Unreadable, Self::Count)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -104,7 +112,7 @@ impl Placement {
             (RecallUnreadable(_), Event::Recalled) => Done(Outcome::NoPreview),
             (Observe(attempt), Event::Observed(Observation { tile, stack })) => {
                 let remaining = match stack {
-                    Stack::Count(n) => Some(n),
+                    Stack::Count(n) => Some(n.get()),
                     Stack::Missing if self.before.get() == 1 => Some(0),
                     Stack::Missing | Stack::Unreadable => None,
                 };
@@ -222,7 +230,7 @@ mod tests {
             |attempt| {
                 Ok(Observation {
                     tile: Tile::Changed,
-                    stack: Stack::Count(5 - u32::from(attempt)),
+                    stack: Stack::visible(5 - u32::from(attempt)),
                 })
             },
         );

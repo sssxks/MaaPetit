@@ -45,7 +45,7 @@ fn place_flower(
             let stack = match (present, count) {
                 (false, _) => Stack::Missing,
                 (true, None) => Stack::Unreadable,
-                (true, Some(n)) => Stack::Count(n),
+                (true, Some(n)) => Stack::visible(n),
             };
             Ok(Observation { tile, stack })
         },

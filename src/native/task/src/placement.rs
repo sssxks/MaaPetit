@@ -22,7 +22,7 @@ fn event(value: &Value) -> Result<Event, &'static str> {
                 Some(Value::Null) => Stack::Unreadable,
                 Some(Value::String(s)) if s == "missing" => Stack::Missing,
                 Some(n) => {
-                    Stack::Count(u32::try_from(n.as_u64().ok_or(INVALID)?).map_err(|_| INVALID)?)
+                    Stack::visible(u32::try_from(n.as_u64().ok_or(INVALID)?).map_err(|_| INVALID)?)
                 }
                 None => return Err(INVALID),
             };
@@ -67,6 +67,19 @@ mod tests {
 
     fn run(events: Value) -> Result<Value, &'static str> {
         next(json!({"before":1,"events":events}).to_string().as_bytes())
+    }
+
+    #[test]
+    fn zero_from_the_native_reader_is_not_a_disappeared_last_card() {
+        let frame = json!({"tile":"changed","stack":0});
+        assert_eq!(
+            run(json!(["released", frame])).unwrap()["action"],
+            "observe"
+        );
+        assert_eq!(
+            run(json!(["released", frame, frame])).unwrap(),
+            json!({"result":"unconfirmed","remaining":null})
+        );
     }
 
     #[test]
