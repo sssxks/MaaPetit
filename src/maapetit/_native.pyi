@@ -1,7 +1,13 @@
 from collections.abc import Callable, Iterable
 from typing import Literal
 
-class ReelTension:
+RED_HOLD_S: float
+RED_RELEASE_S: float
+
+class FishingReel:
+    @property
+    def pending(self) -> bool: ...
+    def observe_idle(self, idle: bool) -> bool: ...
     @property
     def events(self) -> int: ...
     @property

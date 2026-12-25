@@ -86,27 +86,36 @@ impl FishingCast {
 }
 
 #[pyclass]
-pub struct ReelTension(petit_task::fishing::Tension);
+pub struct FishingReel(petit_task::fishing::Reel);
 
 #[pymethods]
-impl ReelTension {
+impl FishingReel {
     #[new]
     fn new() -> Self {
         Self(Default::default())
     }
 
     #[getter]
+    fn pending(&self) -> bool {
+        self.0.pending()
+    }
+
+    fn observe_idle(&mut self, idle: bool) -> bool {
+        self.0.observe_idle(idle)
+    }
+
+    #[getter]
     fn events(&self) -> u32 {
-        self.0.events()
+        self.0.tension().events()
     }
 
     #[getter]
     fn active(&self) -> bool {
-        self.0.active()
+        self.0.tension().active()
     }
 
     fn clear(&mut self) {
-        self.0.clear();
+        self.0.tension_mut().clear();
     }
 
     fn sample(
@@ -118,7 +127,11 @@ impl ReelTension {
         heartbeat: Option<f64>,
     ) -> &'static str {
         use petit_task::fishing::Pull;
-        match self.0.sample(now, red, held, pulse, heartbeat) {
+        match self
+            .0
+            .tension_mut()
+            .sample(now, red, held, pulse, heartbeat)
+        {
             Pull::Hold => "hold",
             Pull::RedEntry => "entry",
             Pull::RedPulse => "pulse",

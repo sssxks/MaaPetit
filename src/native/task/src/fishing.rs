@@ -1,4 +1,4 @@
-//! One hooked fish. Times are relative to the first press, in milliseconds.
+//! One hooked fish. The adapter owns the input clock and the final catch evidence.
 //! A disappearing reel can mean either a catch or an escape.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ReelAction {
@@ -66,14 +66,60 @@ impl Tension {
     }
 }
 
+pub const PULSE_MS: u64 = 160;
+pub const RELEASE_MS: u64 = 45;
+
+#[derive(Clone, Copy)]
+enum EndCue {
+    IdleHud,
+    MissingWheel(u64),
+}
+
 #[derive(Default)]
 pub struct Reel {
     tension: Tension,
     seen: bool,
-    missing_since: Option<u64>,
+    ending: Option<EndCue>,
 }
 
 impl Reel {
+    pub fn tension(&self) -> &Tension {
+        &self.tension
+    }
+    pub fn tension_mut(&mut self) -> &mut Tension {
+        &mut self.tension
+    }
+
+    pub fn pending(&self) -> bool {
+        self.ending.is_some()
+    }
+    pub fn resume(&mut self) {
+        self.ending = None;
+    }
+
+    /// Require a second observation even if no minimum interval is configured.
+    /// An idle HUD is positive evidence. A missing wheel can also be an occlusion.
+    fn confirm_end(&mut self, cue: EndCue) -> bool {
+        use EndCue::*;
+        match (self.ending, cue) {
+            (Some(IdleHud), IdleHud) => true,
+            (Some(MissingWheel(start)), MissingWheel(now)) => now.saturating_sub(start) >= 100,
+            _ => {
+                self.ending = Some(cue);
+                false
+            }
+        }
+    }
+
+    pub fn observe_idle(&mut self, idle: bool) -> bool {
+        if idle {
+            self.confirm_end(EndCue::IdleHud)
+        } else {
+            self.resume();
+            false
+        }
+    }
+
     pub fn update(
         &mut self,
         elapsed: u64,
@@ -87,11 +133,10 @@ impl Reel {
         }
         if visible {
             self.seen = true;
-            self.missing_since = None;
+            self.resume();
         } else if self.seen {
             // Ignore transient occlusion, but don't start another press during it.
-            let start = self.missing_since.get_or_insert(elapsed);
-            if elapsed.saturating_sub(*start) >= 100 {
+            if self.confirm_end(EndCue::MissingWheel(elapsed)) {
                 return ReelAction::Finished;
             }
             return ReelAction::Rest;
@@ -99,7 +144,7 @@ impl Reel {
             return ReelAction::NoReel;
         }
         if !held {
-            return if since_input < 45 {
+            return if since_input < RELEASE_MS {
                 ReelAction::Rest
             } else {
                 ReelAction::Hold
@@ -109,7 +154,7 @@ impl Reel {
             elapsed as f64 / 1000.,
             red,
             since_input as f64 / 1000.,
-            0.16,
+            PULSE_MS as f64 / 1000.,
             None,
         ) {
             Pull::Hold => ReelAction::Hold,
@@ -145,6 +190,19 @@ mod tests {
         assert_eq!(reel.update(650, true, true, false, 40), Rest);
         assert_eq!(reel.update(660, true, true, false, 50), Hold);
         assert_eq!(reel.update(720, true, true, true, 60), Hold);
+    }
+
+    #[test]
+    fn idle_requires_consecutive_observations() {
+        let mut reel = Reel::default();
+        assert!(!reel.observe_idle(true));
+        assert!(reel.pending());
+        assert!(!reel.observe_idle(false));
+        assert!(!reel.pending());
+        assert!(!reel.observe_idle(true));
+        reel.resume(); // overlay invalidated the first idle frame
+        assert!(!reel.observe_idle(true));
+        assert!(reel.observe_idle(true));
     }
 
     #[test]
