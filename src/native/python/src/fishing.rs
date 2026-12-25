@@ -17,18 +17,18 @@ impl TargetLock {
         self.0.pending()
     }
 
-    fn select(&self, points: Vec<[f32; 2]>) -> PyResult<usize> {
-        self.0
-            .select(&points)
-            .ok_or_else(|| PyValueError::new_err("no candidates"))
-    }
-
-    fn observe(&mut self, x: f32, y: f32) -> bool {
-        self.0.observe(x, y)
-    }
-
-    fn miss(&mut self) {
-        self.0.miss();
+    fn track(&mut self, points: Vec<[f32; 3]>) -> Option<(usize, &'static str)> {
+        use petit_game::pc::Approach;
+        let (index, approach) = self.0.track(&points)?;
+        Some((
+            index,
+            match approach {
+                Approach::Distant => "distant",
+                Approach::Watch => "watch",
+                Approach::Brake => "brake",
+                Approach::Verify => "verify",
+            },
+        ))
     }
 
     fn reset(&mut self) {

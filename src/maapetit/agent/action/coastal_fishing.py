@@ -1168,24 +1168,21 @@ class CoastalFishingAction(CustomAction):
                         else:
                             closer = range_retry.observe(castable, walk_clock.elapsed)
                             castable = [closer] if closer is not None else []
-                    selected = 0
-                    if target_lock.pending and len(castable) > 1:
-                        selected = target_lock.select([(f.cx, f.cy) for f in castable])
-                    candidate = castable[selected] if castable else None
-                    video_annotations.publish_fish(raw_fishes, candidate, eligible=castable)
-                    if candidate is not None:
+                    sighting = target_lock.track([(f.cx, f.cy, f.dist_to_player) for f in castable])
+                    video_annotations.publish_fish(
+                        raw_fishes, castable[sighting[0]] if sighting else None, eligible=castable,
+                    )
+                    if sighting is not None:
+                        selected, approach = sighting
+                        best_fish = castable[selected]
                         video_annotations.publish("path", ())
                         _sync_sprint(frame, now, want=False)
-                        best_fish = candidate
-                        close = best_fish.cy >= 180.0 or best_fish.dist_to_player <= 400.0
-                        confirmed = close and target_lock.observe(best_fish.cx, best_fish.cy)
-                        if not close:
-                            target_lock.miss()
+                        confirmations = 2 if approach == "verify" else int(approach != "distant")
                         debug_hud.update_fishing(
                             mode="coastal",
                             phase="fish_spotted",
                             phase_label="发现鱼影",
-                            detail=f"候选鱼影 ({int(best_fish.cx)},{int(best_fish.cy)}) 距 {int(best_fish.dist_to_player)}px · 确认 {2 if confirmed else int(close)}/2",
+                            detail=f"候选鱼影 ({int(best_fish.cx)},{int(best_fish.cy)}) 距 {int(best_fish.dist_to_player)}px · 确认 {confirmations}/2",
                             cast_no=stats.casts,
                             catches=catches,
                             clear_timer=True,
@@ -1200,258 +1197,251 @@ class CoastalFishingAction(CustomAction):
                                 "retreat_reason": None,
                             },
                         )
-                        # If fish is still far ahead near top of screen, keep walking closer first.
-                        if close:
-                            if not confirmed:
-                                # Stop walking on the first close sighting so momentum & steering
-                                # don't carry the player past the fish before frame 2 confirms it.
-                                if walking and (best_fish.cy >= 230.0 or best_fish.dist_to_player <= 400.0):
-                                    adapter._up(fwd_b)
-                                    walking = False
-                                    runtime.sleep(0.08)
-                                    continue
-                            else:
-                                if walking:
-                                    adapter._up(fwd_b)
-                                    walking = False
+                        if approach == "brake" and walking:
+                            adapter._up(fwd_b)
+                            walking = False
+                            runtime.sleep(0.08)
+                            continue
+                        if approach == "verify":
+                            if walking:
+                                adapter._up(fwd_b)
+                                walking = False
 
-                                if _timed_stop_pending():
-                                    continue
+                            if _timed_stop_pending():
+                                continue
+                            debug_hud.update_fishing(
+                                mode="coastal",
+                                phase="verifying_fish",
+                                phase_label="鱼影多视角复核",
+                                detail=f"复核目标 ({int(best_fish.cx)},{int(best_fish.cy)}) 面积 {best_fish.area_px}",
+                                fish_shadow={"state": "verifying", "retreat_reason": None},
+                                force=True,
+                            )
+                            with timed("verify"):
+                                verified_fish, verify_yaw = self._verify_fish_multi_angle(
+                                    runtime,
+                                    adapter,
+                                    ocean_side,
+                                    best_fish,
+                                    target_quality=target_quality,
+                                    tracker=adaptive_tracker,
+                                )
+                            if runtime.stopped:
+                                return False
+                            if _timed_stop_pending():
+                                continue
+                            verify_note = adaptive_tracker.record_verify_result(
+                                verified=verified_fish is not None,
+                                candidate=best_fish,
+                                now=task_time.monotonic(),
+                            )
+                            if verify_note:
+                                runtime.log(verify_note, detail=True)
+                            if verified_fish is None:
+                                rejected_verify_count += 1
+                                verify_reject_total += 1
+                                runtime.log("换视角二次确认未见符合条件的鱼影（疑似水面反光或目标游走），继续沿海岸巡逻。", detail=True)
+                                skip_fish_until = task_time.monotonic() + 0.55
                                 debug_hud.update_fishing(
                                     mode="coastal",
-                                    phase="verifying_fish",
-                                    phase_label="鱼影多视角复核",
-                                    detail=f"复核目标 ({int(best_fish.cx)},{int(best_fish.cy)}) 面积 {best_fish.area_px}",
-                                    fish_shadow={"state": "verifying", "retreat_reason": None},
-                                    force=True,
-                                )
-                                with timed("verify"):
-                                    verified_fish, verify_yaw = self._verify_fish_multi_angle(
-                                        runtime,
-                                        adapter,
-                                        ocean_side,
-                                        best_fish,
-                                        target_quality=target_quality,
-                                        tracker=adaptive_tracker,
-                                    )
-                                if runtime.stopped:
-                                    return False
-                                if _timed_stop_pending():
-                                    continue
-                                verify_note = adaptive_tracker.record_verify_result(
-                                    verified=verified_fish is not None,
-                                    candidate=best_fish,
-                                    now=task_time.monotonic(),
-                                )
-                                if verify_note:
-                                    runtime.log(verify_note, detail=True)
-                                if verified_fish is None:
-                                    rejected_verify_count += 1
-                                    verify_reject_total += 1
-                                    runtime.log("换视角二次确认未见符合条件的鱼影（疑似水面反光或目标游走），继续沿海岸巡逻。", detail=True)
-                                    skip_fish_until = task_time.monotonic() + 0.55
-                                    debug_hud.update_fishing(
-                                        mode="coastal",
-                                        phase="retreating",
-                                        phase_label="丢失鱼影回退",
-                                        detail=f"多视角复核未命中（累计 {rejected_verify_count} 次），冷却 0.55s 后继续巡逻",
-                                        fish_shadow={
-                                            "state": "lost",
-                                            "retreat_reason": "多视角复核未命中",
-                                            "cooldown_s": 0.55,
-                                        },
-                                        force=True,
-                                    )
-                                    prev_motion_frame = None
-                                    continue
-                                patrol_target = best_fish
-                                retrying_range = range_retry is not None
-                                if retrying_range:
-                                    runtime.log("沿岸巡逻已靠近原鱼影，复核通过，补抛一次。", detail=True)
-                                    range_retry = None
-                                best_fish = verified_fish
-                                last_fish_seen_at = task_time.monotonic()
-                                last_no_fish_hint_at = last_fish_seen_at
-                                rejected_verify_count = 0
-                                pre_aim_frame = runtime.capture()
-                                if best_fish.is_gold:
-                                    gold_meta = {
-                                        "frame_kind": "pre_aim",
-                                        "target_xy": [round(float(best_fish.cx), 1), round(float(best_fish.cy), 1)],
-                                        "box": [int(v) for v in best_fish.box],
-                                        "source": str(best_fish.source),
-                                        "is_gold": True,
-                                        "ocean_side": ocean_side,
-                                    }
-                                    if best_fish.source in ("ai_fish", "ai_gold"):
-                                        gold_meta["ai_conf"] = round(float(best_fish.peak_contrast) / 100.0, 3)
-                                    sampler.submit(pre_aim_frame, "gold_fish", meta=gold_meta, priority=True)
-
-                                gold_tag = "金边高品质" if best_fish.is_gold else ""
-                                runtime.log(
-                                    f"多视角确认{gold_tag}鱼影（位置 {int(best_fish.cx)},{int(best_fish.cy)}，面积 {best_fish.area_px}），开始闭环瞄准抛竿。",
-                                    detail=True,
-                                )
-                                debug_hud.update_fishing(
-                                    mode="coastal",
-                                    phase="aiming",
-                                    phase_label="鱼影捕获 · 闭环瞄准",
-                                    detail=f"锁定{gold_tag}鱼影 ({int(best_fish.cx)},{int(best_fish.cy)}) 面积 {best_fish.area_px}",
-                                    cast_no=stats.casts + 1,
-                                    catches=catches,
+                                    phase="retreating",
+                                    phase_label="丢失鱼影回退",
+                                    detail=f"多视角复核未命中（累计 {rejected_verify_count} 次），冷却 0.55s 后继续巡逻",
                                     fish_shadow={
-                                        "state": "locked",
-                                        "x": int(best_fish.cx),
-                                        "y": int(best_fish.cy),
-                                        "dist_px": round(float(best_fish.dist_to_player), 1),
-                                        "area_px": int(best_fish.area_px),
-                                        "is_gold": bool(best_fish.is_gold),
-                                        "source": str(best_fish.source),
-                                        "retreat_reason": None,
-                                        "cooldown_s": 0.0,
+                                        "state": "lost",
+                                        "retreat_reason": "多视角复核未命中",
+                                        "cooldown_s": 0.55,
                                     },
                                     force=True,
                                 )
-                                result = cast_session.fish_target(
-                                    best_fish, pre_aim_frame, frame, ocean_side, adaptive_tracker,
-                                    retrying_range=retrying_range,
-                                )
-                                if result is None:
-                                    return False
-                                loop_outcome = result.outcome
-                                aim_res = result.aim
-
-                                last_bag_check_at = 0.0
                                 prev_motion_frame = None
-                                place_history.clear()
-                                place_warned = False
-                                stall_ticks = 0
-                                lost_coast_ticks = 0
-                                if isinstance(loop_outcome, CastStopped) or (runtime.stopped and not isinstance(loop_outcome, CastCaught)):
-                                    return False
-                                if isinstance(loop_outcome, CastNetworkFailed):
-                                    network_error_reason = loop_outcome.message or "网络断线重连失败"
-                                    stop_reason = network_error_reason
-                                    break
-                                if isinstance(loop_outcome, CastNetworkRecovered):
-                                    if not patrol_only and not ensure_fishing_rod_equipped(runtime, adapter, fishing_vision):
-                                        return False
-                                    pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=6, dy_step=200)
-                                    retract_attempts = 0
-                                    hidden_hud_miss_streak = 0
-                                    hidden_hud_diag_logged = False
-                                    _reset_contour_pier_state()
-                                    stall_grace_until = task_time.monotonic() + 2.5
-                                    continue
-                                if isinstance(loop_outcome, CastDurationReached):
-                                    # Dispatch either deadline at the top of the patrol loop.
-                                    continue
-                                if isinstance(loop_outcome, (_CastLoopStop, _CastTargetLost)):
-                                    if verify_yaw:
-                                        _nav_ctrl.relative_camera(runtime.controller, -verify_yaw, 0)
-                                        runtime.sleep(0.08)
-                                    if isinstance(loop_outcome, _CastLoopStop):
-                                        stop_reason = loop_outcome.stop_reason
-                                        stamina_stopped = not runtime.stopped
-                                        break
-                                    runtime.log("进食后附近未找到原鱼影，继续沿岸搜索。", detail=True)
-                                    stall_grace_until = task_time.monotonic() + 2.5
-                                    continue
-                                if aim_res is None:
-                                    continue
-                                cast_session.record_outcome(result)
-                                if isinstance(loop_outcome, _AimCancelled):
-                                    aim_cancels += 1
-                                    cancel_reason_str = str(aim_res.cancel_reason or "timeout")
-                                    cancel_reasons[cancel_reason_str] += 1
-                                    if verify_yaw:
-                                        _nav_ctrl.relative_camera(runtime.controller, -verify_yaw, 0)
-                                        runtime.sleep(0.08)
-                                    if cancel_reason_str == "out_of_range" and not result.recast_used:
-                                        range_retry = RouteRecast(patrol_target, walk_clock.elapsed, task_time.monotonic())
-                                        runtime.log("抛竿越界，继续沿岸巡逻，靠近原鱼影后再试。", detail=True)
-                                        continue
-                                    # Resume scanning quickly after transient reticle loss; walk past
-                                    # confirmed static misses or unreachable targets before re-attempting.
-                                    cd_s = _cancel_fish_cooldown_s(aim_res.cancel_reason)
-                                    skip_fish_until = task_time.monotonic() + cd_s
-                                    debug_hud.update_fishing(
-                                        mode="coastal",
-                                        phase="retreating",
-                                        phase_label="瞄准取消 · 回退重寻",
-                                        detail=f"取消原因: {cancel_reason_str} · 冷却 {cd_s:.1f}s",
-                                        clear_timer=True,
-                                        fish_shadow={
-                                            "state": "retreating",
-                                            "retreat_reason": cancel_reason_str,
-                                            "cooldown_s": cd_s,
-                                        },
-                                        force=True,
-                                    )
-                                    continue
+                                continue
+                            patrol_target = best_fish
+                            retrying_range = range_retry is not None
+                            if retrying_range:
+                                runtime.log("沿岸巡逻已靠近原鱼影，复核通过，补抛一次。", detail=True)
+                                range_retry = None
+                            best_fish = verified_fish
+                            last_fish_seen_at = task_time.monotonic()
+                            last_no_fish_hint_at = last_fish_seen_at
+                            rejected_verify_count = 0
+                            pre_aim_frame = runtime.capture()
+                            if best_fish.is_gold:
+                                gold_meta = {
+                                    "frame_kind": "pre_aim",
+                                    "target_xy": [round(float(best_fish.cx), 1), round(float(best_fish.cy), 1)],
+                                    "box": [int(v) for v in best_fish.box],
+                                    "source": str(best_fish.source),
+                                    "is_gold": True,
+                                    "ocean_side": ocean_side,
+                                }
+                                if best_fish.source in ("ai_fish", "ai_gold"):
+                                    gold_meta["ai_conf"] = round(float(best_fish.peak_contrast) / 100.0, 3)
+                                sampler.submit(pre_aim_frame, "gold_fish", meta=gold_meta, priority=True)
 
-                                if isinstance(loop_outcome, CastCaught):
-                                    catches += 1
-                                    stats.last_catch_at = task_time.monotonic()
-                                    if record_harvest and loop_outcome.name:
-                                        harvest_counts[loop_outcome.name] += 1
-                                    stop_ctrl.note_catch()
-                                    recovery_used_since_catch = False
-                                    if result.target.is_gold:
-                                        gold_catches += 1
-                                    stats_tracker.note_catch_rarity(loop_outcome.name, loop_outcome.rarity)
-                                    if loop_outcome.is_radiant:
-                                        stats_tracker.note_catch_radiant(loop_outcome.name)
-                                    if loop_outcome.is_new:
-                                        stats_tracker.note_new_catch()
-                                    stats_tracker.note_last_catch(
-                                        loop_outcome.name,
-                                        rarity=loop_outcome.rarity,
-                                        is_radiant=loop_outcome.is_radiant,
-                                        cast_no=stats.casts,
-                                    )
-                                elif isinstance(loop_outcome, (CastEscaped, CastMiss)):
-                                    # A nearby escape is worth looking for sooner than a missed cast.
-                                    cooldown = 0.45 if isinstance(loop_outcome, CastEscaped) else 1.8
-                                    skip_fish_until = task_time.monotonic() + cooldown
+                            gold_tag = "金边高品质" if best_fish.is_gold else ""
+                            runtime.log(
+                                f"多视角确认{gold_tag}鱼影（位置 {int(best_fish.cx)},{int(best_fish.cy)}，面积 {best_fish.area_px}），开始闭环瞄准抛竿。",
+                                detail=True,
+                            )
+                            debug_hud.update_fishing(
+                                mode="coastal",
+                                phase="aiming",
+                                phase_label="鱼影捕获 · 闭环瞄准",
+                                detail=f"锁定{gold_tag}鱼影 ({int(best_fish.cx)},{int(best_fish.cy)}) 面积 {best_fish.area_px}",
+                                cast_no=stats.casts + 1,
+                                catches=catches,
+                                fish_shadow={
+                                    "state": "locked",
+                                    "x": int(best_fish.cx),
+                                    "y": int(best_fish.cy),
+                                    "dist_px": round(float(best_fish.dist_to_player), 1),
+                                    "area_px": int(best_fish.area_px),
+                                    "is_gold": bool(best_fish.is_gold),
+                                    "source": str(best_fish.source),
+                                    "retreat_reason": None,
+                                    "cooldown_s": 0.0,
+                                },
+                                force=True,
+                            )
+                            result = cast_session.fish_target(
+                                best_fish, pre_aim_frame, frame, ocean_side, adaptive_tracker,
+                                retrying_range=retrying_range,
+                            )
+                            if result is None:
+                                return False
+                            loop_outcome = result.outcome
+                            aim_res = result.aim
 
-                                _save_cast_progress(
-                                    loop_outcome.timing if isinstance(loop_outcome, CastCaught) else None,
-                                )
-                                if isinstance(loop_outcome, CastCaught) and (loop_outcome.stopped or runtime.stopped):
-                                    stop_reason = "手动停止"
+                            last_bag_check_at = 0.0
+                            prev_motion_frame = None
+                            place_history.clear()
+                            place_warned = False
+                            stall_ticks = 0
+                            lost_coast_ticks = 0
+                            if isinstance(loop_outcome, CastStopped) or (runtime.stopped and not isinstance(loop_outcome, CastCaught)):
+                                return False
+                            if isinstance(loop_outcome, CastNetworkFailed):
+                                network_error_reason = loop_outcome.message or "网络断线重连失败"
+                                stop_reason = network_error_reason
+                                break
+                            if isinstance(loop_outcome, CastNetworkRecovered):
+                                if not patrol_only and not ensure_fishing_rod_equipped(runtime, adapter, fishing_vision):
                                     return False
-                                if _timed_stop_pending() or stop_ctrl.catch_reason(catches) is not None:
-                                    continue
-                                # Restore coastline yaw & top-down pitch after catch animation before resuming patrol.
-                                runtime.sleep(0.45)
+                                pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=6, dy_step=200)
+                                retract_attempts = 0
+                                hidden_hud_miss_streak = 0
+                                hidden_hud_diag_logged = False
+                                _reset_contour_pier_state()
+                                stall_grace_until = task_time.monotonic() + 2.5
+                                continue
+                            if isinstance(loop_outcome, CastDurationReached):
+                                # Dispatch either deadline at the top of the patrol loop.
+                                continue
+                            if isinstance(loop_outcome, (_CastLoopStop, _CastTargetLost)):
                                 if verify_yaw:
                                     _nav_ctrl.relative_camera(runtime.controller, -verify_yaw, 0)
                                     runtime.sleep(0.08)
-                                pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=3, dy_step=160)
-                                if (
-                                    isinstance(loop_outcome, CastCaught)
-                                    and footprints_vision is not None
-                                    and not runtime.stopped
-                                ):
-                                    fp_res = maybe_claim_hud_footprints(
-                                        runtime,
-                                        runtime.capture(),
-                                        footprints_vision,
-                                        footprints_state,
-                                        adapter=adapter,
-                                        now_fn=task_time.monotonic,
-                                        account_key=_footprints_account_key(),
-                                    )
-                                    if fp_res.triggered and not runtime.stopped:
-                                        pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=3, dy_step=160)
-                                        prev_motion_frame = None
-                                        last_loop_at = task_time.monotonic()
-                                        last_pitch_keep_at = last_loop_at
+                                if isinstance(loop_outcome, _CastLoopStop):
+                                    stop_reason = loop_outcome.stop_reason
+                                    stamina_stopped = not runtime.stopped
+                                    break
+                                runtime.log("进食后附近未找到原鱼影，继续沿岸搜索。", detail=True)
                                 stall_grace_until = task_time.monotonic() + 2.5
                                 continue
-                    else:
-                        target_lock.miss()
+                            if aim_res is None:
+                                continue
+                            cast_session.record_outcome(result)
+                            if isinstance(loop_outcome, _AimCancelled):
+                                aim_cancels += 1
+                                cancel_reason_str = str(aim_res.cancel_reason or "timeout")
+                                cancel_reasons[cancel_reason_str] += 1
+                                if verify_yaw:
+                                    _nav_ctrl.relative_camera(runtime.controller, -verify_yaw, 0)
+                                    runtime.sleep(0.08)
+                                if cancel_reason_str == "out_of_range" and not result.recast_used:
+                                    range_retry = RouteRecast(patrol_target, walk_clock.elapsed, task_time.monotonic())
+                                    runtime.log("抛竿越界，继续沿岸巡逻，靠近原鱼影后再试。", detail=True)
+                                    continue
+                                # Resume scanning quickly after transient reticle loss; walk past
+                                # confirmed static misses or unreachable targets before re-attempting.
+                                cd_s = _cancel_fish_cooldown_s(aim_res.cancel_reason)
+                                skip_fish_until = task_time.monotonic() + cd_s
+                                debug_hud.update_fishing(
+                                    mode="coastal",
+                                    phase="retreating",
+                                    phase_label="瞄准取消 · 回退重寻",
+                                    detail=f"取消原因: {cancel_reason_str} · 冷却 {cd_s:.1f}s",
+                                    clear_timer=True,
+                                    fish_shadow={
+                                        "state": "retreating",
+                                        "retreat_reason": cancel_reason_str,
+                                        "cooldown_s": cd_s,
+                                    },
+                                    force=True,
+                                )
+                                continue
+
+                            if isinstance(loop_outcome, CastCaught):
+                                catches += 1
+                                stats.last_catch_at = task_time.monotonic()
+                                if record_harvest and loop_outcome.name:
+                                    harvest_counts[loop_outcome.name] += 1
+                                stop_ctrl.note_catch()
+                                recovery_used_since_catch = False
+                                if result.target.is_gold:
+                                    gold_catches += 1
+                                stats_tracker.note_catch_rarity(loop_outcome.name, loop_outcome.rarity)
+                                if loop_outcome.is_radiant:
+                                    stats_tracker.note_catch_radiant(loop_outcome.name)
+                                if loop_outcome.is_new:
+                                    stats_tracker.note_new_catch()
+                                stats_tracker.note_last_catch(
+                                    loop_outcome.name,
+                                    rarity=loop_outcome.rarity,
+                                    is_radiant=loop_outcome.is_radiant,
+                                    cast_no=stats.casts,
+                                )
+                            elif isinstance(loop_outcome, (CastEscaped, CastMiss)):
+                                # A nearby escape is worth looking for sooner than a missed cast.
+                                cooldown = 0.45 if isinstance(loop_outcome, CastEscaped) else 1.8
+                                skip_fish_until = task_time.monotonic() + cooldown
+
+                            _save_cast_progress(
+                                loop_outcome.timing if isinstance(loop_outcome, CastCaught) else None,
+                            )
+                            if isinstance(loop_outcome, CastCaught) and (loop_outcome.stopped or runtime.stopped):
+                                stop_reason = "手动停止"
+                                return False
+                            if _timed_stop_pending() or stop_ctrl.catch_reason(catches) is not None:
+                                continue
+                            # Restore coastline yaw & top-down pitch after catch animation before resuming patrol.
+                            runtime.sleep(0.45)
+                            if verify_yaw:
+                                _nav_ctrl.relative_camera(runtime.controller, -verify_yaw, 0)
+                                runtime.sleep(0.08)
+                            pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=3, dy_step=160)
+                            if (
+                                isinstance(loop_outcome, CastCaught)
+                                and footprints_vision is not None
+                                and not runtime.stopped
+                            ):
+                                fp_res = maybe_claim_hud_footprints(
+                                    runtime,
+                                    runtime.capture(),
+                                    footprints_vision,
+                                    footprints_state,
+                                    adapter=adapter,
+                                    now_fn=task_time.monotonic,
+                                    account_key=_footprints_account_key(),
+                                )
+                                if fp_res.triggered and not runtime.stopped:
+                                    pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=3, dy_step=160)
+                                    prev_motion_frame = None
+                                    last_loop_at = task_time.monotonic()
+                                    last_pitch_keep_at = last_loop_at
+                            stall_grace_until = task_time.monotonic() + 2.5
+                            continue
 
                 # 6. Coastline visual-servoing steering (pure pursuit along surf/waterline boundary).
                 shore = observations.shore(frame, scene, ocean_side, desired_offset_px)
