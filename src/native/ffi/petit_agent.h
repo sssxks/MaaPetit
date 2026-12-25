@@ -12,6 +12,10 @@ enum petit_coastal_flag {
     PETIT_FISH = 16, PETIT_HIT = 32
 };
 int32_t maapetit_coastal_observe_v1(const uint8_t *bgra, uint32_t len);
+/* Non-overlapping BGRA buffers of 1280x576 and 1280x720 pixels, lengths in
+ * bytes. Returns 0 on success and -1 for invalid dimensions or null buffers. */
+int32_t maapetit_coastal_view_v1(const uint8_t *bgra, uint32_t len,
+                                  uint8_t *dst, uint32_t capacity);
 
 /* One cast per handle. Use a single owner, monotonic milliseconds and held=0/1.
  * Step returns an action or -1. On any terminal action (>=6) or error release

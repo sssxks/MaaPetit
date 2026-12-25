@@ -2,6 +2,34 @@ use petit_task::coastal::{Action, Cast, Observation};
 use std::{panic::catch_unwind, slice};
 
 /// # Safety
+/// The input must be readable, the output writable and the two buffers disjoint
+/// for the specified lengths. No other thread may access output during this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_coastal_view_v1(
+    data: *const u8,
+    len: u32,
+    dst: *mut u8,
+    capacity: u32,
+) -> i32 {
+    if data.is_null() || dst.is_null() || len != 1280 * 576 * 4 || capacity != 1280 * 720 * 4 {
+        return -1;
+    }
+    // SAFETY: caller owns disjoint live buffers of these checked sizes.
+    let (input, output) = unsafe {
+        (
+            slice::from_raw_parts(data, len as usize),
+            slice::from_raw_parts_mut(dst, capacity as usize),
+        )
+    };
+    match catch_unwind(std::panic::AssertUnwindSafe(|| {
+        petit_hud::viewport::desktop_view(input, output)
+    })) {
+        Ok(Some(())) => 0,
+        _ => -1,
+    }
+}
+
+/// # Safety
 /// The buffer must be readable and immutable for len bytes during this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn maapetit_coastal_observe_v1(data: *const u8, len: u32) -> i32 {
