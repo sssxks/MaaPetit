@@ -25,6 +25,7 @@ name = "maapetit-native"
 version = "0.1.0"
 dependencies = [
  "petit-flower",
+ "petit-game",
  "petit-hud",
  "petit-task",
  "pyo3",
@@ -47,6 +48,7 @@ name = "petit-agent"
 version = "0.1.0"
 dependencies = [
  "petit-flower",
+ "petit-game",
  "petit-hud",
  "petit-task",
  "serde",
@@ -56,6 +58,14 @@ dependencies = [
 [[package]]
 name = "petit-flower"
 version = "0.1.0"
+
+[[package]]
+name = "petit-game"
+version = "0.1.0"
+dependencies = [
+ "petit-hud",
+ "petit-task",
+]
 
 [[package]]
 name = "petit-hud"

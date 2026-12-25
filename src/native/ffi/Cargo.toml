@@ -8,6 +8,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
+petit-game = { path = "../game" }
 petit-hud = { path = "../hud" }
 serde = { version = "1", features = ["derive"] }
 petit-flower = { path = "../flower" }

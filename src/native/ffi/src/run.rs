@@ -1,54 +1,10 @@
 //! Drive a Rust coastal task from an external capture/input loop.
-use petit_hud::navigation::{self, Gesture, Terrain};
+use petit_game::touch::{self, Input, Session};
 use petit_task::{
     coastal::{Action, Observation},
-    coastal_run::{Command, End, Gear, Mode, PatrolLimits, Request, Run, Scan},
-    patrol::Shore,
+    coastal_run::{Command, End, Mode, PatrolLimits, Request, Run},
 };
 use std::{ptr, slice};
-
-pub struct Session {
-    task: Run,
-    terrain: Terrain,
-    walked: bool,
-}
-
-impl Session {
-    fn scan(
-        &mut self,
-        now: u64,
-        ready: bool,
-        pixels: &[u8],
-        mask: &[u8],
-        fish: &[[f32; 2]],
-    ) -> Option<Command> {
-        let stalled = self.terrain.stalled(pixels, self.walked);
-        let shore = petit_hud::shore::measure(mask).map(|s| Shore {
-            normal: s.normal,
-            distance: s.distance,
-            pier: s.pier,
-        });
-        let target = petit_hud::targets::nearest(mask, fish);
-        let gear = if !ready {
-            Gear::Unavailable
-        } else if petit_hud::fishing::exhausted(pixels) {
-            Gear::Exhausted
-        } else {
-            Gear::Ready
-        };
-        let command = self.task.scan(
-            now,
-            Scan {
-                gear,
-                shore,
-                target,
-                stalled,
-            },
-        )?;
-        self.walked = matches!(command, Command::Walk(..));
-        Some(command)
-    }
-}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn maapetit_run_new_v1(patrol: i32, now: u64) -> *mut Session {
@@ -110,11 +66,7 @@ pub extern "C" fn maapetit_run_patrol_v2(
 }
 
 fn session(task: Run) -> *mut Session {
-    Box::into_raw(Box::new(Session {
-        task,
-        terrain: Terrain::default(),
-        walked: false,
-    }))
+    Box::into_raw(Box::new(Session::new(task)))
 }
 
 /// # Safety
@@ -145,45 +97,29 @@ pub unsafe extern "C" fn maapetit_run_request_v1(p: *const Session) -> i32 {
     }
 }
 
-fn gesture(g: Gesture) -> [i32; 8] {
-    [
-        1,
-        g.settle as i32,
-        g.from[0],
-        g.from[1],
-        g.to[0],
-        g.to[1],
-        g.duration as i32,
-        g.hold as i32,
-    ]
-}
-
-fn encode(action: Command) -> [i32; 8] {
-    let (code, delay) = match action {
-        Command::Settle => (0, 360),
-        Command::Walk(dir, short) => return gesture(navigation::walk(dir, short)),
-        Command::Turn(angle) => return gesture(navigation::turn(angle)),
-        Command::Face(target) => return gesture(navigation::face(target)),
-        Command::Aim => (2, 1150),
-        Command::Adjust => (3, 470),
-        Command::Eat => return gesture(navigation::eat()),
-        Command::Retract => {
-            let rod = petit_hud::aim::ROD_BUTTON;
-            return gesture(Gesture {
-                from: rod,
-                to: rod,
-                duration: 60,
-                hold: 0,
-                settle: 600,
-            });
+fn encode(command: Command) -> [i32; 8] {
+    let (code, delay) = match touch::input(command) {
+        Input::Delay(ms) => (0, ms),
+        Input::Swipe(g) => {
+            return [
+                1,
+                g.settle as i32,
+                g.from[0],
+                g.from[1],
+                g.to[0],
+                g.to[1],
+                g.duration as i32,
+                g.hold as i32,
+            ];
         }
-        Command::Release => (4, 0),
-        Command::Wait => (0, 15),
-        Command::Hold => (5, 0),
-        Command::Rest => (6, 0),
-        Command::Stop => (7, 0),
+        Input::Aim(ms) => (2, ms),
+        Input::Adjust(ms) => (3, ms),
+        Input::Release => (4, 0),
+        Input::Hold => (5, 0),
+        Input::Rest => (6, 0),
+        Input::Stop => (7, 0),
     };
-    [code, delay, 0, 0, 0, 0, 0, 0]
+    [code, delay as i32, 0, 0, 0, 0, 0, 0]
 }
 
 /// # Safety

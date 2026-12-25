@@ -9,6 +9,7 @@ name = "_native"
 crate-type = ["cdylib"]
 
 [dependencies]
+petit-game = { path = "../game" }
 petit-task = { path = "../task" }
 petit-hud = { path = "../hud" }
 petit-flower = { path = "../flower" }

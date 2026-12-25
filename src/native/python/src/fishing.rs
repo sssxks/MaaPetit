@@ -3,7 +3,7 @@ use petit_task::coastal::{Action, Cast, Observation};
 use pyo3::{exceptions::PyValueError, prelude::*};
 
 #[pyclass]
-pub struct TargetLock(petit_task::patrol::TargetLock);
+pub struct TargetLock(petit_game::pc::Sightings);
 
 #[pymethods]
 impl TargetLock {
@@ -18,7 +18,7 @@ impl TargetLock {
     }
 
     fn observe(&mut self, x: f32, y: f32) -> bool {
-        self.0.observe([x, y])
+        self.0.observe(x, y)
     }
 
     fn miss(&mut self) {

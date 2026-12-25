@@ -1322,7 +1322,7 @@ class CoastalFishingAction(CustomAction):
                         )
                         # If fish is still far ahead near top of screen, keep walking closer first.
                         if best_fish.cy >= 180.0 or best_fish.dist_to_player <= 400.0:
-                            confirmed = target_lock.observe(best_fish.cx / 1280, best_fish.cy / 720)
+                            confirmed = target_lock.observe(best_fish.cx, best_fish.cy)
                             if not confirmed:
                                 # Stop walking on the first close sighting so momentum & steering
                                 # don't carry the player past the fish before frame 2 confirms it.
