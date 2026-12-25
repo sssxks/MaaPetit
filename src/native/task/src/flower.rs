@@ -1,5 +1,6 @@
 use petit_flower::{
     INVALID_LAYOUT, INVALID_TERRAIN, Target,
+    inventory::{self, Inventory},
     plan::{self, Checkpoint, INVALID_CONFIRMED, INVALID_PENDING, INVALID_RESERVE},
 };
 use serde_json::{Value, json};
@@ -13,6 +14,8 @@ pub struct Plan {
     pub targets: Vec<Target>,
     pub required: Vec<(String, u64)>,
     pub confirmed: Vec<usize>,
+    pub stock: Option<Vec<(String, u64)>>,
+    pub card: Option<usize>,
 }
 
 fn index(value: &Value) -> Option<usize> {
@@ -120,13 +123,70 @@ pub fn prepare(input: &[u8]) -> Result<Plan, String> {
         confirmed = progress.confirmed;
         targets = progress.remaining;
     }
-    let required = plan::requirements(&targets, &reserve)?
+    let required: Vec<_> = plan::requirements(&targets, &reserve)?
         .into_iter()
         .map(|(name, n)| (name.to_owned(), n))
         .collect();
+    let stock = match request.get_mut("inventory") {
+        None => None,
+        Some(value) => {
+            let readings: Vec<(String, bool, Option<u32>)> =
+                serde_json::from_value(value.take()).map_err(|_| "花卉库存数据无效。")?;
+            let mut inventory = Inventory::new(Some(&required));
+            for (name, bud, count) in readings {
+                inventory.observe(name, bud, count)?;
+            }
+            Some(
+                inventory
+                    .totals()?
+                    .into_iter()
+                    .map(|(name, count)| (name.to_owned(), count))
+                    .collect(),
+            )
+        }
+    };
+    let card = match request.get_mut("page") {
+        None => None,
+        Some(_) if stock.is_none() => return Err("选取花卡前需要核对整阵库存。".into()),
+        Some(value) => {
+            let page: Vec<(String, Option<u32>)> =
+                serde_json::from_value(value.take()).map_err(|_| "花卡数据无效。")?;
+            inventory::select(required.iter().map(|(name, _)| name.as_str()), &page)
+        }
+    };
     Ok(Plan {
         targets,
         required,
         confirmed,
+        stock,
+        card,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stock_is_checked_before_selecting_a_visible_color() {
+        let mut input = json!({
+            "params":{"rows":1,"cols":3,"cells":["白","蓝","白"],"reserve":{"白":1}},
+            "names":["白","蓝"],
+            "page":[["蓝",2],["白",null]]
+        });
+        let run = |input: &Value| prepare(&serde_json::to_vec(input).unwrap());
+        assert!(run(&input).unwrap_err().contains("核对整阵库存"));
+        input["inventory"] = json!([["白", true, 2], ["白", true, 2], ["蓝", false, 2]]);
+        assert!(run(&input).unwrap_err().contains("缺 1 株"));
+        input["inventory"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(["白", false, 1]));
+        let plan = run(&input).unwrap();
+        assert_eq!(plan.card, Some(0));
+        assert_eq!(
+            plan.stock.unwrap(),
+            [("白".to_string(), 3), ("蓝".to_string(), 2)]
+        );
+    }
 }

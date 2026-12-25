@@ -9,7 +9,13 @@ fn flower_plan(request: &[u8]) -> Vec<u8> {
                 .into_iter()
                 .map(|t| json!({"name": t.name,"col":t.col,"row":t.row}))
                 .collect();
-            json!({"targets":targets,"required":plan.required,"confirmed":plan.confirmed})
+            json!({
+                "targets":targets,
+                "required":plan.required,
+                "confirmed":plan.confirmed,
+                "stock":plan.stock,
+                "card":plan.card,
+            })
         }
         Err(error) => json!({"error": error}),
     };
