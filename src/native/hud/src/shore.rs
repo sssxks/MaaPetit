@@ -136,7 +136,7 @@ mod tests {
     fn area_resize_splits_a_source_row_before_rgb_normalization() {
         let mut view = vec![0; VIEW_BYTES];
         let offset = 3 * 1280 * 4;
-        for pixel in view[offset..offset + 16].chunks_exact_mut(4) {
+        for pixel in view[offset..offset + 16].as_chunks_mut::<4>().0 {
             pixel.copy_from_slice(&[30, 60, 128, 255]);
         }
         let mut input = vec![0.; 3 * AREA];
