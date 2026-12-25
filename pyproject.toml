@@ -63,4 +63,14 @@ module-name = "maapetit._native"
 locked = true
 
 [tool.uv]
-cache-keys = [{file = "pyproject.toml"}, {file = "src/native/Cargo.lock"}, {file = "src/native/**/Cargo.toml"}, {file = "src/native/*/src/**/*.rs"}]
+cache-keys = [
+    {file = "pyproject.toml"},
+    {file = "src/native/Cargo.lock"},
+    {file = "src/native/Cargo.toml"},
+    {file = "src/native/flower/Cargo.toml"},
+    {file = "src/native/flower/src/lib.rs"},
+    {file = "src/native/python/Cargo.toml"},
+    {file = "src/native/python/src/lib.rs"},
+    {file = "src/native/*/src/*.rs"},
+    {file = "src/native/*/src/**/*.rs"},
+]
