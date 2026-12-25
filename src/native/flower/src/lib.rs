@@ -2,6 +2,7 @@ pub mod grid;
 pub mod inventory;
 pub mod placement;
 pub mod plan;
+pub mod vision;
 
 use std::collections::HashSet;
 

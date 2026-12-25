@@ -3,6 +3,17 @@
 
 use petit_flower::grid::{Grid, Point, Shape, Visibility};
 
+pub const BOTTOM_SHADE_Y: i32 = 600;
+
+pub fn occlusion(expected: Point, center: Point) -> petit_flower::vision::Occlusion {
+    petit_flower::vision::Occlusion {
+        shaded: expected.1 >= BOTTOM_SHADE_Y,
+        near_header: expected.1 < 100,
+        meter: over_load_meter(center),
+        name: center.0 <= 275 && center.1 < 100,
+    }
+}
+
 pub const HEADER_BOTTOM: i32 = 70;
 pub const DRAG_SIDE: i32 = 60;
 pub const DRAG_TOP: i32 = 50;
