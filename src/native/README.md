@@ -14,7 +14,15 @@
 
 ## 海岸钓鱼
 
-同一套 [单竿决策](task/src/coastal.rs) 和 [收线控制](task/src/fishing.rs) 分别通过 PyO3 与 C ABI 接入 [电脑控制手机](../../android/coastal.py) 和 [手机本地执行](../../android/README.md)。每次抛竿创建独立状态，使用单调毫秒时钟。调用方负责发送输入并记录上次实际触控完成时间。退出时释放触点，终态不会发起下一竿。
+桌面正式任务、[ADB 手机测试](../../android/coastal.py) 和 [Android 本地任务](../../android/README.md) 共用 [等待咬钩和收线决策](task/src/fishing.rs)。每竿单独创建状态。桌面通过 PyO3 分阶段调用，手机在 [Cast](task/src/coastal.rs) 中组合这些阶段。Android 的 Java 入口通过 JNA 调用 C ABI。
+
+| 阶段 | 共享规则 | 桌面与触屏的差异 |
+| --- | --- | --- |
+| 等待咬钩 | 摘除过期观测，咬钩优先于空闲提示。抛出后 1.8 秒内忽略空闲提示，此后连续三帧空闲判定已收竿 | [桌面](../maapetit/agent/fishing_shared.py) 先处理断线等中断，还会检查碰钩声、体力和鱼影游走。手机通过鱼竿和工具选择图标检测空闲 |
+| 红线控线 | 首次见红且已按住 80 毫秒时立即松手。持续红线默认按住 160 毫秒，松开至少 45 毫秒 | [桌面](../maapetit/agent/fishing_vision.py) 保留初提竿保护、HDR 心跳和重新按下前的界面检查。手机根据实际触控完成时间计算间隔 |
+| 结束确认 | 首次发现结束信号后等待复核，期间信号消失就恢复收线 | 桌面检查连续两帧空闲界面，手机检查已出现的卷线轮消失至少 100 毫秒。两端各自核对渔获证据 |
+
+桌面巡逻、选鱼、瞄准与补抛仍由 [coastal_fishing.py](../maapetit/agent/action/coastal_fishing.py) 编排。触屏使用独立的拖动标定和单竿流程。修改共享规则后运行 [跨端对照测试](../../tests/test_android_coastal.py) 和桌面回归，并重新构建 APK。
 
 [手机 HUD](hud/src/fishing.rs) 读取 1280×576 紧密排列的 BGRA。鱼影和准星模型使用中间的 1024×576 画面，[缩放](hud/src/viewport.rs) 到桌面模型的 1280×720 视口。游戏触点仍在 2400×1080 物理坐标中。卷线轮消失和咬钩后没有卷线轮均不直接代表捕获成功。
 
