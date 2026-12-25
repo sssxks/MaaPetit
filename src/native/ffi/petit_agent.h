@@ -62,6 +62,32 @@ int32_t maapetit_patrol_step_v1(petit_patrol *p, int32_t ready, const float *coa
                                 const float *fish, int32_t stalled, float out[2]);
 void maapetit_patrol_free_v1(petit_patrol *p);
 
+/* Complete coastal run. One exclusive owner. Times use monotonic milliseconds.
+ * patrol=0 runs one cast, patrol=1 runs the bounded near-shore task.
+ * Request a sensor, supply the corresponding observation once, execute the
+ * returned command, then request again. Stop on any negative return code. */
+typedef struct petit_run petit_run;
+enum petit_sensor { RUN_SCAN, RUN_AIM, RUN_BITE, RUN_REEL, RUN_EVIDENCE, RUN_DONE };
+enum petit_input {
+    INPUT_DELAY, INPUT_SWIPE, INPUT_AIM, INPUT_ADJUST, INPUT_RELEASE,
+    INPUT_HOLD, INPUT_REST, INPUT_STOP
+};
+petit_run *maapetit_run_new_v1(int32_t patrol, uint64_t now);
+int32_t maapetit_run_request_v1(const petit_run *run);
+/* out[8] = input, settle_ms, from_x, from_y, to_x, to_y, duration_ms, hold_ms.
+ * SCAN requires packed 1280x576 BGRA, 320x192 labels and up to 4096 (x,y)
+ * center pairs in 1280x720. Other frame requests use only the HUD flags.
+ * All buffers must be disjoint and remain valid until the call returns. */
+int32_t maapetit_run_frame_v1(petit_run *run, uint64_t now, uint32_t flags,
+    uint32_t held, uint64_t since_input_ms, const uint8_t *pixels, uint32_t bytes,
+    const uint8_t *mask, uint32_t len, const float *centers, uint32_t count, int32_t out[8]);
+/* EVIDENCE: confirmed UTF-8 name up to 256 bytes or zero bytes if unconfirmed. */
+int32_t maapetit_run_landed_v1(petit_run *run, uint64_t now, const uint8_t *name,
+    uint32_t len, int32_t out[8]);
+/* DONE: byte count of UTF-8 JSON without NUL (reason, attempts, catches). */
+int32_t maapetit_run_result_v1(const petit_run *run, uint8_t *out, uint32_t capacity);
+void maapetit_run_free_v1(petit_run *run);
+
 /* One cast per handle. Use a single owner, monotonic milliseconds and held=0/1.
  * Step returns an action or -1. On any terminal action (>=6) or error release
  * the active touch. Free the handle once, after its last use. */

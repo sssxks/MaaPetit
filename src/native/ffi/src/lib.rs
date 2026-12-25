@@ -1,6 +1,7 @@
 mod coastal;
 mod patrol;
 mod reticle;
+mod run;
 mod touch;
 pub mod vision;
 
