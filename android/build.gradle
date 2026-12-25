@@ -58,11 +58,19 @@ android {
         jniLibs.srcDir libs
         assets.srcDir atlas
     }
+    sourceSets.debug.assets.srcDir layout.buildDirectory.dir('generated/coastal')
     packaging { jniLibs.keepDebugSymbols += '**/*.so' }
 }
 
 preBuild.dependsOn stageAgent, exportAtlas
 
+def coastalModels = tasks.register('coastalModels', Sync) {
+    from '../resource/model/fish/fish_det.onnx', '../resource/model/coastal/reticle_cls.onnx'
+    into layout.buildDirectory.dir('generated/coastal')
+}
+tasks.matching { it.name == 'preDebugBuild' }.configureEach { dependsOn coastalModels }
+
 dependencies {
+    debugImplementation 'com.microsoft.onnxruntime:onnxruntime-android:1.22.0'
     implementation 'net.java.dev.jna:jna:5.17.0@aar'
 }

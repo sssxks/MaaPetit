@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <instrumentation android:name="org.maapetit.agent.CoastalRun"
+        android:targetPackage="org.maapetit.flower.preview"
+        android:label="MaaPetit coastal field test" />
+</manifest>
