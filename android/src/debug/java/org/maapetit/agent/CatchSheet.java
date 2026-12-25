@@ -12,25 +12,33 @@ final class CatchSheet implements AutoCloseable {
     private final Bitmap image = Bitmap.createBitmap(240, 18 * 90, Bitmap.Config.ARGB_8888);
     private final Canvas canvas = new Canvas(image);
     private final Rect source = new Rect(0, 285, 240, 375);
-    private int rows;
+    // OCR votes are order-independent. Keep the tail of the reel animation
+    // in a ring and reserve a separate region for the ten post-release crops.
+    private static final int RECENT = 8;
+    private int next, rows = RECENT;
     private long last;
 
     void reset() {
         image.eraseColor(0);
         last = 0;
-        rows = 0;
+        next = 0;
+        rows = RECENT;
     }
 
     void early(Bitmap frame, long now) {
-        if (rows < 8 && now - last >= 240) {
-            add(frame);
+        if (now - last >= 240) {
+            write(frame, next);
+            next = (next + 1) % RECENT;
             last = now;
         }
     }
 
     void add(Bitmap frame) {
-        canvas.drawBitmap(frame, source, new Rect(0, rows * 90, 240, (rows + 1) * 90), null);
-        rows++;
+        write(frame, rows++);
+    }
+
+    private void write(Bitmap frame, int row) {
+        canvas.drawBitmap(frame, source, new Rect(0, row * 90, 240, (row + 1) * 90), null);
     }
 
     String read(CatchReader reader) throws ai.onnxruntime.OrtException {

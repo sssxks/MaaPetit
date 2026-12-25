@@ -176,6 +176,8 @@ public final class CoastalRun extends Instrumentation {
         long start = game.now();
         try (var task = new NativeRun(patrol, start); var sheet = new CatchSheet()) {
             NativeRun.Input previous = null;
+            NativeRun.Request lastRequest = null;
+            int lastFlags = -1;
             while (true) {
                 var request = task.request();
                 if (request == NativeRun.Request.DONE) return task.result(mask != null);
@@ -203,10 +205,12 @@ public final class CoastalRun extends Instrumentation {
                 if (scene != null && scene.reticle() != null && scene.reticle().state() == CoastalModels.State.HIT)
                     flags |= CoastalCore.HIT;
                 var input = task.frame(game, flags, scan ? core.pixels() : null, map, scene);
-                if (input != previous || scene != null) {
+                if (input != previous || request != lastRequest || flags != lastFlags || scene != null) {
                     report((game.now()-start) + "ms " + request + " " + input + " flags=" + flags +
                             (scene == null ? "" : " " + scene.json()));
                     previous = input;
+                    lastRequest = request;
+                    lastFlags = flags;
                 }
                 task.dispatch(input, game, core, scene);
             }
