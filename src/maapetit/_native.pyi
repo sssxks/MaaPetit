@@ -1,6 +1,16 @@
 from collections.abc import Callable, Iterable
 from typing import Literal
 
+class ReelTension:
+    @property
+    def events(self) -> int: ...
+    @property
+    def active(self) -> bool: ...
+    def clear(self) -> None: ...
+    def sample(
+        self, now: float, red: bool, held: float, pulse: float, heartbeat: float | None
+    ) -> Literal["hold", "entry", "pulse", "heartbeat"]: ...
+
 class FishingHud:
     def __init__(self, bgra: bytes) -> None: ...
     @property

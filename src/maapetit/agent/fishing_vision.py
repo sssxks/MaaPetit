@@ -19,6 +19,7 @@ import time
 import cv2
 import numpy as np
 
+from maapetit._native import ReelTension
 from maapetit.agent import video_annotations
 from maapetit.agent.img_types import Frame
 from maapetit.agent.time_budget import timed_fn
@@ -1351,7 +1352,6 @@ VK_TAB = 0x09
 INITIAL_LIFT_HOLD_S = 1.10
 RED_HOLD_S = 0.16
 RED_RELEASE_S = 0.045
-RED_CLEAR_CONFIRM_FRAMES = 1
 # Backward-compatible aliases (old pulsed-tap naming).
 RED_TAP_PULSE_S = RED_HOLD_S
 RED_TAP_INTERVAL_S = RED_HOLD_S + RED_RELEASE_S
@@ -1364,8 +1364,6 @@ HDR_HEARTBEAT_RELEASE_S = 0.045
 # short grace window because it can appear after the first idle frame.
 CATCH_EVIDENCE_GRACE_S = 2.0
 # Minimum continuous hold before an entry-red flush fires (avoids double-flushing on 1-frame flicker).
-_RED_ENTRY_MIN_HOLD_S = 0.08
-_RED_EVENT_DEBOUNCE_S = 0.35
 
 
 @dataclass(frozen=True)
@@ -2691,10 +2689,8 @@ def run_reel_loop(
     bg_ignore_segments: list[tuple[int, int, int, int]] = []
     last_bg_sample_at = -1e9
     tab_visible_streak = 0
-    red_active = False
-    red_clear_streak = 0
-    red_events = 0
-    last_red_seen_at = -1e9
+    tension = ReelTension()
+    heartbeat = eff_hb_hold if use_hdr_heartbeat else None
     next_popup_check_at = -1e9
     last_net_check_at = -1e9
     used_background = False
@@ -2751,12 +2747,11 @@ def run_reel_loop(
         reel_payload: dict[str, object] = {
             "line_state": line_state,
             "lmb_down": (hold_started_at is not None) if lmb_down is None else lmb_down,
-            "red_pauses": red_events,
+            "red_pauses": tension.events,
             "line_locked": line_lock.region is not None,
             "hdr_guard": use_hdr_heartbeat,
             "bg_ignored": len(bg_ignore_segments),
             "tab_streak": tab_visible_streak,
-            "red_clear_streak": red_clear_streak,
             "elapsed_s": elapsed_now,
             "timeout_s": reel_timeout,
             "outcome": final_outcome,
@@ -2948,8 +2943,7 @@ def run_reel_loop(
                     _hold(False)
                     if dismiss_blocking_popup(frame):
                         tab_visible_streak = 0
-                        red_active = False
-                        red_clear_streak = 0
+                        tension.clear()
                         line_lock.reset()
                         if bg_model is not None:
                             bg_model.reset()
@@ -3012,122 +3006,60 @@ def run_reel_loop(
                 red_seg = _detect_red(frame, region=red_line_bounds)
             if red_seg is not None:
                 line_lock.observe(red_seg)
-                red_clear_streak = 0
-                held_s = (now - hold_started_at) if hold_started_at is not None else 0.0
-                if not red_active:
-                    red_active = True
-                    if (now - last_red_seen_at) >= _RED_EVENT_DEBOUNCE_S:
-                        red_events += 1
-                    last_red_seen_at = now
-                    if held_s >= _RED_ENTRY_MIN_HOLD_S:
-                        _emit_reel_hud(
-                            "red_danger",
-                            f"检测到红线 · 立即松手泄压 #{red_events}",
-                            lmb_down=False,
-                            red_seg=red_seg,
-                            force=True,
-                        )
-                        if not _flush_and_rehold(eff_red_release):
-                            break
-                        if sleep_fn(min(0.05, eff_red_hold)) is False:
-                            outcome = "stopped"
-                            break
-                        continue
-                else:
-                    last_red_seen_at = now
+            elif tension.active:
+                line_lock.reset()
+            elif bg_model is not None:
+                bg_model.observe_safe(now, frame)
 
-                if held_s >= eff_red_hold:
-                    _emit_reel_hud(
-                        "red_danger",
-                        f"红线持续 · 脉冲松手泄压 #{red_events}",
-                        lmb_down=False,
-                        red_seg=red_seg,
-                        force=True,
-                    )
-                    if not _flush_and_rehold(eff_red_release):
-                        break
-                    if sleep_fn(min(0.05, eff_red_hold)) is False:
-                        outcome = "stopped"
-                        break
-                else:
-                    if not _hold(True):
-                        outcome = "focus_lost"
-                        break
-                    _emit_reel_hud(
-                        "red_danger",
-                        f"红线脉冲拉线 #{red_events} ({held_s * 1000:.0f}/{eff_red_hold * 1000:.0f}ms)",
-                        lmb_down=True,
-                        red_seg=red_seg,
-                    )
-                    wait_s = min(0.05, max(0.015, eff_red_hold - held_s))
-                    if sleep_fn(wait_s) is False:
-                        outcome = "stopped"
-                        break
+            held_s = now - hold_started_at if hold_started_at is not None else 0.0
+            action = tension.sample(now, red_seg is not None, held_s, eff_red_hold, heartbeat)
+            if action == "heartbeat":
+                # Aiming while reeling means we accidentally pressed from idle.
+                if detect_reticle is not None and detect_reticle(frame) is not None:
+                    _hold(False)
+                    _resolve_idle_return()
+                    break
+                _emit_reel_hud(
+                    "hdr_heartbeat",
+                    f"HDR 防断线心跳微松手 ({eff_hb_release * 1000:.0f}ms)",
+                    lmb_down=False,
+                    force=True,
+                )
+                if not _flush_and_rehold(eff_hb_release):
+                    break
+                wait_s = 0.05
+            elif action in ("entry", "pulse"):
+                reason = "检测到红线 · 立即松手泄压" if action == "entry" else "红线持续 · 脉冲松手泄压"
+                _emit_reel_hud(
+                    "red_danger", f"{reason} #{tension.events}", lmb_down=False, red_seg=red_seg, force=True,
+                )
+                if not _flush_and_rehold(eff_red_release):
+                    break
+                wait_s = min(0.05, eff_red_hold)
+            elif not _hold(True):
+                outcome = "focus_lost"
+                break
+            elif red_seg is not None:
+                _emit_reel_hud(
+                    "red_danger",
+                    f"红线脉冲拉线 #{tension.events} ({held_s * 1000:.0f}/{eff_red_hold * 1000:.0f}ms)",
+                    lmb_down=True,
+                    red_seg=red_seg,
+                )
+                wait_s = min(0.05, max(0.015, eff_red_hold - held_s))
             else:
-                if red_active:
-                    red_clear_streak += 1
-                    if red_clear_streak >= RED_CLEAR_CONFIRM_FRAMES:
-                        red_active = False
-                        red_clear_streak = 0
-                        line_lock.reset()
-                elif bg_model is not None:
-                    bg_model.observe_safe(now, frame)
-
-                if use_hdr_heartbeat:
-                    held_s = (now - hold_started_at) if hold_started_at is not None else 0.0
-                    if held_s >= eff_hb_hold:
-                        # A cast-aiming reticle never exists while reeling a hooked fish; if one
-                        # is visible while LMB is held, we accidentally started aiming from idle
-                        # -> release and exit immediately instead of looping cast/retract.
-                        if detect_reticle is not None and detect_reticle(frame) is not None:
-                            _hold(False)
-                            _resolve_idle_return()
-                            break
-                        _emit_reel_hud(
-                            "hdr_heartbeat",
-                            f"HDR 防断线心跳微松手 ({eff_hb_release * 1000:.0f}ms)",
-                            lmb_down=False,
-                            force=True,
-                        )
-                        if not _flush_and_rehold(eff_hb_release):
-                            break
-                        if sleep_fn(0.05) is False:
-                            outcome = "stopped"
-                            break
-                        continue
-                    if not _hold(True):
-                        outcome = "focus_lost"
-                        break
-                    _emit_reel_hud(
-                        "red_clearing" if red_active else "safe_pull",
-                        "红线消退确认中 · 持续拉线" if red_active else "白/黄线安全拉线中 (HDR保护)",
-                        lmb_down=True,
-                    )
-                    iter_s = max(0.0, now_fn() - loop_start)
-                    wait_s = min(0.055, max(0.015, eff_hb_hold - held_s))
-                    adaptive_wait_s = max(0.005, wait_s - iter_s)
-                    if sleep_fn(adaptive_wait_s) is False:
-                        outcome = "stopped"
-                        break
-                else:
-                    if not _hold(True):
-                        outcome = "focus_lost"
-                        break
-                    _emit_reel_hud(
-                        "red_clearing" if red_active else "safe_pull",
-                        "红线消退确认中 · 持续拉线" if red_active else "白/黄线安全持续拉线中",
-                        lmb_down=True,
-                    )
-                    iter_s = max(0.0, now_fn() - loop_start)
-                    adaptive_wait_s = max(0.005, 0.055 - iter_s)
-                    if sleep_fn(adaptive_wait_s) is False:
-                        outcome = "stopped"
-                        break
+                detail = "白/黄线安全拉线中 (HDR保护)" if use_hdr_heartbeat else "白/黄线安全持续拉线中"
+                _emit_reel_hud("safe_pull", detail, lmb_down=True)
+                interval = min(0.055, max(0.015, eff_hb_hold - held_s)) if use_hdr_heartbeat else 0.055
+                wait_s = max(0.005, interval - max(0.0, now_fn() - loop_start))
+            if sleep_fn(wait_s) is False:
+                outcome = "stopped"
+                break
     finally:
         set_left_hold(adapter, False, allow_background=allow_background)
         _emit_reel_hud(
             "done",
-            f"收线结束: {outcome}（红线控线 {red_events} 次）",
+            f"收线结束: {outcome}（红线控线 {tension.events} 次）",
             lmb_down=False,
             final_outcome=outcome,
             force=True,
@@ -3135,7 +3067,7 @@ def run_reel_loop(
 
     return ReelResult(
         outcome=outcome,
-        red_events=red_events,
+        red_events=tension.events,
         used_background=used_background,
         dialogue_frame=dialogue_frame,
         catch_toast_frames=toast_buf.select(now_fn()) if outcome in ("caught", "new_catch") else (),
