@@ -9,7 +9,10 @@ import sys
 
 from maa.custom_action import CustomAction
 
-from maapetit._native import PlacementError as PlacementError, flower_inventory, flower_targets
+from maapetit._native import (
+    PlacementError as PlacementError, align_to_corners as align_to_corners, corner_indices as corner_indices,
+    flower_inventory, flower_targets,
+)
 from maapetit.agent.client_config import parse_custom_param
 from maapetit.agent.daily.runtime import Runtime
 from maapetit.agent.file_io import read_json, write_json
@@ -168,37 +171,6 @@ def layout_points(grid: Grid, rows: int, cols: int, drag_top: int = DRAG_TOP, dr
             if not fallback:
                 fallback = points
     return fallback
-
-
-def corner_indices(rows: int, cols: int) -> list[int]:
-    # Clockwise, counting coincident corners of a single row/column only once.
-    return list(dict.fromkeys((0, cols-1, rows*cols-1, (rows-1)*cols)))
-
-
-def align_to_corners(points: list[Point], rows: int, cols: int, measured: dict[int, Point]) -> list[Point]:
-    """Keep the projected lattice and interpolate only the measured corner offsets."""
-    def offset(i: int) -> Point:
-        x, y = points[i]
-        u, v = measured.get(i, points[i])
-        return u-x, v-y
-
-    def blend(a: tuple[float, float], b: tuple[float, float], fraction: float) -> tuple[float, float]:
-        return (a[0]+(b[0]-a[0])*fraction, a[1]+(b[1]-a[1])*fraction)
-
-    # A clipped preview can reverse the apparent perspective on a narrow plot.
-    # Bilinear offsets cannot amplify the corner errors. Masked corners add zero.
-    tl, tr = offset(0), offset(cols-1)
-    bl, br = offset((rows-1)*cols), offset(rows*cols-1)
-    aligned: list[Point] = []
-    for row in range(rows):
-        v = row / max(1, rows-1)
-        left, right = blend(tl, bl, v), blend(tr, br, v)
-        for col in range(cols):
-            u = col / max(1, cols-1)
-            dx, dy = blend(left, right, u)
-            x, y = points[row*cols+col]
-            aligned.append((x+round(dx), y+round(dy)))
-    return aligned
 
 
 class FlowerPlacement:

@@ -1,4 +1,5 @@
-use std::collections::HashSet;
+use petit_flower::grid::{Point, Shape};
+use std::collections::{HashMap, HashSet};
 
 use petit_flower::{INVALID_LAYOUT, Inventory};
 use pyo3::{
@@ -75,8 +76,31 @@ fn flower_inventory<'py>(
         .into_py_dict(stacks.py())
 }
 
+#[pyfunction]
+fn corner_indices(rows: usize, cols: usize) -> PyResult<Vec<usize>> {
+    Ok(Shape::new(rows, cols)
+        .map_err(PlacementError::new_err)?
+        .corners()
+        .collect())
+}
+
+#[pyfunction]
+fn align_to_corners(
+    mut points: Vec<Point>,
+    rows: usize,
+    cols: usize,
+    measured: HashMap<usize, Point>,
+) -> PyResult<Vec<Point>> {
+    Shape::new(rows, cols)
+        .and_then(|shape| shape.align(&mut points, &measured))
+        .map_err(PlacementError::new_err)?;
+    Ok(points)
+}
+
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(corner_indices, m)?)?;
+    m.add_function(wrap_pyfunction!(align_to_corners, m)?)?;
     m.add("PlacementError", m.py().get_type::<PlacementError>())?;
     m.add_function(wrap_pyfunction!(flower_targets, m)?)?;
     m.add_function(wrap_pyfunction!(flower_inventory, m)?)

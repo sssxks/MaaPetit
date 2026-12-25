@@ -69,6 +69,7 @@ cache-keys = [
     {file = "src/native/Cargo.toml"},
     {file = "src/native/flower/Cargo.toml"},
     {file = "src/native/flower/src/lib.rs"},
+    {file = "src/native/flower/src/grid.rs"},
     {file = "src/native/python/Cargo.toml"},
     {file = "src/native/python/src/lib.rs"},
     {file = "src/native/*/src/*.rs"},

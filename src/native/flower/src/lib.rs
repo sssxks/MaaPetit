@@ -1,3 +1,5 @@
+pub mod grid;
+
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, PartialEq)]
@@ -17,8 +19,7 @@ pub fn targets(
     names: &HashSet<String>,
     obstacles: Option<&[bool]>,
 ) -> Result<Vec<Target>, &'static str> {
-    if cells.is_empty()
-        || rows.checked_mul(cols) != Some(cells.len())
+    if grid::Shape::new(rows, cols)?.area() != cells.len()
         || cells.iter().flatten().any(|name| !names.contains(name))
     {
         return Err(INVALID_LAYOUT);
