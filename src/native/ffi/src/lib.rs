@@ -1,3 +1,4 @@
+mod coastal;
 mod touch;
 pub mod vision;
 

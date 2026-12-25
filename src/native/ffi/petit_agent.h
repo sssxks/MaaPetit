@@ -5,6 +5,28 @@
 extern "C" {
 #endif
 
+/* One 1280x576 tightly packed BGRA frame. Returns flags or -1 on error. */
+enum petit_coastal_flag {
+    PETIT_READY = 1, PETIT_BITE = 2, PETIT_REEL = 4, PETIT_RED = 8,
+    /* Add these two flags from the host's model inference before stepping. */
+    PETIT_FISH = 16, PETIT_HIT = 32
+};
+int32_t maapetit_coastal_observe_v1(const uint8_t *bgra, uint32_t len);
+
+/* One cast per handle. Use a single owner, monotonic milliseconds and held=0/1.
+ * Step returns an action or -1. On any terminal action (>=6) or error release
+ * the active touch. Free the handle once, after its last use. */
+typedef struct petit_cast petit_cast;
+enum petit_cast_action {
+    PETIT_AIM, PETIT_ADJUST, PETIT_RELEASE, PETIT_WAIT, PETIT_HOLD, PETIT_REST,
+    PETIT_NOT_READY, PETIT_NO_FISH, PETIT_NO_BITE, PETIT_NO_REEL,
+    PETIT_FINISHED, PETIT_TIMEOUT
+};
+petit_cast *maapetit_cast_new_v1(void);
+int32_t maapetit_cast_step_v1(petit_cast *cast, uint64_t now_ms, uint32_t flags,
+                              uint32_t held, uint64_t since_input_ms);
+void maapetit_cast_free_v1(petit_cast *cast);
+
 /* UTF-8 JSON, without a trailing NUL. Caller owns both buffers.
  * Returns required bytes, or zero for a transport failure.
  * If capacity is insufficient, retry with the returned size.

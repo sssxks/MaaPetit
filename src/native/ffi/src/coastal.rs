@@ -1,0 +1,75 @@
+use petit_task::coastal::{Action, Cast, Observation};
+use std::{panic::catch_unwind, slice};
+
+/// # Safety
+/// The buffer must be readable and immutable for len bytes during this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_coastal_observe_v1(data: *const u8, len: u32) -> i32 {
+    if data.is_null() || len != 1280 * 576 * 4 {
+        return -1;
+    }
+    // SAFETY: exact fixed size checked above, validity guaranteed by caller.
+    let bgra = unsafe { slice::from_raw_parts(data, len as usize) };
+    match catch_unwind(|| petit_hud::fishing::observe(bgra)) {
+        Ok(Some(o)) => {
+            i32::from(o.ready)
+                | (i32::from(o.bite) << 1)
+                | (i32::from(o.reel) << 2)
+                | (i32::from(o.red) << 3)
+        }
+        _ => -1,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn maapetit_cast_new_v1() -> *mut Cast {
+    Box::into_raw(Box::default())
+}
+
+/// # Safety
+/// Pass a live, exclusively borrowed handle returned by maapetit_cast_new_v1.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_cast_step_v1(
+    cast: *mut Cast,
+    now_ms: u64,
+    flags: u32,
+    held: u32,
+    since_input_ms: u64,
+) -> i32 {
+    if cast.is_null() || flags > 63 || held > 1 {
+        return -1;
+    }
+    let obs = Observation {
+        ready: flags & 1 != 0,
+        bite: flags & 2 != 0,
+        reel: flags & 4 != 0,
+        red: flags & 8 != 0,
+        fish: flags & 16 != 0,
+        hit: flags & 32 != 0,
+    };
+    // SAFETY: the caller has exclusive access for the duration of step.
+    match unsafe { &mut *cast }.step(now_ms, obs, held != 0, since_input_ms) {
+        Action::Aim => 0,
+        Action::Adjust => 1,
+        Action::Release => 2,
+        Action::Wait => 3,
+        Action::Hold => 4,
+        Action::Rest => 5,
+        Action::NotReady => 6,
+        Action::NoFish => 7,
+        Action::NoBite => 8,
+        Action::NoReel => 9,
+        Action::Finished => 10,
+        Action::Timeout => 11,
+    }
+}
+
+/// # Safety
+/// Pass null or a live, exclusively owned handle from maapetit_cast_new_v1 exactly once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_cast_free_v1(cast: *mut Cast) {
+    if !cast.is_null() {
+        // SAFETY: ownership transfers back exactly once.
+        drop(unsafe { Box::from_raw(cast) });
+    }
+}
