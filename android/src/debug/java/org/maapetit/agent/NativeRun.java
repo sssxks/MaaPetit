@@ -12,6 +12,8 @@ final class NativeRun implements AutoCloseable {
     enum Input { DELAY, SWIPE, AIM, ADJUST, RELEASE, HOLD, REST, STOP }
     interface Agent extends Library {
         Pointer maapetit_run_new_v1(int patrol, long now);
+        int maapetit_run_validate_patrol_v1(int casts, int seconds);
+        Pointer maapetit_run_patrol_v1(long now, int casts, int seconds);
         void maapetit_run_free_v1(Pointer p);
         int maapetit_run_request_v1(Pointer p);
         int maapetit_run_frame_v1(Pointer p, long now, int flags, int held, long since,
@@ -23,8 +25,16 @@ final class NativeRun implements AutoCloseable {
     private final int[] out = new int[8];
     private Pointer handle;
 
-    NativeRun(boolean patrol, long now) {
-        handle = API.maapetit_run_new_v1(patrol ? 1 : 0, now);
+    record Patrol(int casts, int seconds) {
+        Patrol {
+            if (API.maapetit_run_validate_patrol_v1(casts, seconds) != 0)
+                throw new IllegalArgumentException("Invalid patrol limits: casts=" + casts + ", seconds=" + seconds);
+        }
+    }
+
+    NativeRun(Patrol patrol, long now) {
+        handle = patrol == null ? API.maapetit_run_new_v1(0, now)
+                : API.maapetit_run_patrol_v1(now, patrol.casts(), patrol.seconds());
         if (handle == null) throw new IllegalStateException("无法创建任务");
     }
 

@@ -29,11 +29,11 @@ public final class CoastalRun extends Instrumentation {
         CoastalCore core = new CoastalCore();
         try (CoastalModels models = new CoastalModels(getTargetContext().getAssets(), threads())) {
             String status = switch (mode) {
-                case "probe", "cast", "patrol" -> live(core, models, mode);
+                case "probe", "cast", "patrol" -> live(core, models, mode, patrol(mode));
                 case "sequence" -> {
                     File dir = new File(getTargetContext().getFilesDir(), "coastal-sequence");
                     try (var recording = new RecordedCast(dir, this::report)) {
-                        yield drive(recording, core, models, null);
+                        yield drive(recording, core, models, null, null);
                     }
                 }
                 case "replay" -> replay(core, models);
@@ -49,6 +49,21 @@ public final class CoastalRun extends Instrumentation {
             if (field) remember(e instanceof IllegalStateException ? e.getMessage() : "启动失败，详见调试日志");
         }
         finish(code, result);
+    }
+
+    private NativeRun.Patrol patrol(String mode) {
+        if ("patrol".equals(mode)) return new NativeRun.Patrol(limit("casts"), limit("seconds"));
+        if (args.containsKey("casts") || args.containsKey("seconds"))
+            throw new IllegalArgumentException("casts and seconds require patrol mode");
+        return null;
+    }
+
+    private int limit(String key) {
+        if (!args.containsKey(key)) return 0; // Only omission selects the Rust default.
+        String value = args.getString(key);
+        int parsed = value != null && value.matches("[0-9]+") ? Integer.parseInt(value) : 0;
+        if (parsed == 0) throw new IllegalArgumentException("Expected positive integer for " + key);
+        return parsed;
     }
 
     private int threads() {
@@ -123,7 +138,8 @@ public final class CoastalRun extends Instrumentation {
         return files.length + " frames";
     }
 
-    private String live(CoastalCore core, CoastalModels models, String mode) throws Exception {
+    private String live(CoastalCore core, CoastalModels models, String mode,
+            NativeRun.Patrol patrol) throws Exception {
         UiAutomation ui = getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
         try (TouchGame game = new TouchGame(ui)) {
             if ("launcher".equals(args.getString("source"))) {
@@ -148,17 +164,17 @@ public final class CoastalRun extends Instrumentation {
                     frame.recycle();
                 }
             }
-            try (var mask = "patrol".equals(mode) ? new CoastMask(getTargetContext()) : null) {
-                return drive(game, core, models, mask);
+            try (var mask = patrol != null ? new CoastMask(getTargetContext()) : null) {
+                return drive(game, core, models, mask, patrol);
             }
         }
     }
 
     /** Execute the native task until it stops. Each request selects only the required sensors. */
-    private String drive(CastSession game, CoastalCore core, CoastalModels models, CoastMask mask)
-            throws Exception {
+    private String drive(CastSession game, CoastalCore core, CoastalModels models, CoastMask mask,
+            NativeRun.Patrol patrol) throws Exception {
         long start = game.now();
-        try (var task = new NativeRun(mask != null, start); var sheet = new CatchSheet()) {
+        try (var task = new NativeRun(patrol, start); var sheet = new CatchSheet()) {
             NativeRun.Input previous = null;
             while (true) {
                 var request = task.request();
