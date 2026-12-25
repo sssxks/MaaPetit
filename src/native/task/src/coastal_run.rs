@@ -193,6 +193,15 @@ impl Run {
         self.meals_requested
     }
 
+    pub fn select_target(&self, candidates: impl Iterator<Item = [f32; 2]>) -> Option<[f32; 2]> {
+        let lock = match &self.phase {
+            Phase::Reacquire { lock, .. } => lock,
+            Phase::Searching => self.patrol.sightings(),
+            _ => return None,
+        };
+        lock.select(candidates.map(|p| (p, p)))
+    }
+
     pub fn scan(&mut self, now: u64, scan: Scan) -> Option<Command> {
         let Scan {
             gear,

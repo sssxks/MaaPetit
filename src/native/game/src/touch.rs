@@ -34,7 +34,9 @@ impl Session {
             distance: s.distance,
             pier: s.pier,
         });
-        let target = petit_hud::targets::nearest(mask, fish);
+        let target = self
+            .task
+            .select_target(petit_hud::targets::reachable(mask, fish));
         let gear = if !ready {
             Gear::Unavailable
         } else if petit_hud::fishing::exhausted(pixels) {

@@ -28,12 +28,34 @@ pub struct TargetLock {
 }
 
 impl TargetLock {
+    const RADIUS: f32 = 0.12;
+
+    /// Keep the previous sighting when two equally good targets trade rank.
+    /// When nothing matches, restart from the adapter's preferred candidate.
+    pub fn select<T>(&self, mut candidates: impl Iterator<Item = (T, [f32; 2])>) -> Option<T> {
+        let (first, point) = candidates.next()?;
+        let Some([x, y]) = self.pending else {
+            return Some(first);
+        };
+        let distance = |[a, b]: [f32; 2]| (x - a).hypot(y - b);
+        let mut best = first;
+        let mut radius = distance(point).min(Self::RADIUS);
+        for (candidate, point) in candidates {
+            let d = distance(point);
+            if d < radius {
+                radius = d;
+                best = candidate;
+            }
+        }
+        Some(best)
+    }
+
     pub fn observe(&mut self, point: [f32; 2]) -> bool {
         self.missed = false;
         if self
             .pending
             .take()
-            .is_some_and(|old| (point[0] - old[0]).hypot(point[1] - old[1]) < 0.12)
+            .is_some_and(|old| (point[0] - old[0]).hypot(point[1] - old[1]) < Self::RADIUS)
         {
             return true;
         }
@@ -69,6 +91,10 @@ pub struct Patrol {
 }
 
 impl Patrol {
+    pub(crate) fn sightings(&self) -> &TargetLock {
+        &self.target
+    }
+
     pub fn next(
         &mut self,
         ready: bool,

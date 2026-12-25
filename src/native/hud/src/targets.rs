@@ -1,10 +1,13 @@
 //! Convert detections in the 1280x720 model viewport to reachable open-water
 //! targets. The detector orders sightings by distance to the player.
-pub fn nearest(mask: &[u8], centers: &[[f32; 2]]) -> Option<[f32; 2]> {
-    if mask.len() != 320 * 192 {
-        return None;
-    }
-    centers.iter().find_map(|&[x, y]| {
+pub fn reachable<'a>(
+    mask: &'a [u8],
+    centers: &'a [[f32; 2]],
+) -> impl Iterator<Item = [f32; 2]> + 'a {
+    centers.iter().filter_map(move |&[x, y]| {
+        if mask.len() != 320 * 192 {
+            return None;
+        }
         if !(0.0..1280.).contains(&x)
             || !(90.0..=410.).contains(&y)
             || (x - 640.).hypot(y - 420.) > 445.
@@ -31,6 +34,6 @@ mod tests {
             [640., 411.],
             [800., 360.],
         ];
-        assert_eq!(super::nearest(&mask, &centers), Some([0.625, 0.5]));
+        assert_eq!(super::reachable(&mask, &centers).next(), Some([0.625, 0.5]));
     }
 }
