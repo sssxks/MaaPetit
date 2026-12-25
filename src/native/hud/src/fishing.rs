@@ -1,0 +1,257 @@
+//! Single-frame fishing cues on the 1280 × 576 mobile HUD.
+
+type Pixel = [u8; 4];
+const WIDTH: usize = 1280;
+const HEIGHT: usize = 576;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Observation {
+    pub bite: bool,
+    pub red: bool,
+    pub reel: bool,
+    /// The cast action and equipment selector are both visible.
+    pub ready: bool,
+}
+
+/// Accepts tightly packed, top-down BGRA. Alpha is ignored.
+pub fn observe(bgra: &[u8]) -> Option<Observation> {
+    if bgra.len() != WIDTH * HEIGHT * 4 {
+        return None;
+    }
+    let (pixels, _) = bgra.as_chunks::<4>();
+    Some(Observation {
+        bite: bite(pixels),
+        red: red_line(pixels),
+        reel: reel(pixels),
+        ready: ready(pixels),
+    })
+}
+
+fn white([b, g, r, _]: Pixel) -> bool {
+    r >= 190 && g >= 185 && b >= 165 && r.abs_diff(b) <= 55
+}
+
+fn white_count(frame: &[Pixel], points: &[(usize, usize)]) -> usize {
+    points
+        .iter()
+        .filter(|&&(x, y)| white(frame[y * WIDTH + x]))
+        .count()
+}
+
+fn reel(frame: &[Pixel]) -> bool {
+    // The crank rotates across the hollow center. Only the rim stays fixed.
+    let rim = [
+        (1136, 400),
+        (1144, 400),
+        (1120, 408),
+        (1156, 408),
+        (1116, 420),
+        (1120, 432),
+        (1136, 436),
+        (1152, 436),
+        (1128, 404),
+        (1148, 404),
+        (1160, 418),
+        (1158, 428),
+    ];
+    let center = [
+        (1130, 416),
+        (1148, 416),
+        (1138, 422),
+        (1130, 428),
+        (1148, 428),
+    ];
+    white_count(frame, &rim) >= 10 && white_count(frame, &center) <= 2
+}
+
+fn ready(frame: &[Pixel]) -> bool {
+    // The curved rod alone is also shown while waiting for a bite.
+    let rod = [
+        (1120, 452),
+        (1124, 440),
+        (1128, 428),
+        (1140, 420),
+        (1152, 412),
+    ];
+    let selector = [(1135, 286), (1162, 258), (1190, 286), (1162, 312)];
+    white_count(frame, &rod) >= 4 && white_count(frame, &selector) >= 3
+}
+
+fn gold([b, g, r, _]: Pixel) -> bool {
+    r >= 205 && g >= 165 && r > g && r - g <= 58 && g.saturating_sub(b) >= 68
+}
+
+fn bronze([b, g, r, _]: Pixel) -> bool {
+    (82..=163).contains(&r) && (60..=138).contains(&g) && r > g && g > b
+}
+
+fn bite(frame: &[Pixel]) -> bool {
+    // Sample the eye, shank and bend of fishing/bite_icon.png, and the gold
+    // negative space around them. Coordinates are relative to its 21 × 22 crop.
+    const HOOK: [(usize, usize); 12] = [
+        (11, 2),
+        (14, 0),
+        (17, 3),
+        (14, 5),
+        (13, 8),
+        (13, 12),
+        (12, 16),
+        (10, 19),
+        (7, 19),
+        (4, 18),
+        (3, 15),
+        (5, 11),
+    ];
+    const GOLD: [(usize, usize); 10] = [
+        (2, 2),
+        (6, 5),
+        (8, 9),
+        (8, 13),
+        (8, 15),
+        (18, 8),
+        (18, 13),
+        (17, 18),
+        (1, 8),
+        (1, 20),
+    ];
+    // Project the desktop search bounds and scale range onto the mobile frame.
+    for y in 32..=528 - 12 {
+        for x in 80..=1200 - 12 {
+            let origin = y * WIDTH + x;
+            if !gold(frame[origin]) {
+                continue;
+            }
+            for size in [20, 18, 16, 14, 12, 22] {
+                if x + size > 1200 || y + size > 528 {
+                    continue;
+                }
+                let sample = |(u, v): (usize, usize)| {
+                    frame[origin + (v * size + 10) / 21 * WIDTH + (u * size + 10) / 21]
+                };
+                if bronze(sample((11, 2)))
+                    && gold(sample((18, 8)))
+                    && HOOK.iter().filter(|&&p| bronze(sample(p))).count() >= 10
+                    && GOLD.iter().filter(|&&p| gold(sample(p))).count() >= 8
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn danger([b, g, r, _]: Pixel) -> bool {
+    // Desktop vivid, antialiased and cool water-blended HSV bands. Only
+    // red and nearby magenta can pass, so skip general HSV conversion.
+    if r < 140 || r.saturating_sub(g) < 48 {
+        return false;
+    }
+    let [b, g, r] = [b, g, r].map(i32::from);
+    let value = r.max(b);
+    let delta = value - g.min(b);
+    let saturation = (delta * 255 + value / 2) / value;
+    let hue = if b > r {
+        120 + (30 * (r - g) + delta / 2) / delta
+    } else {
+        (30.0 * (g - b) as f32 / delta as f32).round() as i32
+    };
+    match hue {
+        146..=165 => value >= 165 && saturation >= 85 && r - g >= 50,
+        -14..=-1 => saturation >= 110 || (value >= 165 && saturation >= 75),
+        0..=2 => (value >= 150 && saturation >= 130) || (value >= 180 && saturation >= 95),
+        3..=8 => value >= 180 && saturation >= 185,
+        _ => false,
+    }
+}
+
+fn ridge(frame: &[Pixel], index: usize, stride: usize) -> bool {
+    let center = frame[index];
+    if !danger(center) {
+        return false;
+    }
+    let redness = |[b, g, r, _]: Pixel| i16::from(r) - i16::from(b.max(g));
+    let limit = redness(center) - 28;
+    redness(frame[index - 5 * stride]) <= limit && redness(frame[index + 5 * stride]) <= limit
+}
+
+fn red_line(frame: &[Pixel]) -> bool {
+    // Sweep both major axes. Pair ridge pixels 64 px apart and verify
+    // support along the segment, tolerating AA and small gaps in the line.
+    for (major, minor, along, across) in
+        [(80..1200, 80..464, 1, WIDTH), (80..464, 80..1200, WIDTH, 1)]
+    {
+        for start in (major.start..major.end - 64).step_by(8) {
+            let base = start * along;
+            for a in minor.clone() {
+                if !ridge(frame, base + a * across, across) {
+                    continue;
+                }
+                let lo = minor.start.max(a.saturating_sub(64));
+                let hi = minor.end.min(a + 65);
+                for b in lo..hi {
+                    if !ridge(frame, base + 64 * along + b * across, across) {
+                        continue;
+                    }
+                    if supported(frame, base, along, across, a, b) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn supported(
+    frame: &[Pixel],
+    base: usize,
+    along: usize,
+    across: usize,
+    a: usize,
+    b: usize,
+) -> bool {
+    let mut misses = 0;
+    for step in 1..16 {
+        let offset = (a * (16 - step) + b * step + 8) / 16;
+        let index = base + step * 4 * along + offset * across;
+        if ![index, index - across, index + across]
+            .into_iter()
+            .any(|i| ridge(frame, i, across))
+        {
+            misses += 1;
+            if misses > 3 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn red_requires_a_thin_continuous_ridge() {
+        let mut frame = vec![[0; 4]; WIDTH * HEIGHT];
+        let red = [45, 45, 255, 0];
+        for y in 100..300 {
+            frame[y * WIDTH + 100..y * WIDTH + 300].fill(red);
+        }
+        assert!(!red_line(&frame));
+        for y in 100..300 {
+            frame[y * WIDTH + 600 - y / 2] = red;
+        }
+        assert!(red_line(&frame));
+    }
+
+    #[test]
+    fn gold_alone_is_not_a_hook() {
+        let mut frame = vec![[0; 4]; WIDTH * HEIGHT];
+        for y in 180..220 {
+            frame[y * WIDTH + 660..y * WIDTH + 700].fill([105, 213, 243, 255]);
+        }
+        assert!(!bite(&frame));
+    }
+}
