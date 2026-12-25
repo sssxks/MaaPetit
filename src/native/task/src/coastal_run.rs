@@ -272,7 +272,7 @@ impl Run {
         // After retraction the camera can have rotated. Require two fresh
         // sightings at this spot, never compare with pre-cast coordinates.
         if let Phase::Reacquire { lock, remaining } = &mut self.phase {
-            if ready && shore.is_some_and(|s| !s.pier && s.normal[1] < -0.74) {
+            if ready && shore.is_some_and(|s| s.pier_offset.is_none() && s.normal[1] < -0.74) {
                 if let Some(point) = target {
                     if lock.observe(point) {
                         self.target.found(true).ok()?;
@@ -442,7 +442,7 @@ mod tests {
                 shore: Some(Shore {
                     normal: [0., -1.],
                     distance: 0.15,
-                    pier: false,
+                    pier_offset: None,
                 }),
                 target: Some(POINT),
                 stalled: false,

@@ -18,7 +18,7 @@ fn three_cast_shoreline_with_two_tension_releases() {
             let shore = Shore {
                 normal: $normal,
                 distance: $d,
-                pier: false,
+                pier_offset: None,
             };
             let got = run
                 .scan(

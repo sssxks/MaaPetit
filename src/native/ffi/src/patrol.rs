@@ -17,8 +17,12 @@ pub unsafe extern "C" fn maapetit_shore_v1(mask: *const u8, len: u32, out: *mut 
     let [x, y] = coast.normal;
     // SAFETY: caller supplies four writable floats.
     unsafe {
-        out.cast::<[f32; 4]>()
-            .write([x, y, coast.distance, u8::from(coast.pier) as f32])
+        out.cast::<[f32; 4]>().write([
+            x,
+            y,
+            coast.distance,
+            u8::from(coast.pier_offset.is_some()) as f32,
+        ])
     };
     1
 }
@@ -53,7 +57,7 @@ pub unsafe extern "C" fn maapetit_patrol_step_v1(
                 .map(|&[x, y, d, pier]| Shore {
                     normal: [x, y],
                     distance: d,
-                    pier: pier > 0.,
+                    pier_offset: (pier > 0.).then_some(0.),
                 }),
             fish.cast::<[f32; 2]>().as_ref().copied(),
         )

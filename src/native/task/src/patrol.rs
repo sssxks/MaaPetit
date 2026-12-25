@@ -5,7 +5,8 @@ pub struct Shore {
     pub normal: [f32; 2],
     /// Closest water as a fraction of visible height.
     pub distance: f32,
-    pub pier: bool,
+    /// Positive on the left when facing the sea. Zero if the side is unknown.
+    pub pier_offset: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -110,7 +111,17 @@ impl Patrol {
         let Some(shore) = shore else {
             self.target.reset();
             self.misses = self.misses.saturating_add(1);
-            return if self.misses < 3 { Observe } else { LostCoast };
+            // A pier can hide the open water. Look along the direction of
+            // travel, without moving the avatar on an unknown shore.
+            if self.turns >= 4 {
+                return LostCoast;
+            }
+            if self.misses < 3 {
+                return Observe;
+            }
+            self.misses = 1;
+            self.turns += 1;
+            return FaceSea(if self.reverse { 70. } else { -70. });
         };
         self.misses = 0;
         let [x, y] = shore.normal;
@@ -125,7 +136,7 @@ impl Patrol {
             };
         }
         self.turns = 0;
-        if fish.is_none() && !stalled && !shore.pier && self.target.pending() {
+        if fish.is_none() && !stalled && shore.pier_offset.is_none() && self.target.pending() {
             self.target.miss();
             if self.target.pending() {
                 return Observe;
@@ -141,7 +152,10 @@ impl Patrol {
             return Observe;
         }
         self.target.reset();
-        if stalled || shore.pier {
+        let pier_ahead = shore
+            .pier_offset
+            .is_some_and(|offset| offset.abs() < 0.05 || (offset > 0.) != self.reverse);
+        if stalled || pier_ahead {
             if self.recovering {
                 return Blocked;
             }
@@ -189,7 +203,7 @@ mod tests {
         Some(Shore {
             normal: [0., -1.],
             distance: 0.15,
-            pier: false,
+            pier_offset: None,
         })
     }
 
@@ -231,10 +245,34 @@ mod tests {
     }
 
     #[test]
+    fn leave_the_pier_on_the_same_side_until_it_is_behind_us() {
+        for offset in [-0.3, 0.3] {
+            let mut p = Patrol::default();
+            let mut shore = coast().unwrap();
+            shore.pier_offset = Some(offset);
+            for _ in 0..3 {
+                let Walk {
+                    direction: [x, _], ..
+                } = p.next(true, Some(shore), None, false)
+                else {
+                    panic!("expected a walk away from the deck")
+                };
+                assert!(x * offset > 0.);
+            }
+        }
+    }
+
+    #[test]
     fn lost_shore_and_repeated_stall_stop_instead_of_walking_blind() {
         let mut p = Patrol::default();
         for _ in 0..2 {
             assert_eq!(p.next(true, None, None, false), Observe);
+        }
+        for i in 0..4 {
+            assert_eq!(p.next(true, None, None, false), FaceSea(-70.));
+            if i < 3 {
+                assert_eq!(p.next(true, None, None, false), Observe);
+            }
         }
         assert_eq!(p.next(true, None, None, false), LostCoast);
         assert!(matches!(p.next(true,coast(),None,true),Walk{direction:[x,_],..} if x>0.));

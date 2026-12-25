@@ -89,7 +89,8 @@ pub fn mask([land, sea, pier]: &Tensor, out: &mut [u8; AREA]) {
 pub struct Coast {
     pub normal: [f32; 2],
     pub distance: f32,
-    pub pier: bool,
+    /// Deck centroid projected along the leftward shoreline tangent.
+    pub pier_offset: Option<f32>,
 }
 
 pub fn measure(mask: &[u8]) -> Option<Coast> {
@@ -97,6 +98,7 @@ pub fn measure(mask: &[u8]) -> Option<Coast> {
         return None;
     }
     let (mut nx, mut ny, mut ocean, mut land, mut pier) = (0., 0., 0, 0, 0);
+    let (mut visible_pier, mut px, mut py) = (0, 0., 0.);
     let mut closest = 20000;
     for y in (6_i32..186).step_by(2) {
         for x in (22_i32..298).step_by(2) {
@@ -112,7 +114,16 @@ pub fn measure(mask: &[u8]) -> Option<Coast> {
                     ny += dy as f32;
                     closest = closest.min(d);
                 }
-                2 if d < 64 * 64 => pier += 1,
+                2 => {
+                    visible_pier += 1;
+                    px += dx as f32;
+                    py += dy as f32;
+                    if d < 64 * 64 {
+                        pier += 1;
+                    } else {
+                        land += 1;
+                    }
+                }
                 _ => land += 1,
             }
         }
@@ -124,7 +135,10 @@ pub fn measure(mask: &[u8]) -> Option<Coast> {
     Some(Coast {
         normal: [nx / len, ny / len],
         distance: (closest as f32).sqrt() / 192.,
-        pier: pier > 390,
+        // Near a pier entrance the deck can obscure most of the sea
+        // before it reaches the avatar's immediate surroundings.
+        pier_offset: (pier > 390 || (visible_pier > 900 && ocean < 350))
+            .then(|| (px * ny - py * nx) / (len * visible_pier as f32 * 192.)),
     })
 }
 
@@ -178,6 +192,23 @@ mod tests {
         assert_eq!(out.iter().filter(|&&v| v != 0).count(), 6);
         assert_eq!([out[0], out[1], out[WIDTH]], [1; 3]);
         assert_eq!([out[last], out[last - 1], out[last - WIDTH]], [2; 3]);
+    }
+
+    #[test]
+    fn mirroring_a_narrow_channel_reverses_the_pier_offset() {
+        let mut mask = vec![0; 320 * 192];
+        let rows = mask.as_chunks_mut::<320>().0;
+        for row in &mut rows[..20] {
+            row[116..204].fill(1);
+        }
+        for row in &mut rows[40..160] {
+            row[..96].fill(2);
+        }
+        assert!(measure(&mask).unwrap().pier_offset.unwrap() > 0.3);
+        for row in mask.as_chunks_mut::<320>().0 {
+            row.reverse();
+        }
+        assert!(measure(&mask).unwrap().pier_offset.unwrap() < -0.3);
     }
 
     #[test]

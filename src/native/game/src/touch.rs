@@ -32,7 +32,7 @@ impl Session {
         let shore = petit_hud::shore::measure(mask).map(|s| Shore {
             normal: s.normal,
             distance: s.distance,
-            pier: s.pier,
+            pier_offset: s.pier_offset,
         });
         let target = self
             .task
