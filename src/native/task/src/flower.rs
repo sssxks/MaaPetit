@@ -94,6 +94,27 @@ fn layout(params: &Value, names: &HashSet<String>) -> Result<(usize, Vec<Target>
     ))
 }
 
+fn totals(value: Value, required: Option<&[(String, u64)]>) -> Result<Vec<(String, u64)>, String> {
+    let readings: Vec<(String, bool, Option<u32>)> =
+        serde_json::from_value(value).map_err(|_| "花卉库存数据无效。")?;
+    let mut inventory = Inventory::new(required);
+    for (name, bud, count) in readings {
+        inventory.observe(name, bud, count)?;
+    }
+    Ok(inventory
+        .totals()?
+        .into_iter()
+        .map(|(name, n)| (name.to_owned(), n))
+        .collect())
+}
+
+/// A scan can span overlapping pages. Only colors whose visible stages are
+/// all readable may replace a previous count.
+pub fn stock(input: &[u8]) -> Result<Value, String> {
+    let value = serde_json::from_slice(input).map_err(|_| "花卉库存数据无效。")?;
+    Ok(json!({"stock":totals(value,None)?}))
+}
+
 /// The envelope contains the existing CustomAction params, the vision atlas's
 /// names and (when tracking) the previous flower_progress.json snapshot.
 pub fn prepare(input: &[u8]) -> Result<Plan, String> {
@@ -127,24 +148,10 @@ pub fn prepare(input: &[u8]) -> Result<Plan, String> {
         .into_iter()
         .map(|(name, n)| (name.to_owned(), n))
         .collect();
-    let stock = match request.get_mut("inventory") {
-        None => None,
-        Some(value) => {
-            let readings: Vec<(String, bool, Option<u32>)> =
-                serde_json::from_value(value.take()).map_err(|_| "花卉库存数据无效。")?;
-            let mut inventory = Inventory::new(Some(&required));
-            for (name, bud, count) in readings {
-                inventory.observe(name, bud, count)?;
-            }
-            Some(
-                inventory
-                    .totals()?
-                    .into_iter()
-                    .map(|(name, count)| (name.to_owned(), count))
-                    .collect(),
-            )
-        }
-    };
+    let stock = request
+        .get_mut("inventory")
+        .map(|value| totals(value.take(), Some(&required)))
+        .transpose()?;
     let card = match request.get_mut("page") {
         None => None,
         Some(_) if stock.is_none() => return Err("选取花卡前需要核对整阵库存。".into()),

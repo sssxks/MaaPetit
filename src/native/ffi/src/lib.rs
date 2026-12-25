@@ -81,6 +81,25 @@ pub unsafe extern "C" fn maapetit_flower_touch_v1(
     }
 }
 
+/// Combine visible buds and blooms without counting page overlap twice.
+///
+/// # Safety
+/// The buffer contract is identical to [maapetit_flower_plan_v1].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_flower_stock_v1(
+    input: *const u8,
+    len: u32,
+    output: *mut u8,
+    capacity: u32,
+) -> u32 {
+    // SAFETY: both buffers satisfy the shared ABI contract above.
+    unsafe {
+        respond(input, len, output, capacity, |request| {
+            petit_task::flower::stock(request).unwrap_or_else(|error| json!({"error":error}))
+        })
+    }
+}
+
 // SAFETY: see maapetit_flower_plan_v1. All exports retain caller ownership.
 unsafe fn respond(
     input: *const u8,

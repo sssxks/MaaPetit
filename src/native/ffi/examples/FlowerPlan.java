@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 public final class FlowerPlan {
     public interface Agent extends Library {
         int maapetit_flower_scan_v1(Atlas atlas, Image image, double sx, double sy, int[] stacks, int capacity);
+        int maapetit_flower_stock_v1(byte[] input, int length, byte[] output, int capacity);
         int maapetit_flower_touch_v1(byte[] input, int length, byte[] output, int capacity);
         int maapetit_flower_step_v1(byte[] input, int length, byte[] output, int capacity);
         int maapetit_flower_plan_v1(byte[] input, int length, byte[] output, int capacity);
@@ -77,6 +78,10 @@ public final class FlowerPlan {
 
     public static String step(String request) {
         return call(AGENT::maapetit_flower_step_v1, request);
+    }
+
+    public static String stock(String request) {
+        return call(AGENT::maapetit_flower_stock_v1, request);
     }
 
     public static String touch(String request) {
