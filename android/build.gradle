@@ -7,7 +7,19 @@ def libs = layout.buildDirectory.dir('generated/jniLibs')
 
 tasks.register('buildAgent', Exec) {
     workingDir nativeRoot
-    commandLine 'cargo', 'build', '--locked', '--release', '-p', 'petit-agent', '--target', 'aarch64-linux-android'
+    commandLine 'cargo', 'build', '--locked', '--release', '-p', 'petit-agent',
+            '--target', 'aarch64-linux-android', '--target-dir', 'target'
+    doFirst {
+        def root = providers.environmentVariable('ANDROID_NDK_HOME').orNull
+        if (!root) throw new GradleException('Set ANDROID_NDK_HOME to the unpacked NDK directory.')
+        def clang = fileTree(new File(root, 'toolchains/llvm/prebuilt')) {
+            include '*/bin/clang', '*/bin/clang.exe'
+        }.singleFile
+        environment 'CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER', clang.absolutePath
+        environment 'CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS',
+                '-C link-arg=--target=aarch64-linux-android28 -C link-arg=-Wl,-z,max-page-size=16384 ' +
+                '-C link-arg=-Wl,-soname,libpetit_agent.so -C strip=symbols'
+    }
 }
 
 def stageAgent = tasks.register('stageAgent', Copy) {
