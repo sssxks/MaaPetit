@@ -1,4 +1,26 @@
-# MaaPetit 花田 Android 演练版
+# MaaPetit Android 实验
+
+## 海岸钓鱼实机单竿
+
+在电脑仓库根目录运行。电脑需要 uv、FFmpeg、ADB 和项目的鱼影及准星模型。已验证小米 Civi 3、Android 15、2400×1080 横屏和默认按键布局。只连接一台已授权调试的手机，或用 `ANDROID_SERIAL` 指定设备。ADB 未加入 PATH 时给命令加 `--adb 路径`。
+
+先在手机上进入海岸，装备鱼竿，面朝水面，俯视让一条可抛到的鱼出现在画面中间。先观察一次，确认鱼影数量和鱼竿就绪状态。
+
+```powershell
+uv run --frozen --inexact python -m android.coastal
+```
+
+加 `--cast` 会实际消耗游戏体力。运行期间请保持游戏在前台，避免同时操作。可选的 `--result` 把咬钩初期和收线后左侧获得提示的局部画面拼成一张 PNG，已有文件不会被覆盖。
+
+```powershell
+uv run --frozen --inexact python -m android.coastal --cast --result "$env:TEMP\coastal-$([guid]::NewGuid()).png"
+```
+
+程序最多抛一次。准星未确认时松手也可能抛出，因此仍会等咬钩。等待超时或中断时请检查是否需要手动收竿。`finished` 表示卷线轮消失，`no_reel` 表示咬钩后两秒内没看到卷线轮，`timeout` 表示收线超过 30 秒。渔获以游戏获得提示为准。程序不会沿岸走动、补充体力或连续抛竿。
+
+[ADB 适配](adb_phone.py) 采集视频并发送触控，[单竿流程](coastal.py) 在电脑上复用 MaaPetit 鱼影、准星、咬钩和红线识别。[Rust 收线控制](../src/native/task/src/fishing.rs) 只接收时间、卷线轮可见性、红线和按压状态。此流程依赖电脑，与下方的花田 APK 分开运行。
+
+## 花田 Android 演练版
 
 这个 APK 可以离线排一块 5×5 花田，读取选中的仓库截图，并逐格演练摆花。它直接加载仓库里的 [Rust 共享核心](../src/native/README.md)。安装包只含 arm64-v8a，最低 Android 9。包名为 `org.maapetit.flower.preview`。
 
