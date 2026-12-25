@@ -829,9 +829,13 @@ class FlowerPlacement:
         targets = parse_targets(params, self.vision.names)
         if (params.get("resume") is True or params.get("restart") is True) and params.get("track") is not True:
             raise PlacementError("恢复或清场重摆需要启用进度记录。")
+        # A restart clears the previous checkpoint. Validate reserves before that write.
+        reserve = params.get("reserve", {})
+        required = flower_requirements(targets, reserve)
         if params.get("track") is True:
             targets = self.prepare_resume(params, targets)
-        required = flower_requirements(targets, params.get("reserve", {}))
+            if self.confirmed:
+                required = flower_requirements(targets, reserve)
         flowers = self.open_flowers(frame, reset_heading=True)
         self.log(f"正在核对整阵所需的 {len(required)} 种花色，共 {len(targets)} 株。")
         self.read_inventory(flowers, required)

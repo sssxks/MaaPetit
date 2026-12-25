@@ -2748,6 +2748,16 @@ def test_resume_skips_confirmed_only_after_explicit_request(tmp_path, monkeypatc
     assert saved["confirmed"] == [] and saved["pending"] is None
 
 
+def test_invalid_restart_preserves_unresolved_progress(tmp_path, monkeypatch):
+    monkeypatch.setattr("maapetit.agent.runtime_paths.data_directory", lambda _: tmp_path)
+    run = layout_with_inventory(monkeypatch, [[stack(8)]])
+    params = dict(mode="place", rows=1, cols=1, cells=["白百合"], track=True, restart=True)
+    with pytest.raises(PlacementError, match="预留母株数量无效"):
+        run.run(dict(params, reserve={"白百合": True}))
+    action.write_json.assert_not_called()
+    run.open_flowers.assert_not_called()
+
+
 def test_unknown_pending_cell_is_reported_before_resume_prompt(tmp_path, monkeypatch):
     monkeypatch.setattr("maapetit.agent.runtime_paths.data_directory", lambda _: tmp_path)
     params = dict(rows=1, cols=2, cells=["白百合", "白百合"], obstacles=[False, False])
