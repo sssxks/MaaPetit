@@ -24,8 +24,8 @@ checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 name = "maapetit-native"
 version = "0.1.0"
 dependencies = [
- "petit-desktop",
  "petit-flower",
+ "petit-hud",
  "petit-task",
  "pyo3",
 ]
@@ -52,15 +52,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "petit-desktop"
+name = "petit-flower"
+version = "0.1.0"
+
+[[package]]
+name = "petit-hud"
 version = "0.1.0"
 dependencies = [
  "petit-flower",
 ]
-
-[[package]]
-name = "petit-flower"
-version = "0.1.0"
 
 [[package]]
 name = "petit-task"

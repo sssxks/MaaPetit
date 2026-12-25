@@ -1,5 +1,5 @@
 use super::PlacementError;
-use petit_desktop::flower::{self, DRAG_BOTTOM, DRAG_TOP, DragArea};
+use petit_hud::flower::{self, DRAG_BOTTOM, DRAG_TOP, DragArea};
 use petit_flower::grid::{Grid, Point, Shape, Vector};
 use pyo3::prelude::*;
 

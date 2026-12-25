@@ -1,4 +1,4 @@
-//! Placement in the desktop game's normalized 1280 × 720 construction view.
+//! Placement in the normalized 1280 × 720 construction view.
 //! No host OS or input backend is required to replay a calibration.
 
 use petit_flower::grid::{Grid, Point, Shape, Visibility};

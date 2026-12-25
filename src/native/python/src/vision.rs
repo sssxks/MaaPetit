@@ -1,5 +1,5 @@
 use super::grid::PyGrid;
-use petit_desktop::flower;
+use petit_hud::flower;
 use petit_flower::{
     grid::Point,
     vision::{self, Frame},
