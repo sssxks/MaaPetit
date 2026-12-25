@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-import math
 from typing import TYPE_CHECKING, overload
 
 import cv2
 
+from maapetit._native import RouteRecast as RouteRecast, match_fish_shadow as match_fish_shadow
 from maapetit.agent.img_types import Frame
 from maapetit.agent.game_view import clamp_hs
 from maapetit.agent.passive_poll import poll_passive_frame
@@ -135,55 +135,6 @@ def select_fish_shadows(
     gold = [f for f in fishes if f.is_gold]
     normal = [f for f in fishes if not f.is_gold]
     return gold + normal
-
-
-def match_fish_shadow(
-    fishes: Iterable[FishShadow],
-    xy: tuple[float, float],
-    *,
-    max_distance: float,
-    is_gold: bool | None = None,
-) -> FishShadow | None:
-    """Find the closest compatible shadow within the expected screen displacement."""
-    best = None
-    best_distance = max_distance
-    for fish in fishes:
-        if is_gold is not None and fish.is_gold != is_gold:
-            continue
-        distance = math.hypot(fish.cx - xy[0], fish.cy - xy[1])
-        if distance <= max_distance and (best is None or distance < best_distance):
-            best, best_distance = fish, distance
-    return best
-
-
-@dataclass
-class RouteRecast:
-    """Track a cancelled target while normal route steering continues, without issuing input."""
-
-    target: FishShadow
-    start_walk: float
-    started_at: float
-    start_distance: float = field(init=False)
-    ready: bool = False
-
-    def __post_init__(self) -> None:
-        self.start_distance = self.target.dist_to_player
-
-    def expired(self, walk: float, now: float) -> bool:
-        # The wall-clock bound also covers pivots or a blocked patrol with no walking.
-        return walk - self.start_walk >= 1.6 or now - self.started_at >= 4.0
-
-    def observe(self, fishes: Iterable[FishShadow], walk: float) -> FishShadow | None:
-        # Track across frames including turns. A missed detection does not end the retry.
-        fish = match_fish_shadow(
-            fishes, (self.target.cx, self.target.cy), max_distance=145.0, is_gold=self.target.is_gold,
-        )
-        if fish is None:
-            return None
-        self.target = fish
-        # Compare distances in the patrol view, never against coordinates from the cast camera.
-        self.ready = walk - self.start_walk >= 0.10 and self.start_distance - fish.dist_to_player >= 15.0
-        return fish if self.ready else None
 
 
 def reacquire_nearby_fish(

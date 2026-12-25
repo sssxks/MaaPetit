@@ -51,6 +51,29 @@ class CoastalAdaptiveTrackerEncapsulationTests(unittest.TestCase):
 
 
 class RouteRecastTests(unittest.TestCase):
+    def test_match_keeps_first_compatible_shadow_at_radius(self) -> None:
+        first = cv_mod.FishShadow(3, 4, 500, 40, (0, 0, 40, 30), 330)
+        gold = replace(first, is_gold=True, cx=0, cy=0)
+        fishes = (gold, first, replace(first, cx=-3))
+        match = cv_mod.match_fish_shadow
+        self.assertIs(match(iter(fishes), (0, 0), max_distance=5, is_gold=False), first)
+        self.assertIs(match(fishes, (0, 0), max_distance=0), gold)
+        self.assertIsNone(match(fishes, (0, 0), max_distance=4.99, is_gold=False))
+
+    def test_recast_tracks_turn_before_ready_and_preserves_identity(self) -> None:
+        start = cv_mod.FishShadow(600, 300, 500, 40, (580, 285, 40, 30), 330, True)
+        retry = cv_mod.RouteRecast(target=start, start_walk=0, started_at=1)
+        mid = replace(start, cx=745, dist_to_player=320)
+        self.assertIsNone(retry.observe(iter([replace(start, is_gold=False), mid]), 0.05))
+        self.assertIs(retry.target, mid)
+        end = replace(mid, cx=890, dist_to_player=315)
+        self.assertIs(retry.observe([end], 0.1), end)
+        self.assertIsNone(retry.observe([start], 0.2))
+        self.assertIs(retry.target, end)
+        self.assertTrue(retry.ready)
+        self.assertTrue(retry.expired(1.6, 1))
+        self.assertTrue(retry.expired(0, 5))
+
     def test_route_retry_uses_patrol_distance_and_tolerates_a_missed_frame(self) -> None:
         start = cv_mod.FishShadow(870, 182, 500, 40, (850, 167, 40, 30), 330)
         retry = cv_mod.RouteRecast(start, 10.0, 20.0)

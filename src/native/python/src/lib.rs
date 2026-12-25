@@ -4,6 +4,7 @@ mod fishing;
 mod grid;
 mod placement;
 mod plan;
+mod recast;
 mod vision;
 
 use petit_flower::grid::{Point, Shape};
@@ -82,6 +83,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     grid::register(m)?;
     vision::register(m)?;
     plan::register(m)?;
+    recast::register(m)?;
     placement::register(m)?;
     m.add_function(wrap_pyfunction!(corner_indices, m)?)?;
     m.add_function(wrap_pyfunction!(align_to_corners, m)?)?;
