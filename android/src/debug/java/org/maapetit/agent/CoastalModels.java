@@ -7,9 +7,6 @@ import ai.onnxruntime.OrtSession;
 import android.content.res.AssetManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.Canvas;
-import android.graphics.Paint;
-import android.graphics.Rect;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -28,11 +25,6 @@ import org.json.JSONObject;
 /** Coordinates use the 1280 by 720 center viewport from android/coastal.py. */
 public final class CoastalModels implements AutoCloseable {
     private static final int W = 1280, H = 720;
-    private static final Rect SOURCE = new Rect(128, 0, 1152, 576);
-    private static final Rect VIEW = new Rect(0, 0, W, H);
-    private final Bitmap scene = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
-    private final Canvas canvas = new Canvas(scene);
-    private final Paint filter = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final int[] pixels = new int[W * H];
     private final Model fish, reticle;
     private final Template[] templates;
@@ -93,24 +85,19 @@ public final class CoastalModels implements AutoCloseable {
         }
     }
 
-    public synchronized JSONObject detect(Bitmap frame) throws OrtException, JSONException {
-        Detection detection = detectTyped(frame);
-        JSONArray fish = new JSONArray();
-        for (Box box : detection.fish()) fish.put(box.json());
-        Reticle reticle = detection.reticle();
-        return new JSONObject().put("fish", fish)
-                .put("reticle", reticle == null ? JSONObject.NULL : reticle.json());
+    /** Boxes are nearest first. A missing reticle is null. */
+    record Detection(List<Box> fish, Reticle reticle) {
+        JSONObject json() throws JSONException {
+            JSONArray boxes = new JSONArray();
+            for (Box box : fish) boxes.put(box.json());
+            return new JSONObject().put("fish", boxes)
+                    .put("reticle", reticle == null ? JSONObject.NULL : reticle.json());
+        }
     }
 
-    /** Boxes are nearest first. A missing reticle is null. */
-    record Detection(List<Box> fish, Reticle reticle) {}
-
-    synchronized Detection detectTyped(Bitmap frame) throws OrtException {
+    synchronized Detection detect(CoastalCore core) throws OrtException {
         if (closed) throw new IllegalStateException("CoastalModels closed");
-        if (frame.getWidth() != 1280 || frame.getHeight() != 576)
-            throw new IllegalArgumentException("Expected a 1280x576 frame");
-        canvas.drawBitmap(frame, SOURCE, VIEW, filter);
-        scene.getPixels(pixels, 0, W, 0, 0, W, H);
+        core.desktopView(pixels);
         return new Detection(detectFish(), detectReticle());
     }
 

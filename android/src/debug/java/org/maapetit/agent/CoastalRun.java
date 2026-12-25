@@ -10,8 +10,6 @@ import android.os.SystemClock;
 import android.util.Log;
 import java.io.File;
 import java.util.Arrays;
-import org.json.JSONArray;
-import org.json.JSONObject;
 
 /** Debug APK only. A single, explicitly requested field test. */
 public final class CoastalRun extends Instrumentation {
@@ -70,7 +68,7 @@ public final class CoastalRun extends Instrumentation {
             try {
                 int flags = core.observe(frame);
                 boolean detect = "yes".equals(args.getString("all")) || file.getName().startsWith("aim");
-                String predictions = detect ? models.detect(frame).toString() : "";
+                String predictions = detect ? models.detect(core).json().toString() : "";
                 report(file.getName() + " hud=" + flags + " " + predictions);
             } finally {
                 frame.recycle();
@@ -79,13 +77,13 @@ public final class CoastalRun extends Instrumentation {
         return files.length + " frames";
     }
 
-    private static void adjust(TouchGame game, JSONObject ring, JSONArray fish) throws Exception {
-        if (ring == null || fish.length() == 0) return;
+    private static void adjust(TouchGame game, CoastalModels.Detection scene) {
+        var ring = scene.reticle();
+        if (ring == null || scene.fish().isEmpty()) return;
         double best = Double.POSITIVE_INFINITY, dx = 0, dy = 0;
-        for (int i = 0; i < fish.length(); i++) {
-            JSONObject target = fish.getJSONObject(i);
-            double x = target.getDouble("cx") - ring.getDouble("cx");
-            double y = target.getDouble("cy") - ring.getDouble("cy");
+        for (var target : scene.fish()) {
+            double x = target.cx() - ring.cx();
+            double y = target.cy() - ring.cy();
             double distance = x*x + y*y;
             if (distance < best) {
                 best = distance;
@@ -115,35 +113,34 @@ public final class CoastalRun extends Instrumentation {
             while (SystemClock.uptimeMillis() - started < 70000) {
                 Bitmap frame = game.frame();
                 int flags;
-                JSONObject predictions;
+                CoastalModels.Detection predictions;
                 try {
                     if (previous == CoastalCore.Action.HOLD || previous == CoastalCore.Action.REST) {
                         sheet.early(frame, SystemClock.uptimeMillis());
                     }
                     flags = core.observe(frame);
-                    predictions = aiming ? models.detect(frame) : null;
+                    predictions = aiming ? models.detect(core) : null;
                 } finally {
                     frame.recycle();
                 }
-                JSONArray fish = aiming ? predictions.getJSONArray("fish") : null;
-                JSONObject ring = aiming ? predictions.optJSONObject("reticle") : null;
-                if (aiming && fish.length() > 0) flags |= CoastalCore.FISH;
-                if (ring != null && "hit".equals(ring.optString("state"))) flags |= CoastalCore.HIT;
+                if (aiming && !predictions.fish().isEmpty()) flags |= CoastalCore.FISH;
+                if (aiming && predictions.reticle() != null &&
+                        predictions.reticle().state() == CoastalModels.State.HIT) flags |= CoastalCore.HIT;
                 if (!cast) {
-                    report("hud=" + flags + " " + predictions);
-                    return "鱼影 " + fish.length() + " 条，鱼竿" +
+                    report("hud=" + flags + " " + predictions.json());
+                    return "鱼影 " + predictions.fish().size() + " 条，鱼竿" +
                             ((flags & CoastalCore.READY) != 0 ? "已就绪" : "未就绪");
                 }
                 long now = SystemClock.uptimeMillis();
                 CoastalCore.Action action = core.step(now, flags, game.held(), now - game.changedAt());
                 if (action != previous || aiming) {
                     report((now - started) + "ms " + action + " flags=" + flags
-                            + (aiming ? " " + predictions : ""));
+                            + (aiming ? " " + predictions.json() : ""));
                     previous = action;
                 }
                 switch (action) {
                     case AIM -> { game.hold(); SystemClock.sleep(1150); }
-                    case ADJUST -> { adjust(game, ring, fish); SystemClock.sleep(470); }
+                    case ADJUST -> { adjust(game, predictions); SystemClock.sleep(470); }
                     case RELEASE -> { game.release(); aiming = false; }
                     case WAIT -> SystemClock.sleep(15);
                     case HOLD -> game.hold();

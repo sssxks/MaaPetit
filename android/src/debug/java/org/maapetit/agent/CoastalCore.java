@@ -10,6 +10,7 @@ import java.nio.ByteOrder;
 final class CoastalCore implements AutoCloseable {
     interface Agent extends Library {
         int maapetit_coastal_observe_v1(int[] bgra, int length);
+        int maapetit_coastal_view_v1(int[] bgra, int length, int[] view, int capacity);
         Pointer maapetit_cast_new_v1();
         int maapetit_cast_step_v1(Pointer cast, long now, int flags, int held, long sinceInput);
         void maapetit_cast_free_v1(Pointer cast);
@@ -33,6 +34,13 @@ final class CoastalCore implements AutoCloseable {
         int flags = AGENT.maapetit_coastal_observe_v1(pixels, pixels.length * 4);
         if (flags < 0) throw new IllegalStateException("HUD detection failed");
         return flags;
+    }
+
+    /** Normalize the same frame most recently passed to observe(). */
+    void desktopView(int[] output) {
+        if (AGENT.maapetit_coastal_view_v1(pixels, pixels.length * 4, output, output.length * 4) != 0) {
+            throw new IllegalStateException("Invalid frame size");
+        }
     }
 
     Action step(long now, int flags, boolean held, long sinceInput) {
