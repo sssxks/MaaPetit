@@ -1,0 +1,95 @@
+# 花田共享核心
+
+桌面 Agent 和 Android 样例都在本机运行 Rust。共享代码不启动游戏，也不要求 Python、MaaFramework、Android SDK 或桌面窗口。调用方负责取帧、执行输入、等待画面稳定、保存进度和响应用户停止操作。
+
+| 目录 | 职责 | 入口 |
+| --- | --- | --- |
+| `flower` | 预留、续摆、库存去重、网格投影、落位状态机、图标及数字识别 | [单格流程](flower/src/placement.rs)、[识别器](flower/src/cards.rs) |
+| `task` | 解析工作台参数，把快照与观测记录转换为领域输入 | [整阵](task/src/flower.rs)、[单格](task/src/placement.rs) |
+| `hud` | 建造界面的卡片栏、遮挡区域、拖动边界和提起路径 | [建造界面](hud/src/flower.rs)、[卡片定位](hud/src/inventory.rs) |
+| `python` | PyO3 扩展 `maapetit._native`，连接 NumPy 和同步输入回调 | [桌面任务](../maapetit/agent/action/flower_placement.py) |
+| `ffi` | 调用方持有内存的 C ABI、触屏坐标映射和 JVM 示例 | [C 头文件](ffi/petit_agent.h)、[Java](ffi/examples/FlowerPlan.java)、[Android 样例](../../android/README.md) |
+
+任务层不依赖 HUD。当前两端都能使用 1280×720 建造视图。新界面可以提供自己的格子可达性判断、遮挡标记和卡片裁剪，沿用 `Grid::fit`、`Frame` 和 `Placement`。桌面仍用 OpenCV 检测网格和相机变化，翻页、菜单、快捷键与磁盘写入由 Python 管理。Android 样例使用模拟网格和用户选择的截图。
+
+## 开发
+
+从仓库根目录执行。Windows 更新扩展前先退出正在加载它的 Agent 进程。
+
+```sh
+uv sync --frozen
+uv run --frozen pytest tests/test_flower_placement.py -q
+uv run --frozen cargo test --manifest-path src/native/Cargo.toml --workspace --locked
+cargo clippy --manifest-path src/native/Cargo.toml --workspace --all-targets --locked -- -D warnings
+```
+
+单独构建 C 库只需要 Rust。下列命令生成当前主机的动态库。
+
+```sh
+cargo build --manifest-path src/native/Cargo.toml --locked --release -p petit-agent
+```
+
+## C ABI v1
+
+各入口均为同步调用，无全局会话。JSON 使用 UTF-8，最长 1 MiB，不含结尾 NUL。输出缓冲区太小时函数返回所需字节数，调用方可重新分配后重试。返回 0 代表传输失败，返回对象的 `error` 字段代表任务失败。图像接口使用不同的返回值，详见头文件。不可根据调用次数重复执行输入。
+
+### 整阵与库存
+
+`maapetit_flower_plan_v1` 接受与桌面 CustomAction 一致的 `params`。行、列、卡片、格子编号都从 0 开始。格子编号按行优先计算。每边最多 15 格。
+
+```json
+{
+  "names": ["白百合", "青百合"],
+  "params": {
+    "rows": 1, "cols": 3, "cells": ["白百合", null, "青百合"],
+    "obstacles": [], "track": true, "resume": true, "reserve": {"青百合": 2}
+  },
+  "saved": {
+    "layout": {"rows": 1, "cols": 3, "cells": ["白百合", null, "青百合"], "obstacles": []},
+    "confirmed": [0], "pending": null
+  },
+  "inventory": [["青百合", true, 3]],
+  "page": [["白百合", 7], ["青百合", 3]]
+}
+```
+
+这里剩下第 2 号格，种 1 株、留 2 株，需要 3 株青百合。返回的 `card` 为 1。省略库存和当前页可先取 `targets` 与 `required`。整阵库存核对通过后才可用 `page` 选卡，未命中时 `card` 为 null。
+
+`maapetit_flower_stock_v1` 直接接收上述 `inventory` 数组。每条为花名、是否花苞、数量。重复读到相同花色和生长阶段只计一次，读数冲突会报错。存在未读清阶段的花色不会出现在可用总数中。缺少某张卡片不代表已经扫描完整个仓库。
+
+### 落位与恢复
+
+`maapetit_flower_step_v1` 从同一株花的起始数量和有序事件返回下一步。每次传入该格的完整观测记录。例子中的结果为 `{"result":"placed"}`。
+
+```json
+{"before":3,"events":["released",{"tile":"changed","stack":2}]}
+```
+
+| 返回的 action | 宿主应提交的事件 |
+| --- | --- |
+| `drag` | 绿框且已松手为 `released`。红框或看不清时先收回，分别提交 `blocked` 或 `unreadable`。已取消为 `cancelled`。 |
+| `check_recall` | 核对原卡、花苞状态和数量后提交 `recalled`。无法确认则停止。 |
+| `observe` | `tile` 为 `changed`、`unchanged` 或 `covered`。同一花卡的 `stack` 为正整数、`null` 或 `"missing"`。0 等同于未读清。 |
+
+只有确认卡片消失且放前仅有一株，才可以据此推断已耗尽。高亮、翻页和遮挡可能隐藏卡片，宿主应先排除这些干扰。松手后最多观察两次，不会重新拖动。红框收回可得到 `skipped`，看不清并确认收回最多重试两次。遇到 `cancelled`、`no_preview`、`unconfirmed` 或错误应停止。
+
+跟踪进度时在实际拖动前持久化 `pending`。确认收回才清除它，确认落位则同时写入 `confirmed`。保存失败、相机移动或执行中断时不要自动重放触摸。恢复时传入同一布局和 `saved`，指定 `track`、`resume`。尚有待核对格会阻止恢复。只有用户核对并清场后才能选择 `restart`。
+
+### 图像与触屏
+
+- `maapetit_flower_scan_v1` 读取 1280×720 的 BGR、RGBA 或 BGRA 画面。应先去黑边并归一化，保留原始内容宽高比。令 `r = (宽 / 高) / (16 / 9)`，传入 `sx = min(1, 1/r)`、`sy = min(1, r)`。只扫描当前页完整、未高亮的卡片。
+- 已有自己的定位器时，`maapetit_flower_read_v1` 可直接读一批 80×80 卡片。图标索引除以 2 取花名，偶数为花苞。-1 表示花色未知。数据由 [导出工具](ffi/examples/export_atlas.py) 从仓库内两份 NPZ 生成。
+- `maapetit_flower_preview_v1` 识别预览轮廓，调用方应优先排查红框。`maapetit_flower_changed_v1` 比较落点周围两帧。行步长按字节计算，可包含填充。
+- `maapetit_flower_touch_v1` 接受屏幕像素中的内容矩形 `view`（左、上、宽、高）。`fullscreen` 表示采用原生全屏界面顶部限制。动作中的点和网格向量使用 1280×720 坐标。
+
+```json
+{"view":[120,20,1920,1080],"fullscreen":false,"action":{"op":"layout","rows":1,"cols":3,"center":[640,360],"right":[50,0],"down":[0,50]}}
+```
+
+`layout` 返回角格编号和各格的标准中心、标准指针位置、物理触点及遮挡标记。可加入 `measured` 数组，例如 `[[0,[594,358]],[2,[690,360]]]`，传回实测角格。目标格为 null 时不要拖放。落位仍须检查预览。
+
+```json
+{"view":[120,20,1920,1080],"fullscreen":false,"action":{"op":"pickup","center":[30,680],"size":[80,80],"recall":[640,680]}}
+```
+
+`pickup` 返回屏幕像素里的 `press`、`lift`、`hold`、`recall`。触点生命周期和取消动作属于宿主。未确认绿框时应保持按下并移回经验证的收回点，避免直接在目标处抬起。
