@@ -125,7 +125,7 @@ from maapetit.agent.fishing_vision import (
     recover_unknown_fishing_overlay,
     retract_cast_and_wait,
 )
-from maapetit.agent.game_keys import Binding as Binding
+from maapetit.agent.game_keys import Binding
 from maapetit.agent.game_view import DisplayProfile, horizontal_scale_of
 from maapetit.agent.img_types import Frame
 from maapetit.agent.navigation import controller as _nav_ctrl
@@ -166,12 +166,16 @@ from .coastal_patrol.steering import (
     _cancel_fish_cooldown_s,
     _contour_2d_steer_step,
     _curved_forward_progress_px,
+    _ensure_patrol_sprint,
     _hs_kwargs,
     _is_pier_in_side_front,
     _next_quick_stall_streak,
     _normalize_patrol_profile,
+    _ocean_scan_ratio,
     _patrol_steer_step,
     _PatrolSprintSync,
+    _pier_return_shoreline_reacquired,
+    _rewind_scan_steps,
     _safe_is_sprinting,
     _safe_release_binding,
     _select_inland_nudge_budget,
@@ -179,16 +183,20 @@ from .coastal_patrol.steering import (
     _should_patrol_sprint,
     _tracker_px_per_deg_kwargs,
 )
-from .coastal_patrol.steering import _ensure_patrol_sprint as _ensure_patrol_sprint
-from .coastal_patrol.steering import _ocean_scan_ratio as _ocean_scan_ratio
-from .coastal_patrol.steering import (
-    _pier_return_shoreline_reacquired as _pier_return_shoreline_reacquired,
-)
-from .coastal_patrol.steering import _rewind_scan_steps as _rewind_scan_steps
 from .coastal_patrol.telemetry import (
     _build_coastal_telemetry_extra,
     _build_coastal_tracker_meta,
 )
+
+# Keep legacy patrol helper imports available while callers move to coastal_patrol.
+__all__ = [
+    "Binding",
+    "CoastalFishingAction",
+    "_ensure_patrol_sprint",
+    "_ocean_scan_ratio",
+    "_pier_return_shoreline_reacquired",
+    "_rewind_scan_steps",
+]
 
 
 @dataclass(frozen=True)
