@@ -1,16 +1,22 @@
+mod catch;
 mod dialogue;
 mod fishing;
 mod jump;
 mod pickup;
 mod regions;
 mod sprint;
-use super::color_template as template;
 
 use maa_framework::{context::Context, custom::ActionArgs};
 use serde::Deserialize;
 use std::time::{Duration, Instant};
 
-use super::{input, key, message};
+use super::{color_template as template, input, key, message};
+
+fn left_pressed() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    // SAFETY: Read the state of a valid mouse virtual key.
+    unsafe { GetAsyncKeyState(VK_LBUTTON.0.into()) < 0 }
+}
 
 #[derive(Deserialize)]
 struct Switch {
@@ -54,6 +60,17 @@ pub(super) fn run(context: &Context, args: &ActionArgs<'_>) -> bool {
     let fishing = enabled(context, "MaaPetit_Assist_Fishing");
     let sprint = enabled(context, "MaaPetit_Assist_AutoSprint");
     let jump = enabled(context, "MaaPetit_Assist_AutoJump");
+    let shore = enabled(context, "MaaPetit_Assist_AutoCatch");
+    let bug = enabled(context, "MaaPetit_Assist_AutoBug");
+    let prompts = if shore || bug {
+        let Some(prompts) = catch::Prompts::load(shore, bug) else {
+            message::notify(context, args.node_name, "无法读取赶海或捕虫提示图标。");
+            return false;
+        };
+        Some(prompts)
+    } else {
+        None
+    };
     let pickup = if enabled(context, "MaaPetit_Assist_Pickup") {
         let Some(detector) = pickup::Pickup::new(context) else {
             message::notify(context, args.node_name, "拾取图标或过滤设置未能加载。");
@@ -63,7 +80,7 @@ pub(super) fn run(context: &Context, args: &ActionArgs<'_>) -> bool {
     } else {
         None
     };
-    if !talk && !fishing && !sprint && !jump && pickup.is_none() {
+    if !talk && !fishing && !sprint && !jump && pickup.is_none() && prompts.is_none() {
         message::write(args.node_name, "未开启支持的辅助功能。");
         return false;
     }
@@ -98,6 +115,7 @@ pub(super) fn run(context: &Context, args: &ActionArgs<'_>) -> bool {
         let mut sprint_at = Instant::now();
         let mut jump_at = sprint_at;
         let mut pickup_at = sprint_at;
+        let mut catch_at = sprint_at;
         while !session.stopping() {
             let Some((_, window)) = session.foreground() else {
                 walk = Walk::default();
@@ -151,6 +169,23 @@ pub(super) fn run(context: &Context, args: &ActionArgs<'_>) -> bool {
                 }
             }
             let now = Instant::now();
+            if let Some(prompts) = &prompts {
+                if now >= catch_at && !left_pressed() {
+                    catch_at = now + Duration::from_millis(100);
+                    if prompts.visible(frame.bgr()) && window.active() && !left_pressed() {
+                        if !session.press(
+                            key::Binding::Mouse(key::Button::Left),
+                            Duration::from_millis(50),
+                        ) {
+                            return false;
+                        }
+                        catch_at = Instant::now() + Duration::from_millis(750);
+                        walk = Walk::default();
+                        latch.observe(None);
+                        continue;
+                    }
+                }
+            }
             if let Some(detector) = &pickup {
                 if now >= pickup_at {
                     pickup_at = now + Duration::from_millis(200);

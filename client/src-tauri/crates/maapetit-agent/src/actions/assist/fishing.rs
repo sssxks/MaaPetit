@@ -3,7 +3,6 @@ use std::time::{Duration, Instant};
 use image::imageops::{resize, FilterType};
 use petit_hud::DesktopFishing;
 use petit_task::{Pull, Reel, PULSE_MS, RELEASE_MS};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 
 use super::super::{
     input::{GameWindow, HeldMouse, Session},
@@ -122,9 +121,7 @@ impl Lift {
 }
 
 fn press(window: &GameWindow) -> Result<HeldMouse, &'static str> {
-    // SAFETY: GetAsyncKeyState takes a virtual-key constant and owns no memory.
-    let pressed = unsafe { GetAsyncKeyState(VK_LBUTTON.0.into()) } < 0;
-    if pressed || !window.active() {
+    if super::left_pressed() || !window.active() {
         return Err("左键已占用或游戏不在前台");
     }
     HeldMouse::down(Button::Left).ok_or("按下鼠标失败")

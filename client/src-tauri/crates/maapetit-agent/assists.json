@@ -3,5 +3,7 @@
   "AssistPickup",
   "AssistAutoJump",
   "AssistAutoSprint",
-  "AssistFishing"
+  "AssistFishing",
+  "AssistAutoCatch",
+  "AssistAutoBug"
 ]
