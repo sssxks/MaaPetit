@@ -158,7 +158,11 @@ impl FoodView<'_> {
             number(&reader.read(self.line([x - 11, y - 1, x + 12, y + bottom])?, 0.83)?)
         })?;
         // The subtotal badge follows the same horizontal arc.
-        let total = number(&reader.read(self.line([x - 40, y - 30, x + 36, y - 6])?, 0.83)?)?;
+        // A single digit is far enough from the coin to be read in a
+        // tighter crop. Do not use this fallback for a multi-digit bill.
+        let mut subtotal =
+            |left| number(&reader.read(self.line([left, y - 30, x + 36, y - 6])?, 0.83)?);
+        let total = subtotal(x - 40).or_else(|| subtotal(x - 19).filter(|&value| value < 10))?;
         (count <= 99).then_some((count as usize, u64::from(total)))
     }
 }
