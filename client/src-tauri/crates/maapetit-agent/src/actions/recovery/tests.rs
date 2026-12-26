@@ -272,3 +272,185 @@ fn full_route_requires_a_stable_home_and_stops_on_failed_hold() {
         );
     }
 }
+
+#[test]
+fn partial_scroll_measures_overlap_before_selecting_the_next_unvisited_card() {
+    for delta in [0, 94, 245, 282, 660] {
+        let mut reads = start();
+        for i in 0..6 {
+            reads.extend(card(i, 135 + i * 94, "对方已关闭访问权限"));
+            reads.push(vec![]);
+        }
+        reads.extend(page(0));
+        for _ in 0..if delta == 660 { 4 } else { 2 } {
+            reads.extend(page(delta));
+        }
+        let mut expected = vec![135, 229, 323, 417, 511, 605];
+        let success = matches!(delta, 94 | 245 | 282);
+        if success {
+            reads.extend(card(6, 699 - delta, "Esc 跳过"));
+            expected.push(699 - delta);
+        }
+        let host = Replay::new(reads);
+        assert_eq!(host.task().friends().is_ok(), success);
+        assert_eq!(
+            host.inputs()
+                .iter()
+                .filter_map(|c| match *c {
+                    Command::Click((200, y)) => Some(y),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            expected
+        );
+        let events = host.events.borrow();
+        let drags: Vec<_> = events
+            .iter()
+            .filter_map(|e| match *e {
+                Event::Drag(a, b) => Some((a, b)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(drags, [(220, 502), (220, 502), (550, 268)]);
+        assert!(host.reads.borrow().is_empty());
+    }
+}
+
+#[test]
+fn banner_offsets_the_first_card_but_never_anchors_an_empty_list() {
+    let banner = || hit("支将在友呼列表中置顶显示", 218, 106);
+    assert_eq!(cards::shift(&[banner()], &[banner()]), None);
+    let mut reads = vec![tab(), tab()];
+    for _ in 0..6 {
+        let [title, mut rows] = page(-50);
+        rows.insert(0, banner());
+        reads.extend([title, rows]);
+    }
+    reads.extend(card(0, 185, "Esc Skip"));
+    let host = Replay::new(reads);
+    host.task().friends().unwrap();
+    assert_eq!(host.inputs()[1], Command::Click((200, 185)));
+}
+
+#[test]
+fn rejection_must_be_complete_and_clear_before_changing_friends() {
+    for clear in [true, false] {
+        let mut reads = start();
+        reads.extend(card(0, 135, "访问请求已发出"));
+        reads.push(vec![hit("拒绝", 530, 180), hit("正忙", 650, 180)]);
+        let warning = || {
+            vec![
+                hit("联机玩家客户端版本不一致，", 530, 180),
+                hit("无法进行多人游戏", 730, 180),
+            ]
+        };
+        reads.push(warning());
+        if clear {
+            reads.extend([warning(), vec![]]);
+            reads.extend(card(1, 229, ""));
+            *reads.last_mut().unwrap() = vec![hit("Esc", 1130, 32), hit("跳过", 1180, 36)];
+        } else {
+            reads.extend((0..14).map(|_| warning()));
+        }
+        let host = Replay::new(reads);
+        let logs = RefCell::new(Vec::new());
+        let result = Task {
+            report: &|s| logs.borrow_mut().push(s.to_owned()),
+            ..host.task()
+        }
+        .friends();
+        if clear {
+            result.unwrap();
+        } else {
+            assert!(result.unwrap_err().contains("持续未消失"));
+        }
+        assert_eq!(host.inputs().contains(&Command::Click((200, 229))), clear);
+        assert_eq!(
+            logs.borrow()
+                .iter()
+                .filter(|s| s.contains("正在等待回应"))
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn ambiguous_prompts_timeout_without_resubmitting_or_confirming() {
+    let mut reads = start();
+    reads.extend(card(0, 135, "访问请求已发出"));
+    reads.extend((0..300).map(|_| vec![hit("Esc", 1120, 138), hit("跳过", 1180, 32)]));
+    let host = Replay::new(reads);
+    assert!(host
+        .task()
+        .friends()
+        .unwrap_err()
+        .contains("等待拜访结果超时"));
+    assert_eq!(host.inputs().len(), 4);
+    assert_eq!(host.inputs().last(), Some(&Command::Click((1117, 480))));
+    let reads = (0..24)
+        .map(|_| vec![hit("确认退出游戏吗？", 620, 330), hit("确认", 768, 448)])
+        .collect();
+    let host = Replay::new(reads);
+    host.doors.borrow_mut().push_back(Some((798, 41)));
+    assert!(host.task().home().unwrap_err().contains("确认回家"));
+    assert_eq!(host.inputs(), [Command::AltClick((798, 41))]);
+}
+
+#[test]
+fn cancellation_during_ocr_and_expiry_during_a_request_block_further_input() {
+    let host = Replay::new(vec![vec![
+        hit("活动中心", 351, 260),
+        hit("星湾", 439, 372),
+        hit("友呼", 347, 372),
+    ]]);
+    host.cancel_on_read.set(true);
+    assert!(host.task().friends().is_err());
+    assert!(host.inputs().is_empty());
+
+    let mut reads = start();
+    reads.extend(card(0, 135, "访问请求已发出"));
+    reads.push(vec![hit("Esc 跳过", 1170, 40)]);
+    let host = Replay::new(reads);
+    // Three settled clicks, two drags with stable checks, then 100ms of polling.
+    let until = host.now() + Duration::from_millis(3 * 650 + 2 * (350 + 180) + 100);
+    let task = Task {
+        deadline: Some(until),
+        ..host.task()
+    };
+    assert!(task.recover(None, &DEFAULT_ROUTE, true).is_err());
+    assert_eq!(host.now(), until);
+    assert_eq!(host.inputs().len(), 4);
+    assert_eq!(host.reads.borrow().len(), 1);
+}
+
+#[test]
+fn unknown_entry_and_stuck_visitors_never_scroll() {
+    let host = Replay::new(vec![vec![hit("星空好友", 340, 300)]]);
+    host.main.borrow_mut().push_back(false);
+    assert!(host.task().friends().is_err());
+    assert!(host.inputs().is_empty());
+    let mut host = Replay::new((0..10).map(|_| tab()).collect());
+    paint(&mut host.blank, [66, 25, 144, 30], [80, 190, 235]);
+    assert!(host.task().friends().unwrap_err().contains("未确认切到"));
+    assert_eq!(host.inputs(), [Command::Click((338, 42)); 3]);
+    assert!(!host
+        .events
+        .borrow()
+        .iter()
+        .any(|e| matches!(e, Event::Drag(..))));
+}
+
+#[test]
+fn ambiguous_markers_cannot_be_overridden_by_a_light_background() {
+    let mut host = Replay::new(vec![]);
+    for bgr in [[207, 226, 228], [184, 175, 107]] {
+        paint(&mut host.blank, [130, 309, 195, 78], bgr);
+        paint(&mut host.blank, [130, 330, 195, 8], [0; 3]);
+        assert_eq!(host.task().selection(), Ok(Some(348)));
+    }
+    paint(&mut host.blank, [23, 421, 13, 20], [20, 200, 245]);
+    assert_eq!(host.task().selection(), Ok(Some(431)));
+    paint(&mut host.blank, [23, 338, 13, 20], [20, 200, 245]);
+    assert_eq!(host.task().selection(), Ok(None));
+}
