@@ -48,6 +48,13 @@ struct Launcher {
     image: Option<MaaImageBuffer>,
 }
 
+#[derive(Deserialize)]
+struct Hit {
+    text: String,
+    #[serde(rename = "box")]
+    rect: Rect,
+}
+
 impl Launcher {
     fn connect(hwnd: HWND) -> Result<Self> {
         window::focus(hwnd)?;
@@ -78,11 +85,17 @@ impl Launcher {
         }
         self.image = self.controller.cached_image().ok();
         let image = self.image.as_ref()?;
-        let (w, h) = (image.width(), image.height());
-        let (left, top) = (w / 2, h * 3 / 4);
         if !window::foreground(self.hwnd) {
             return None;
         }
+        Self::labels(&self.tasker, image)?
+            .into_iter()
+            .find_map(|hit| Some((Button::from_text(&hit.text)?, hit.rect)))
+    }
+
+    fn labels(tasker: &Tasker, image: &MaaImageBuffer) -> Option<Vec<Hit>> {
+        let (w, h) = (image.width(), image.height());
+        let (left, top) = (w / 2, h * 3 / 4);
         #[derive(Serialize)]
         struct Query {
             roi: [i32; 4],
@@ -95,38 +108,29 @@ impl Launcher {
             threshold: 0.6,
         })
         .ok()?;
-        let job = self.tasker.post_recognition("OCR", &query, image).ok()?;
+        let job = tasker.post_recognition("OCR", &query, image).ok()?;
         if !job.wait().succeeded() {
             return None;
         }
         // MaaTaskerPostRecognition returns a task id, distinct from the
         // recognition id on its last node.
-        let task = self.tasker.get_task_detail(job.id).ok()??;
+        let task = tasker.get_task_detail(job.id).ok()??;
         let detail = task.nodes.into_iter().last()??.recognition?;
-        #[derive(Deserialize)]
-        struct Hit {
-            text: String,
-            #[serde(rename = "box")]
-            rect: Rect,
-        }
         #[derive(Deserialize)]
         struct Hits {
             filtered: Vec<Hit>,
         }
-        let hits: Hits = serde_json::from_value(detail.detail).ok()?;
-        hits.filtered.into_iter().find_map(|hit| {
-            let rect = hit.rect;
-            if rect.width <= 0
-                || rect.height <= 0
-                || rect.x < left
-                || rect.y < top
-                || rect.x.checked_add(rect.width)? > w
-                || rect.y.checked_add(rect.height)? > h
-            {
-                return None;
-            }
-            Some((Button::from_text(&hit.text)?, rect))
-        })
+        let mut hits: Hits = serde_json::from_value(detail.detail).ok()?;
+        hits.filtered.retain(|hit| {
+            let rect = &hit.rect;
+            rect.width > 0
+                && rect.height > 0
+                && rect.x >= left
+                && rect.y >= top
+                && rect.x.saturating_add(rect.width) <= w
+                && rect.y.saturating_add(rect.height) <= h
+        });
+        Some(hits.filtered)
     }
 
     fn click(&mut self, state: Button, rect: Rect) -> Result<bool> {
@@ -243,6 +247,44 @@ pub(super) fn launch(program: &Path, remaining: &mut Duration, report: &mut Repo
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "set MAAFW_BINARY_PATH to the directory containing MaaFramework"]
+    fn recognizes_bottom_right_text_in_a_local_tasker() -> Result<()> {
+        use maa_framework::{custom_controller::CustomControllerCallback, resource::Resource};
+        struct Screen;
+        impl CustomControllerCallback for Screen {
+            fn connect(&self) -> bool {
+                true
+            }
+            fn request_uuid(&self) -> Option<String> {
+                Some("test".into())
+            }
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+        crate::load_library("MaaFramework")?;
+        let data = tempfile::tempdir()?;
+        maa_framework::configure_logging(&data.path().to_string_lossy())?;
+        let resource = Resource::new()?;
+        resource.use_cpu()?;
+        assert!(resource
+            .post_bundle(&root.join("resource").to_string_lossy())?
+            .wait()
+            .succeeded());
+        let controller = Controller::new_custom(Screen)?;
+        assert!(controller.wait(controller.post_connection()?).succeeded());
+        let tasker = Tasker::new()?;
+        tasker.bind(&resource, &controller)?;
+        let mut image = MaaImageBuffer::new()?;
+        image.set_encoded(&std::fs::read(
+            root.join("tests/fixtures/glenn_sell/glenn_sell_3_qty14_1star.png"),
+        )?)?;
+        let hits = Launcher::labels(&tasker, &image).ok_or("launcher OCR failed")?;
+        assert!(hits.iter().any(|hit| hit.text.contains("出售物品")));
+        assert!(hits
+            .iter()
+            .all(|hit| Button::from_text(&hit.text).is_none()));
+        Ok(())
+    }
     #[test]
     fn launcher_labels_are_whole_buttons() {
         for (text, expected) in [
