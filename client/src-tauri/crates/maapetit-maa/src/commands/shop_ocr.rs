@@ -31,7 +31,7 @@ pub struct ShopOcrCaptureResult {
     pub raw_texts: Vec<String>,
 }
 
-pub use petit_game::shop::{
+pub use petit_game::{
     detect_yellow_selection_box, extract_selected_card_item_name, extract_shop_item_name, OcrBox,
 };
 

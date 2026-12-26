@@ -4,7 +4,7 @@ use crate::actions::{
     zh,
 };
 use maa_framework::{common::Rect, sys};
-use petit_game::shop::{
+use petit_game::{
     detect_yellow_selection_box, extract_selected_card_item_name, extract_shop_item_name, OcrBox,
 };
 use serde::Deserialize;

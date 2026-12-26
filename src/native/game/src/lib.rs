@@ -2,7 +2,7 @@
 //! input. Platform APIs, model execution and foreign pointers stay in hosts.
 mod food;
 mod pc;
-pub mod shop;
+mod shop;
 mod touch;
 
 pub use food::{Dish, FoodDevice, FoodInventory, FoodJob, FoodSelection, FoodShop};
@@ -11,4 +11,7 @@ pub use pc::steering::{
 };
 pub use pc::verification::{Escape, Verify};
 pub use pc::{Approach, Sightings};
+pub use shop::{
+    OcrBox, detect_yellow_selection_box, extract_selected_card_item_name, extract_shop_item_name,
+};
 pub use touch::{AimFrame, Input, Session, input};
