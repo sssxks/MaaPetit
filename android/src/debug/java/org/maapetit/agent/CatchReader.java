@@ -36,6 +36,7 @@ public final class CatchReader implements AutoCloseable {
         void maapetit_catch_reset_v1(Pointer reader);
         int maapetit_catch_vote_v1(Pointer reader, FloatBuffer scores, int count, int classes, int width);
         Pointer maapetit_catch_result_v1(Pointer reader);
+        Pointer maapetit_catch_settled_v1(Pointer reader);
         void maapetit_catch_free_v1(Pointer reader);
     }
 
@@ -91,14 +92,19 @@ public final class CatchReader implements AutoCloseable {
     }
 
     /** Each row votes at most once. Reject conflicting confirmations and isolated hits. */
-    public synchronized String read(Bitmap sheet) throws OrtException {
+    public String read(Bitmap sheet) throws OrtException {
+        return read(sheet, 0, sheet.getHeight() / ROW, true);
+    }
+
+    /** Submit each row once. A partial sheet needs the stronger live verdict. */
+    synchronized String read(Bitmap sheet, int first, int end, boolean complete) throws OrtException {
         if (closed) throw new IllegalStateException("CatchReader closed");
         int width = sheet.getWidth();
         if ((width != WIDTH && width != 240) || sheet.getHeight() % ROW != 0)
             throw new IllegalArgumentException("Expected stacked 416x90 or legacy 240x90 toast crops");
         if (width < WIDTH) java.util.Arrays.fill(band, 0);
-        API.maapetit_catch_reset_v1(reader);
-        for (int top = 0; top < sheet.getHeight(); top += ROW) {
+        if (first == 0) API.maapetit_catch_reset_v1(reader);
+        for (int top = first * ROW; top < end * ROW; top += ROW) {
             sheet.getPixels(band, 0, WIDTH, 0, top + 44, width, 17);
             int found = API.maapetit_catch_bounds_v1(band, band.length, bounds);
             if (found < 0) throw new IllegalStateException("Invalid toast band");
@@ -106,7 +112,7 @@ public final class CatchReader implements AutoCloseable {
             source.set(bounds[0], top + bounds[1], bounds[2], top + bounds[3]);
             if (vote(sheet)) return null;
         }
-        Pointer name = API.maapetit_catch_result_v1(reader);
+        Pointer name = complete ? API.maapetit_catch_result_v1(reader) : API.maapetit_catch_settled_v1(reader);
         return name == null ? null : name.getString(0, StandardCharsets.UTF_8.name());
     }
 

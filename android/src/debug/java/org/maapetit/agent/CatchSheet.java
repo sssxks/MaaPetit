@@ -20,13 +20,14 @@ final class CatchSheet implements AutoCloseable {
     // OCR votes are order-independent. Keep the tail of the reel animation
     // in a ring and reserve a separate region for the ten post-release crops.
     private static final int RECENT = 8;
-    private int next, rows = RECENT;
+    private int next, processed, rows = RECENT;
     private long last;
 
     void reset() {
         image.eraseColor(0);
         last = 0;
         next = 0;
+        processed = 0;
         rows = RECENT;
     }
 
@@ -48,10 +49,12 @@ final class CatchSheet implements AutoCloseable {
 
     record Result(String name, long readyNs) {}
 
-    Result read(AssetManager assets) throws IOException, OrtException {
+    Result read(AssetManager assets, boolean complete) throws IOException, OrtException {
         if (reader == null) reader = new CatchReader(assets);
         long ready = android.os.SystemClock.elapsedRealtimeNanos();
-        return new Result(reader.read(image), ready);
+        String name = reader.read(image, processed, rows, complete);
+        processed = rows;
+        return new Result(name, ready);
     }
 
     Bitmap snapshot() {

@@ -313,6 +313,7 @@ public final class CoastalRun extends Instrumentation {
                 task.interrupt();
                 return task.result(patrol != null);
             } finally {
+                if ("yes".equals(args.getString("contacts"))) report("runMs=" + (game.now() - start));
                 if (trace != null) report(trace.stats());
             }
         }
@@ -328,7 +329,7 @@ public final class CoastalRun extends Instrumentation {
         boolean traceShore = "yes".equals(args.getString("traceShore"));
         boolean verbose = !"launcher".equals(args.getString("source"));
         long nextMask = 0;
-        long waitMs = 0;
+        long releasedAt = 0, waitMs = 0;
         int samples = 0;
         while (true) {
             var request = task.request();
@@ -376,7 +377,7 @@ public final class CoastalRun extends Instrumentation {
                 if (contacts && request == NativeRun.Request.BITE && game instanceof TouchGame live) {
                     long ageMs = Math.max(0, (SystemClock.elapsedRealtimeNanos()
                             - live.timing().delivered()) / 1_000_000);
-                    waitMs = Math.max(0, game.now() - game.changedAt() - ageMs);
+                    waitMs = Math.max(0, game.now() - releasedAt - ageMs);
                     flags = task.biteHud(core.pixels(), waitMs);
                 } else {
                     flags = core.hud();
@@ -455,7 +456,8 @@ public final class CoastalRun extends Instrumentation {
             try {
                 task.dispatch(input, game, core, scene);
                 if (contacts && request == NativeRun.Request.AIM && input == NativeRun.Input.RELEASE) {
-                    report("releaseMs=" + (game.changedAt() - start) + " aimMs=" + (game.changedAt() - game.downAt())
+                    releasedAt = game.changedAt();
+                    report("releaseMs=" + (releasedAt - start) + " aimMs=" + (releasedAt - game.downAt())
                             + " flags=" + flags + " " + scene.json());
                 }
                 if (timings && request == NativeRun.Request.AIM && input != NativeRun.Input.DELAY)
@@ -469,28 +471,38 @@ public final class CoastalRun extends Instrumentation {
 
     private String readResult(CastSession game, CatchSheet sheet, int sample, boolean timings) throws Exception {
         long start = SystemClock.elapsedRealtimeNanos();
-        for (int i = 0; i < 10; i++) {
+        String evidence = args.getString("evidence", "no");
+        // Explicit recording and scripted replays require the full ten frames.
+        boolean save = "yes".equals(evidence) || ("series".equals(evidence) && sample <= 12);
+        boolean live = game instanceof TouchGame && !save;
+        long readerNs = 0, ocrNs = 0;
+        int rows = 0;
+        String name = null;
+        while (rows < 10 && name == null) {
             game.delay(200);
             Bitmap frame = game.frame();
             game.requireGame();
             sheet.add(frame);
+            rows++;
+            if (!live && rows < 10) continue;
+            long before = SystemClock.elapsedRealtimeNanos();
+            var result = sheet.read(getTargetContext().getAssets(), rows == 10);
+            readerNs += result.readyNs() - before;
+            ocrNs += SystemClock.elapsedRealtimeNanos() - result.readyNs();
+            name = result.name();
         }
         long sampled = SystemClock.elapsedRealtimeNanos();
-        String evidence = args.getString("evidence", "no");
-        // Only retain local crops on explicit request. Bound even a continuous run.
-        if ("yes".equals(evidence) || ("series".equals(evidence) && sample <= 12)) {
+        if (save) {
             String file = "series".equals(evidence) ? "coastal-" + sample + ".png" : "coastal.png";
             sheet.save(new File(getTargetContext().getCacheDir(), file));
             report("cache/" + file);
         }
-        long saved = SystemClock.elapsedRealtimeNanos();
-        var result = sheet.read(getTargetContext().getAssets());
-        if (timings) {
+        if (timings || "yes".equals(args.getString("contacts"))) {
             long end = SystemClock.elapsedRealtimeNanos();
-            report("sampleUs=" + (sampled - start) / 1000 + " saveUs=" + (saved - sampled) / 1000
-                    + " readerUs=" + (result.readyNs() - saved) / 1000 + " ocrUs=" + (end - result.readyNs()) / 1000);
+            report("sampleUs=" + (sampled - start - readerNs - ocrNs) / 1000 + " saveUs=" + (end - sampled) / 1000
+                    + " readerUs=" + readerNs / 1000 + " ocrUs=" + ocrNs / 1000 + " rows=" + rows);
         }
-        return result.name();
+        return name;
     }
 
     private String replayCatches() throws Exception {
