@@ -135,6 +135,22 @@ if ('maapetit.exploration' -cin $actions) {
 foreach ($file in $interface.import -like 'tasks/*') {
     $group = Get-Content -LiteralPath "$root/$file" -Raw | ConvertFrom-Json -AsHashtable
     if (!$group.task) { continue }
+    if ($file -eq 'tasks/Fishing.json') {
+        # The pier shuttle uses the coastal action too, but requires its own route.
+        $group.task = @($group.task | Where-Object entry -NE 'MaaPetit_PierBypassTest')
+        foreach ($task in $group.task) {
+            $task.option = @($task.option | Where-Object {
+                $_ -match '_(MaxCatches|CustomStop|NoCatchStop|TargetQuality|AutoEat|RecordHarvest|SprintMode|EnableSprint|LineModel)$'
+            })
+            $task.description = switch ($task.entry) {
+                'MaaPetit_CoastalFishing' { '请在海岸边装备鱼竿。沿岸巡逻，发现可达鱼影后自动抛竿、收线。' }
+                'MaaPetit_InlandLakeFishing' { '请在内陆湖边装备鱼竿。沿当前岸线寻找鱼影，不会切换到其他池塘。' }
+                'MaaPetit_BazaarBridgeFishing' { '请在街市桥边装备鱼竿，面向水面。只钓当前位置可达的鱼，不会沿桥移动。' }
+                'MaaPetit_CoastalPatrolTest' { '装备鱼竿后沿岸巡逻 12 分钟，不抛竿、不进食。' }
+                default { $task.description }
+            }
+        }
+    }
     $group.task = @($group.task | Where-Object {
         $node = $nodes[$_.entry]
         (!$_.controller -or 'petit_windows' -in $_.controller) -and
