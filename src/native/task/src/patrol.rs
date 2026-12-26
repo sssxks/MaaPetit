@@ -82,8 +82,16 @@ impl TargetLock {
     }
 }
 
+/// The local boundary of an obstruction, even if it hides open water.
+#[derive(Clone, Copy)]
+pub struct PierEdge {
+    pub normal: [f32; 2],
+    pub distance: f32,
+}
+
 #[derive(Default)]
 pub struct Patrol {
+    detour_start: Option<u64>,
     circle: bool,
     reverse: bool,
     recovering: bool,
@@ -103,6 +111,40 @@ impl Patrol {
 
     pub(crate) fn sightings(&self) -> &TargetLock {
         &self.target
+    }
+
+    /// Keep the ramp to our right, following its contour around the landward
+    /// end. The broad ocean centroid can point straight through it. Require a
+    /// fresh edge every step and stop if there is no exit or no progress.
+    pub(crate) fn skirt_pier(
+        &mut self,
+        now: u64,
+        edge: Option<PierEdge>,
+        stalled: bool,
+    ) -> Option<Intent> {
+        let Some(edge) = edge.filter(|_| self.circle) else {
+            self.detour_start = None;
+            return None;
+        };
+        let start = self.detour_start.get_or_insert(now);
+        if now.saturating_sub(*start) >= 12000 || (self.recovering && stalled) {
+            return Some(Intent::Blocked);
+        }
+        self.recovering = stalled;
+        self.target.reset();
+        self.leave_spot = false;
+        self.misses = 0;
+        self.turns = 0;
+        let [x, y] = edge.normal;
+        let correction = if stalled {
+            -1.
+        } else {
+            ((edge.distance - 0.16) * 6.).clamp(-0.85, 0.85)
+        };
+        Some(Intent::Walk {
+            direction: [y + x * correction, -x + y * correction],
+            short: stalled,
+        })
     }
 
     pub fn next(
@@ -284,6 +326,39 @@ mod tests {
                 assert!(x * offset > 0.);
             }
         }
+    }
+
+    #[test]
+    fn round_the_end_of_the_ramp_and_rejoin_the_same_route() {
+        let mut p = Patrol::island();
+        let edge = |normal| {
+            Some(PierEdge {
+                normal,
+                distance: 0.16,
+            })
+        };
+        for (t, normal, expected) in [
+            (0, [-1., 0.], [0., 1.]),
+            (1600, [0., -1.], [-1., 0.]),
+            (3200, [1., 0.], [0., -1.]),
+        ] {
+            assert_eq!(
+                p.skirt_pier(t, edge(normal), false),
+                Some(Walk {
+                    direction: expected,
+                    short: false
+                })
+            );
+        }
+        assert!(p.skirt_pier(4100, None, false).is_none());
+        assert!(matches!(p.next(true,coast(),None,false),Walk{direction:[x,_],..} if x<0.));
+        let deck = edge([-1., 0.]);
+        assert!(matches!(
+            p.skirt_pier(20000, deck, false),
+            Some(Walk { .. })
+        ));
+        assert_eq!(p.skirt_pier(32000, deck, false), Some(Blocked));
+        assert!(Patrol::default().skirt_pier(0, deck, false).is_none());
     }
 
     #[test]

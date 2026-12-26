@@ -1,7 +1,7 @@
 //! The host answers one request at a time. This module owns the lifetime of
 //! each cast, including the evidence needed before recording a catch.
 use crate::coastal::{Action, Cast, CastTiming, Observation};
-use crate::patrol::{Intent, Patrol, Shore, TargetLock};
+use crate::patrol::{Intent, Patrol, PierEdge, Shore, TargetLock};
 use crate::target::{Action as Next, Outcome, Reporting, Target};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -283,6 +283,15 @@ impl Run {
     }
 
     pub fn scan(&mut self, now: u64, scan: Scan) -> Option<Command> {
+        self.scan_with_pier(now, scan, None)
+    }
+
+    pub fn scan_with_pier(
+        &mut self,
+        now: u64,
+        scan: Scan,
+        pier: Option<PierEdge>,
+    ) -> Option<Command> {
         let Scan {
             gear,
             shore,
@@ -362,7 +371,10 @@ impl Run {
         // After retraction the camera can have rotated. Require two fresh
         // sightings at this spot, never compare with pre-cast coordinates.
         if let Phase::Reacquire { lock, remaining } = &mut self.phase {
-            if ready && shore.is_some_and(|s| s.pier_offset.is_none() && s.normal[1] < -0.74) {
+            if ready
+                && pier.is_none()
+                && shore.is_some_and(|s| s.pier_offset.is_none() && s.normal[1] < -0.74)
+            {
                 if let Some(point) = target {
                     if lock.observe(point) {
                         self.target.found(true).ok()?;
@@ -380,7 +392,11 @@ impl Run {
             self.target.found(false).ok()?;
             self.phase = Phase::Searching;
         }
-        Some(match self.patrol.next(ready, shore, target, stalled) {
+        let intent = self
+            .patrol
+            .skirt_pier(now, pier.filter(|_| ready), stalled)
+            .unwrap_or_else(|| self.patrol.next(ready, shore, target, stalled));
+        Some(match intent {
             Intent::Observe => Command::Settle,
             Intent::Walk { direction, short } => Command::Walk(direction, short),
             Intent::FaceSea(angle) => Command::Turn(angle),

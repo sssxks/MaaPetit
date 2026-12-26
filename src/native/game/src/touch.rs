@@ -1,6 +1,6 @@
 //! Game-specific coordinates and timing for the touch layout.
 use petit_hud::{Gesture, Terrain};
-use petit_task::{Command, Gear, Run, Scan, Shore};
+use petit_task::{Command, Gear, PierEdge, Run, Scan, Shore};
 
 pub struct Session {
     pub task: Run,
@@ -66,7 +66,12 @@ impl Session {
         let baseline = self.walking_since;
         let sample = baseline.is_none_or(|t| !self.continuous || now.saturating_sub(t) >= 900);
         let stalled = sample && self.terrain.stalled(pixels, baseline.is_some());
-        let shore = petit_hud::measure_shore(mask).map(|s| Shore {
+        let (coast, edge) = petit_hud::boundaries(mask);
+        let pier = edge.map(|e| PierEdge {
+            normal: e.normal,
+            distance: e.distance,
+        });
+        let shore = coast.map(|s| Shore {
             normal: s.normal,
             distance: s.distance,
             pier_offset: s.pier_offset,
@@ -81,7 +86,7 @@ impl Session {
         } else {
             Gear::Ready
         };
-        let command = self.task.scan(
+        let command = self.task.scan_with_pier(
             now,
             Scan {
                 gear,
@@ -89,6 +94,7 @@ impl Session {
                 target,
                 stalled,
             },
+            pier,
         )?;
         self.walking_since = match command {
             Command::Walk(..) if sample => Some(now),
@@ -160,6 +166,22 @@ mod tests {
         assert_eq!(s.input(walk(7.)), turn);
         s.input(Command::Settle);
         assert_ne!(s.input(walk(7.)), turn);
+    }
+
+    #[test]
+    fn island_follows_the_ramp_only_with_a_ready_rod_and_a_fresh_edge() {
+        let mut s = Session::continuous(Run::island());
+        let pixels = vec![0; 1280 * 576 * 4];
+        let mut mask = vec![0; 320 * 192];
+        for row in &mut mask.as_chunks_mut::<320>().0[..116] {
+            row[45..136].fill(2);
+        }
+        let scan = |s: &mut Session, now, ready, mask: &[u8]| {
+            s.scan(now, ready, &pixels, mask, &[]).unwrap()
+        };
+        assert!(matches!(scan(&mut s,0,true,&mask),Command::Walk([x,y],false) if x<0. && y>0.));
+        assert_eq!(scan(&mut s, 60, true, &[]), Command::Settle);
+        assert_eq!(scan(&mut s, 400, false, &mask), Command::Stop);
     }
 
     #[test]
