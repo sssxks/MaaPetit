@@ -132,6 +132,7 @@ enum EndCue {
 
 #[derive(Default)]
 pub struct Reel {
+    pub(crate) heartbeat: Option<std::time::Duration>,
     tension: Tension,
     seen: bool,
     ending: Option<EndCue>,
@@ -229,7 +230,9 @@ impl Reel {
             red,
             since_input as f64 / 1000.,
             PULSE_MS as f64 / 1000.,
-            None,
+            self.heartbeat
+                .filter(|_| self.seen)
+                .map(|d| d.as_secs_f64()),
         ) {
             Pull::Hold => ReelAction::Hold,
             _ => ReelAction::Rest,

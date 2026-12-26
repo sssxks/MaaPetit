@@ -148,6 +148,7 @@ pub struct Report {
 
 pub struct Run {
     timing: CastTiming,
+    heartbeat: Option<std::time::Duration>,
     report: Report,
     energy: Energy,
     meals_left: Option<u8>,
@@ -206,6 +207,13 @@ impl Run {
         true
     }
 
+    /// An adapter that cannot always see the red line may bound uninterrupted
+    /// tension. Never release the initial press before the wheel appears.
+    pub fn with_reel_heartbeat(mut self, interval: std::time::Duration) -> Self {
+        self.heartbeat = Some(interval);
+        self
+    }
+
     pub fn red_pauses(&self) -> Option<u32> {
         if let Phase::Fishing(Cast::Reeling { reel, .. }) = &self.phase {
             Some(reel.tension().events())
@@ -241,6 +249,7 @@ impl Run {
         Self {
             mode,
             timing: CastTiming::default(),
+            heartbeat: None,
             max_casts: Some(limits.casts.into()),
             energy: Energy::Normal,
             meals_left: Some(limits.meals),
@@ -477,6 +486,9 @@ impl Run {
         let waiting = matches!(cast, Cast::Waiting { .. });
         let action = cast.step_with(now, obs, held, since_input, self.timing);
         if waiting && action == Action::Hold {
+            if let Cast::Reeling { reel, .. } = cast {
+                reel.heartbeat = self.heartbeat;
+            }
             self.report.bites += 1;
             self.energy = Energy::Normal;
         }
@@ -675,7 +687,7 @@ mod tests {
         assert_eq!(scan(run, t), Command::Settle);
         assert_eq!(scan(run, t + 1), Command::Face(POINT));
     }
-    fn hook(run: &mut Run, t: u64) {
+    fn begin_reel(run: &mut Run, t: u64) {
         let obs = Observation {
             ready: true,
             fish: true,
@@ -706,6 +718,49 @@ mod tests {
             ),
             Some(Command::Hold)
         );
+    }
+
+    #[test]
+    fn heartbeat_rests_only_after_a_visible_wheel_and_counts_no_red_events() {
+        let wheel = || Observation {
+            reel: true,
+            ..Default::default()
+        };
+        let mut run = Run::island().with_reel_heartbeat(std::time::Duration::from_millis(480));
+        face(&mut run, 0);
+        begin_reel(&mut run, 1000);
+        assert_eq!(
+            run.frame(4010, Observation::default(), true, 510),
+            Some(Command::Hold)
+        );
+        assert_eq!(run.frame(4030, wheel(), true, 530), Some(Command::Rest));
+        assert_eq!(run.frame(4060, wheel(), false, 30), Some(Command::Rest));
+        assert_eq!(run.frame(4090, wheel(), false, 60), Some(Command::Hold));
+        assert_eq!(run.red_pauses(), Some(0));
+        assert_eq!(
+            run.frame(
+                4200,
+                Observation {
+                    red: true,
+                    ..wheel()
+                },
+                true,
+                110
+            ),
+            Some(Command::Rest)
+        );
+        assert_eq!(run.red_pauses(), Some(1));
+        let mut ordinary = Run::island();
+        face(&mut ordinary, 0);
+        begin_reel(&mut ordinary, 1000);
+        assert_eq!(
+            ordinary.frame(4030, wheel(), true, 530),
+            Some(Command::Hold)
+        );
+    }
+
+    fn hook(run: &mut Run, t: u64) {
+        begin_reel(run, t);
         assert_eq!(
             run.frame(t + 4600, Observation::default(), true, 2100),
             Some(Command::Release)

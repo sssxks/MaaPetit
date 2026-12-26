@@ -13,7 +13,9 @@ pub struct Session {
 impl Session {
     pub fn new(task: Run) -> Self {
         Self {
-            task,
+            // On narrow mobile line segments, use the desktop red-blind
+            // cadence as a fallback. Red observations still take priority.
+            task: task.with_reel_heartbeat(std::time::Duration::from_millis(480)),
             terrain: Terrain::default(),
             walking_since: None,
             stick: None,
