@@ -195,9 +195,101 @@ unsafe fn avx2(data: &[u8], a: &Template, b: &Template) -> Moments {
     (reduce(sum), reduce(squares), reduce(miss), reduce(hit))
 }
 
+// Let LLVM widen the independent columns while retaining tap order.
+#[target_feature(enable = "avx512f,avx2")]
+pub(super) fn filter_wide(d: &mut Detector) {
+    d.filter(|line, white, a, b| {
+        interior(line, white, a, b);
+        true
+    })
+}
+
+#[target_feature(enable = "avx2")]
+pub(super) fn filter(d: &mut Detector) {
+    d.filter(|line, white, a, b| {
+        interior(line, white, a, b);
+        true
+    })
+}
+
+// Process eight adjacent pairs. The caller handles the two border pairs.
+#[target_feature(enable = "avx2")]
+fn interior(line: &mut [u8; W], white: &[u32; W], a: &[f32; HALF], b: &[f32; HALF]) {
+    // Repeat the last few pairs so the final vector ends at HALF - 2.
+    for start in (1..HALF - 1).step_by(8) {
+        let i = start.min(HALF - 9);
+        // SAFETY: 1 <= i <= HALF-9, so the eight lanes and both
+        // neighbors fit the half rows. The full rows cover 2*i..2*i+16.
+        unsafe {
+            let load = |row: &[f32; HALF], j| _mm256_loadu_ps(row.as_ptr().add(j));
+            let center = _mm256_mul_ps(load(a, i), _mm256_set1_ps(9.));
+            let adjacent = load(b, i);
+            let bg = |j| {
+                let side = _mm256_mul_ps(_mm256_add_ps(load(a, j), adjacent), _mm256_set1_ps(3.));
+                _mm256_mul_ps(
+                    _mm256_add_ps(_mm256_add_ps(center, side), load(b, j)),
+                    _mm256_set1_ps(1. / 16.),
+                )
+            };
+            let left = bg(i - 1);
+            let right = bg(i + 1);
+            let lo = _mm256_unpacklo_ps(left, right);
+            let hi = _mm256_unpackhi_ps(left, right);
+            let diff = |x, bg| {
+                // White is in 0..=25500, and the background is nonnegative.
+                let w = _mm256_loadu_si256(white.as_ptr().add(x).cast());
+                _mm256_cvttps_epi32(_mm256_sub_ps(
+                    _mm256_div_ps(_mm256_cvtepi32_ps(w), _mm256_set1_ps(100.)),
+                    bg,
+                ))
+            };
+            let first = diff(2 * i, _mm256_permute2f128_ps::<0x20>(lo, hi));
+            let second = diff(2 * i + 8, _mm256_permute2f128_ps::<0x31>(lo, hi));
+            let words = _mm256_permute4x64_epi64::<0xd8>(_mm256_packs_epi32(first, second));
+            let bytes = _mm_packus_epi16(
+                _mm256_castsi256_si128(words),
+                _mm256_extracti128_si256::<1>(words),
+            );
+            _mm_storeu_si128(line.as_mut_ptr().add(2 * i).cast(), bytes);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filters_preserve_scalar_taps_and_highpass_at_borders() {
+        if !is_x86_feature_detected!("avx2") {
+            return;
+        }
+        let mut d = Detector::new(&[0; 1080], &[0; 1080]).unwrap();
+        let data: Vec<_> = (0..W * H)
+            .map(|i| (i as u32).wrapping_mul(0x9e3779b9).to_le_bytes())
+            .collect();
+        d.extract(&data);
+        let input = d.small.clone();
+        d.filter(|_, _, _, _| false);
+        let expected = (d.blurred.clone(), d.small.clone(), d.highpass.clone());
+        for wide in [false, true] {
+            d.small.copy_from_slice(&input);
+            d.highpass.fill(255);
+            if wide {
+                if !is_x86_feature_detected!("avx512f") {
+                    continue;
+                }
+                // SAFETY: AVX2 and AVX-512F checked above.
+                unsafe { filter_wide(&mut d) };
+            } else {
+                // SAFETY: AVX2 checked above.
+                unsafe { filter(&mut d) };
+            }
+            assert_eq!(d.blurred, expected.0);
+            assert_eq!(d.small, expected.1);
+            assert_eq!(d.highpass, expected.2);
+        }
+    }
 
     #[test]
     fn paired_moments_match_scalar_at_every_scale_and_alignment() {

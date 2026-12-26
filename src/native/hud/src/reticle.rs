@@ -153,6 +153,7 @@ fn point(x: f64, y: f64) -> usize {
 // Reflect without repeating the border pixel on both passes.
 // Keep the same tap order for each pixel. Accumulating a whole row per
 // tap leaves contiguous, independent lanes for the compiler to vectorize.
+#[cfg_attr(target_arch = "x86_64", inline(always))]
 fn blur(src: &[f32], dst: &mut [f32], step: usize, kernel: &[f32; 21]) {
     const PAD: usize = 10;
     let mut padded = [0.; HALF + 2 * PAD];
@@ -266,11 +267,25 @@ impl Detector {
         if is_x86_feature_detected!("avx2") {
             // SAFETY: runtime check above.
             unsafe { x86::extract(self, pixels) };
+            if is_x86_feature_detected!("avx512f") {
+                // SAFETY: both AVX2 and AVX-512F checked above.
+                return unsafe { x86::filter_wide(self) };
+            }
+            // SAFETY: AVX2 checked above.
+            return unsafe { x86::filter(self) };
         } else {
             self.extract(pixels);
         }
         #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
         self.extract(pixels);
+        self.filter(|_, _, _, _| false);
+    }
+
+    #[cfg_attr(target_arch = "x86_64", inline(always))]
+    fn filter(
+        &mut self,
+        write_interior: impl Fn(&mut [u8; W], &[u32; W], &[f32; HALF], &[f32; HALF]) -> bool,
+    ) {
         blur(&self.small, &mut self.blurred, 1, &self.gaussian);
         blur(&self.blurred, &mut self.small, HALF, &self.gaussian);
         let neighbor = |y: usize| {
@@ -296,9 +311,11 @@ impl Detector {
             };
             line[0] = response(0, 0, 0);
             line[1] = response(1, 0, 1);
-            for i in 1..HALF - 1 {
-                line[i * 2] = response(i * 2, i, i - 1);
-                line[i * 2 + 1] = response(i * 2 + 1, i, i + 1);
+            if !write_interior(line, white, a, b) {
+                for i in 1..HALF - 1 {
+                    line[i * 2] = response(i * 2, i, i - 1);
+                    line[i * 2 + 1] = response(i * 2 + 1, i, i + 1);
+                }
             }
             line[W - 2] = response(W - 2, HALF - 1, HALF - 2);
             line[W - 1] = response(W - 1, HALF - 1, HALF - 1);
