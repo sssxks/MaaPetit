@@ -1,6 +1,7 @@
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::{
-    CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, StructuredStorage::PROPVARIANT,
+    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+    CoUninitialize, StructuredStorage::PROPVARIANT,
 };
 use windows_core::{GUID, PCWSTR};
 
@@ -22,4 +23,14 @@ pub(super) unsafe fn enumerator() -> windows_core::Result<IMMDeviceEnumerator> {
 pub(super) unsafe fn free(wave: *mut WAVEFORMATEX) {
     // SAFETY: the caller transfers the allocation returned by GetMixFormat.
     unsafe { CoTaskMemFree(Some(wave.cast())) }
+}
+
+pub(super) unsafe fn initialize() -> windows_core::HRESULT {
+    // SAFETY: caller balances successful calls on this thread.
+    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+}
+
+pub(super) unsafe fn uninitialize() {
+    // SAFETY: caller owns an outstanding initialization on this thread.
+    unsafe { CoUninitialize() }
 }

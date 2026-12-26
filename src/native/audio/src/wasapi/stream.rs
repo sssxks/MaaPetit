@@ -3,7 +3,7 @@ use std::{marker::PhantomData, rc::Rc};
 use windows::Win32::{
     Foundation::{HANDLE, RPC_E_CHANGED_MODE, WAIT_FAILED},
     System::{
-        Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize},
+        Com::CLSCTX_ALL,
         Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
         Threading::{CreateEventW, WaitForSingleObject},
     },
@@ -18,7 +18,7 @@ pub struct AudioApartment {
 impl AudioApartment {
     pub fn join() -> Result<Self> {
         // SAFETY: null reserved argument. Both S_OK and S_FALSE must be balanced.
-        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let hr = unsafe { api::initialize() };
         let owed = hr != RPC_E_CHANGED_MODE;
         if owed {
             hr.ok().at("CoInitializeEx")?;
@@ -33,8 +33,8 @@ impl AudioApartment {
 impl Drop for AudioApartment {
     fn drop(&mut self) {
         if self.owed {
-            // SAFETY: !Send, borrowed until after releasing all apartment-bound interfaces.
-            unsafe { CoUninitialize() }
+            // SAFETY: !Send, dropped after releasing all apartment-bound interfaces.
+            unsafe { api::uninitialize() }
         }
     }
 }
@@ -49,12 +49,12 @@ impl Drop for DeviceFormat {
 
 /// A single shared-mode render loopback, bound to the thread that opened it.
 /// Drop order matters: Stop, capture service, client, event, COM apartment.
-pub struct Loopback<'a> {
+pub struct Loopback {
     started: bool,
     capture: IAudioCaptureClient,
     client: IAudioClient,
     event: Owned<HANDLE>,
-    _apartment: &'a AudioApartment,
+    _apartment: AudioApartment,
     format: MixFormat,
     frequency: f64,
     mono: Vec<f64>,
@@ -72,11 +72,11 @@ pub struct Packet<'a> {
 impl AudioApartment {
     /// Activate only this process tree. Never switches to a device on failure.
     pub fn process(
-        &self,
+        self,
         pid: NonZeroU32,
         timeout: Duration,
         stopped: impl FnMut() -> bool,
-    ) -> Result<Loopback<'_>> {
+    ) -> Result<Loopback> {
         let client = activation::activate(pid, timeout, stopped)?;
         // SAFETY: process loopback has no mix format. Supply a complete PCM float header.
         unsafe {
@@ -92,7 +92,7 @@ impl AudioApartment {
 
     /// Captures **all** playback on the default render endpoint. The caller
     /// must explicitly authorize this source.
-    pub fn system(&self) -> Result<Loopback<'_>> {
+    pub fn system(self) -> Result<Loopback> {
         // SAFETY: COM is initialized on this thread. Keep the original device
         // allocation (including any extension) alive through Initialize.
         unsafe {
@@ -117,10 +117,10 @@ impl AudioApartment {
     }
 }
 
-impl<'a> Loopback<'a> {
+impl Loopback {
     // SAFETY: wave satisfies MixFormat::parse and lives through Initialize.
     unsafe fn start(
-        apartment: &'a AudioApartment,
+        apartment: AudioApartment,
         client: IAudioClient,
         wave: *const WAVEFORMATEX,
         flags: u32,
@@ -232,7 +232,7 @@ impl<'a> Loopback<'a> {
     }
 }
 
-impl Drop for Loopback<'_> {
+impl Drop for Loopback {
     fn drop(&mut self) {
         // SAFETY: still on the opening thread, before service/client/event release.
         if self.started {
