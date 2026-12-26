@@ -1,3 +1,9 @@
+use crate::flick::{Axis, Observation, axis};
+use petit_game::{
+    FlickTrial, POND_MAX_INTERVAL, POND_MAX_SPEED, PondMotion, PondStep, REST_SECONDS,
+    SWIM_SECONDS, remaining_fraction,
+};
+
 use petit_game::{FlickDirection, PondError, PondResponse};
 use pyo3::{
     exceptions::{PyIndexError, PyOverflowError, PyValueError, PyZeroDivisionError},
@@ -49,7 +55,13 @@ fn deque(
 impl Response {
     fn sync_delays(&mut self, py: Python<'_>) -> PyResult<()> {
         if let Some(values) = &self.latencies {
-            self.inner.replace_delays(values.extract::<Vec<f64>>(py)?);
+            let values = values.bind(py);
+            let mut samples = [0.; 5];
+            let len = values.len()?.min(samples.len());
+            for (i, sample) in samples[..len].iter_mut().enumerate() {
+                *sample = values.get_item(i)?.extract()?;
+            }
+            self.inner.replace_delays(samples.into_iter().take(len));
         }
         Ok(())
     }
@@ -114,9 +126,20 @@ impl Response {
         Ok((x.clone_ref(py), y.clone_ref(py)))
     }
 
-    fn delay(&mut self, py: Python<'_>, fallback: f64) -> PyResult<f64> {
-        self.sync_delays(py)?;
-        Ok(self.inner.delay(fallback))
+    fn delay<'py>(
+        &mut self,
+        py: Python<'py>,
+        fallback: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        // The empty window returns the caller's fallback unchanged.
+        if let Some(values) = &self.latencies
+            && !values.bind(py).is_empty()?
+        {
+            self.sync_delays(py)?;
+            Ok(pyo3::types::PyFloat::new(py, self.inner.delay(0.)).into_any())
+        } else {
+            Ok(fallback.clone())
+        }
     }
 
     fn record_lock(&mut self, py: Python<'_>, offset: [f64; 2], hit: bool) -> PyResult<()> {
@@ -179,12 +202,6 @@ impl Response {
             .map(Into::into))
     }
 }
-
-use crate::flick::{Axis, Observation, axis};
-use petit_game::{
-    FlickTrial, POND_MAX_INTERVAL, POND_MAX_SPEED, PondMotion, PondStep, REST_SECONDS,
-    SWIM_SECONDS, remaining_fraction,
-};
 
 type XY = (f64, f64);
 
