@@ -144,12 +144,16 @@ impl Terrain {
         let Some(previous) = previous else {
             return true;
         };
-        let diff: usize = previous
-            .iter()
-            .zip(samples)
-            .map(|(&a, b)| usize::from(a.abs_diff(b)))
-            .sum();
-        diff < 4 * samples.len()
+        // A moving surf band can dominate the mean even when the avatar
+        // has stayed put for minutes. Also count nearly unchanged terrain.
+        let mut diff = 0;
+        let mut stable = 0;
+        for (a, b) in previous.into_iter().zip(samples) {
+            let delta = a.abs_diff(b);
+            diff += usize::from(delta);
+            stable += usize::from(delta <= 2);
+        }
+        diff < 4 * samples.len() || stable * 5 >= samples.len() * 3
     }
 }
 
@@ -241,6 +245,19 @@ mod tests {
             assert_eq!(gesture.duration, 0);
             assert_eq!(gesture.from, gesture.to);
         }
+    }
+
+    #[test]
+    fn bright_animated_surf_does_not_hide_stationary_ground() {
+        let mut t = Terrain::default();
+        assert!(!t.observe(false, |_, _| [73; 3]));
+        // Waves and the avatar move through six of the sixteen columns.
+        assert!(t.observe(true, |x, _| if x < 308 + 6 * 43 {
+            [184; 3]
+        } else {
+            [75; 3]
+        }));
+        assert!(!t.observe(true, |x, y| [(x + y) as u8; 3]));
     }
 
     #[test]

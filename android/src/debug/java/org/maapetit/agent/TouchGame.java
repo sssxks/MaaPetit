@@ -137,6 +137,10 @@ final class TouchGame extends CastSession {
 
     private synchronized void updateStick(int x, int y, int endX, int endY, int leaseMs) {
         if (expired) throw new IllegalStateException("移动超时，已松开摇杆");
+        // A down event can land during a catch animation. The game may
+        // ignore the whole drag even though Android keeps accepting moves.
+        // Periodically start a fresh gesture on uninterrupted walks.
+        if (moving && now() - stickDown >= 8000) finishStick(MotionEvent.ACTION_UP);
         if (!moving) {
             stickDown = now();
             stickX = x;
