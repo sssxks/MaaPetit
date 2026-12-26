@@ -2632,6 +2632,7 @@ export default {
         step_forward: '向前一步（砍樹）',
       },
       AssistFishing: {
+        nativeHint: '手動拋竿後保持遊戲在前景，咬鉤時自動提竿，出現紅線會短暫鬆開左鍵。',
         label: '自動提竿',
         shortLabel: '提竿',
         hint: '手動拋竿後咬鉤自動收線，支援背景執行與紅線防斷線',

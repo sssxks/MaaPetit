@@ -2678,6 +2678,7 @@ export default {
         step_forward: 'Step Forward (Trees)',
       },
       AssistFishing: {
+        nativeHint: 'Cast manually and keep the game in focus. Reeling starts on a bite and pauses briefly when the line turns red.',
         label: 'Auto-Reel Fishing',
         shortLabel: 'Fishing',
         hint: 'Auto-reels on bite after manual cast with red-line protection & background support',

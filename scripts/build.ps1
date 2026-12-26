@@ -79,7 +79,13 @@ except (OSError, ValueError) as err:
             $pnpmInstallArgs += @('--store-dir', $resolvedPnpmStore)
         }
         Invoke-BuildStep 'pnpm' $pnpmInstallArgs
-        Invoke-BuildStep 'pnpm' @('build:app')
+        $oldNative = $env:VITE_MAAPETIT_NATIVE
+        try {
+            $env:VITE_MAAPETIT_NATIVE = if ($Action -eq 'Native') { '1' } else { '0' }
+            Invoke-BuildStep 'pnpm' @('build:app')
+        } finally {
+            $env:VITE_MAAPETIT_NATIVE = $oldNative
+        }
         $cargoArgs = @('build', '--manifest-path', 'src-tauri/Cargo.toml', '--release', '--locked', '-p', 'maapetit-daemon')
         if ($Action -eq 'Native') {
             $cargoArgs += @('-p', 'maapetit-agent')

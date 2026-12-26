@@ -2554,6 +2554,7 @@ export default {
         step_forward: 'Bước tới (Cây)',
       },
       AssistFishing: {
+        nativeHint: 'Tự thả câu và giữ cửa sổ trò chơi ở phía trước. Khi cá cắn câu, dây sẽ tự thu và tạm nhả khi chuyển đỏ.',
         label: 'Tự động kéo cần câu cá',
         shortLabel: 'Câu cá',
         hint: 'Tự kéo cần khi cá cắn câu sau khi quăng thủ công, có bảo vệ vạch đỏ và hỗ trợ chạy nền',

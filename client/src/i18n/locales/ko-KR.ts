@@ -2662,6 +2662,7 @@ export default {
         step_forward: '앞으로 한 걸음(벌목)',
       },
       AssistFishing: {
+        nativeHint: '직접 낚싯대를 던진 후 게임 창을 활성 상태로 유지하세요. 물고기가 물면 자동으로 감고 줄이 빨개지면 잠시 놓습니다.',
         label: '자동 낚시 릴 감기',
         shortLabel: '낚시',
         hint: '수동 캐스팅 후 입질 시 자동 릴 감기 (백그라운드 및 빨간 줄 끊김 방지 지원)',

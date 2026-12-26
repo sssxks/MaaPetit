@@ -1,3 +1,4 @@
+import nativeAssists from '../../src-tauri/crates/maapetit-agent/assists.json';
 import type { OptionValue } from './interface';
 import { isLinuxOS, isTauri, isWindowsOS } from '@/utils/paths';
 
@@ -114,8 +115,10 @@ const allAgentFeatures = [
 // Wayland controllers cannot verify a foreground mouse click. Preserve the saved
 // preference when a configuration is opened on a different platform.
 export const canObserveFertilizer = typeof window === 'undefined' || !isTauri() || !isLinuxOS();
+export const nativeDesktop = import.meta.env?.VITE_MAAPETIT_NATIVE === '1';
 export const agentExplorationFeatures = allAgentFeatures.filter(
-  feature => feature.key !== 'AssistFertilizerReminder' || canObserveFertilizer,
+  feature => (!nativeDesktop || nativeAssists.includes(feature.key)) &&
+    (feature.key !== 'AssistFertilizerReminder' || canObserveFertilizer),
 );
 
 // Desktop-only preference. Do not send a timer or a mute flag to the MaaFramework pipeline.
@@ -128,7 +131,10 @@ const allExplorationFeatures = [
     label: '星订单整点提醒', description: '整点显示铃铛，可单独静音。',
   },
 ] as const;
-export const explorationFeatures = canRemindStarOrder ? allExplorationFeatures : agentExplorationFeatures;
+export const explorationFeatures = canRemindStarOrder
+  ? allExplorationFeatures.filter(feature => feature.key === 'AssistStarOrder' ||
+    agentExplorationFeatures.some(item => item.key === feature.key))
+  : agentExplorationFeatures;
 
 export type ExplorationFeature = typeof explorationFeatures[number]['key'];
 export interface QuietPeriod {

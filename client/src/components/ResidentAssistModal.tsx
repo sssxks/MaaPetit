@@ -49,6 +49,7 @@ import {
   type QuietPeriod,
   type StarOrderOptions,
   explorationFeatures,
+  nativeDesktop,
   type ExplorationCategory,
   type ExplorationFeature,
 } from '@/types/exploration';
@@ -67,7 +68,7 @@ export interface AssistItemMeta {
 export type PickupMode = 'tap' | 'hold' | 'step_forward';
 const PICKUP_MODES: readonly PickupMode[] = ['tap', 'hold', 'step_forward'];
 
-export const ASSIST_ITEMS: readonly AssistItemMeta[] = [
+const allItems: readonly AssistItemMeta[] = [
   { key: 'AssistDialogue', category: 'explore', icon: MessageSquareMore },
   { key: 'AssistPickup', category: 'explore', icon: Hand },
   { key: 'AssistAutoJump', category: 'explore', icon: ChevronsUp },
@@ -85,6 +86,10 @@ export const ASSIST_ITEMS: readonly AssistItemMeta[] = [
   { key: 'AssistEncyclopedia', category: 'claim', icon: BookOpen },
   ...(canRemindStarOrder ? [{ key: 'AssistStarOrder' as const, category: 'claim' as const, icon: Bell }] : []),
 ];
+
+export const ASSIST_ITEMS = allItems.filter(item =>
+  explorationFeatures.some(feature => feature.key === item.key),
+);
 
 interface CategoryMeta {
   id: ExplorationCategory;
@@ -408,6 +413,7 @@ export function ResidentAssistModal({
             const GroupIcon = category.icon;
             const group = category.id === 'claim' && canRemindStarOrder ? 'claimAndRemind' : category.id;
             const items = ASSIST_ITEMS.filter((item) => item.category === category.id);
+            if (!items.length) return null;
             const groupSelected = items.filter((item) => !!explorationSettings[item.key]).length;
             const groupTitle = t(`residentAssist.groups.${group}.title`);
             return (
@@ -463,7 +469,9 @@ export function ResidentAssistModal({
                     const checked = !!explorationSettings[item.key];
                     const isLive = assistEnabled && checked;
                     const itemLabel = t(`residentAssist.features.${item.key}.label`);
-                    const itemHint = t(`residentAssist.features.${item.key}.hint`);
+                    const itemHint = nativeDesktop && item.key === 'AssistFishing'
+                      ? t('residentAssist.features.AssistFishing.nativeHint')
+                      : t(`residentAssist.features.${item.key}.hint`);
                     const totalRows = Math.ceil(items.length / 2);
                     const rowIndex = Math.floor(idx / 2);
                     const isLastRow = rowIndex === totalRows - 1;
