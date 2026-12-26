@@ -1,4 +1,6 @@
 //! Turn confirmed observations into durable sessions before notifying the host.
+#[cfg(test)]
+mod tests;
 use super::{
     claim::local_ocr::Reader,
     harvest::{Event, Watcher},
@@ -54,13 +56,19 @@ fn publish(session: &mut CatchSession) {
     if commits.is_empty() {
         return;
     }
-    let Some(account) = env::var("PI_MAAPETIT_ACCOUNT_REF_KEY")
-        .ok()
-        .and_then(|secret| reference(secret.as_bytes(), session.account_key()))
-    else {
+    let secret = env::var("PI_MAAPETIT_ACCOUNT_REF_KEY").unwrap_or_default();
+    write_commits(
+        io::stdout().lock(),
+        commits,
+        secret.as_bytes(),
+        session.account_key(),
+    );
+}
+
+fn write_commits(mut out: impl Write, commits: Vec<serde_json::Value>, secret: &[u8], key: &str) {
+    let Some(account) = reference(secret, key) else {
         return;
     };
-    let mut out = io::stdout().lock();
     for mut event in commits {
         event["data"]["account_ref"] = serde_json::Value::String(account.clone());
         let line = event.to_string();
