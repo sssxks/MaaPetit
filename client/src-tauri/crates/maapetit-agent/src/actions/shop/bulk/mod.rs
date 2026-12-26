@@ -1,7 +1,5 @@
 mod cv;
 mod desktop;
-mod viewport;
-pub(in crate::actions) use desktop::run;
 mod flow;
 mod icons;
 mod network;
@@ -10,6 +8,9 @@ mod policy;
 mod preview;
 mod reward;
 mod runtime;
+mod viewport;
+
+pub(in crate::actions) use desktop::run;
 
 type Point = (i32, i32);
 type Roi = [i32; 4];
@@ -76,13 +77,10 @@ impl Modal {
     }
 }
 
-#[cfg(test)]
 #[test]
+#[ignore = "requires MAAFW_BINARY_PATH containing the packaged runtime"]
 fn bundled_correlations_and_resize() {
-    let Some(cv) = cv::Cv::load() else {
-        assert!(std::env::var_os("MAAFW_BINARY_PATH").is_none());
-        return;
-    };
+    let cv = cv::Cv::load().expect("bundled OpenCV C API");
     let data: Vec<u8> = (0..75).map(|x| (x * x % 251) as u8).collect();
     let tpl: Vec<_> = data[18..27].iter().chain(&data[33..42]).copied().collect();
     let (score, x, y) = cv.best(&data, 5, &tpl, 3, 3);

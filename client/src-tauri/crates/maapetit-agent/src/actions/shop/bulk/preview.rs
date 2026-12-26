@@ -17,7 +17,9 @@ impl Patch {
         let bgr: Vec<_> = data.iter().map(|&v| v as f32).collect();
         let planes = std::array::from_fn(|i| bgr.iter().skip(i).step_by(3).copied().collect());
         let sq = bgr
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|p| p[0] * p[0] + p[1] * p[1] + p[2] * p[2])
             .collect();
         Self {

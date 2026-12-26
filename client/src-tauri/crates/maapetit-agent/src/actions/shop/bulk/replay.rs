@@ -19,7 +19,11 @@ use std::{
 fn paint(data: &mut [u8], [x, y, w, h]: Roi, color: [u8; 3]) {
     for row in y..y + h {
         let start = ((row * 1280 + x) * 3) as usize;
-        for p in data[start..start + w as usize * 3].chunks_exact_mut(3) {
+        for p in data[start..start + w as usize * 3]
+            .as_chunks_mut::<3>()
+            .0
+            .iter_mut()
+        {
             p.copy_from_slice(&color)
         }
     }

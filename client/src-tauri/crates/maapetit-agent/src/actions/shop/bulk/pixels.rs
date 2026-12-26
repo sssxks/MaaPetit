@@ -52,7 +52,9 @@ impl<'a> Pixels<'a> {
     }
     pub fn sample(&self, roi: Roi, step: usize) -> impl Iterator<Item = [i32; 3]> + 'a {
         self.rows(roi).step_by(step).flat_map(move |row| {
-            row.chunks_exact(3)
+            row.as_chunks::<3>()
+                .0
+                .iter()
                 .step_by(step)
                 .map(|p| [p[0] as i32, p[1] as i32, p[2] as i32])
         })
@@ -93,11 +95,17 @@ impl<'a> Pixels<'a> {
         let mut parent = Vec::new();
         let mut runs: Vec<(i32, i32, i32)> = Vec::new();
         let mut prev = 0..0;
-        for (y, row) in self.data.chunks_exact(W as usize * 3).enumerate() {
+        for (y, row) in self
+            .data
+            .as_chunks::<{ W as usize * 3 }>()
+            .0
+            .iter()
+            .enumerate()
+        {
             let start = runs.len();
             let mut first = prev.start;
             let mut left = None;
-            for (x, p) in row.chunks_exact(3).chain([&[0u8; 3][..]]).enumerate() {
+            for (x, p) in row.as_chunks::<3>().0.iter().chain([&[0u8; 3]]).enumerate() {
                 let x = x as i32;
                 if x < W && accept(p[0] as i32, p[1] as i32, p[2] as i32) {
                     left.get_or_insert(x);
@@ -108,8 +116,8 @@ impl<'a> Pixels<'a> {
                     while first < prev.end && runs[first].1 < l {
                         first += 1
                     }
-                    for j in first..prev.end {
-                        if runs[j].0 > x {
+                    for (j, run) in runs.iter().enumerate().take(prev.end).skip(first) {
+                        if run.0 > x {
                             break;
                         }
                         let a = root(&mut parent, i);

@@ -65,7 +65,7 @@ impl Cv {
         assert!((1..=4096).contains(&w) && matches!(channels, 1 | 3));
         let h = len / (w * channels);
         assert!((1..=4096).contains(&h) && len == w * h * channels);
-        let mut m = MaybeUninit::uninit();
+        let mut m = MaybeUninit::zeroed();
         // SAFETY: the legacy initializer writes a complete header (no pixel
         // accesses). CV_AUTOSTEP computes a packed stride for this type.
         unsafe {
