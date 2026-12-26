@@ -16,6 +16,41 @@ fn truth(v: &Value) -> bool {
         Value::Null => false,
     }
 }
+// Parse the complete decimal string before clamping. An overflowing prefix
+// followed by junk must take the invalid-input default, never 999 purchases.
+fn decimal(c: char) -> Option<u32> {
+    if c.is_ascii() {
+        return c.to_digit(10);
+    }
+    static DIGIT: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^\d$").unwrap());
+    let is_digit = |c: char| DIGIT.is_match(c.encode_utf8(&mut [0; 4]));
+    if !is_digit(c) {
+        return None;
+    }
+    // Unicode decimal digits occur in consecutive blocks of ten.
+    let mut first = c as u32;
+    while char::from_u32(first - 1).is_some_and(is_digit) {
+        first -= 1
+    }
+    Some((c as u32 - first) % 10)
+}
+
+fn loop_count(text: &str) -> Option<u32> {
+    let text = text.trim();
+    let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let mut n = 0;
+    let mut last_digit = false;
+    for c in digits.chars() {
+        if c == '_' && last_digit {
+            last_digit = false;
+            continue;
+        }
+        n = (10 * n + decimal(c)?).min(999);
+        last_digit = true;
+    }
+    last_digit.then_some(if text.starts_with('-') { 1 } else { n.max(1) })
+}
 impl Order {
     pub fn parse(p: &Value) -> Self {
         let items = ITEMS
@@ -34,14 +69,7 @@ impl Order {
         let loops = if let Some(n) = raw.as_u64() {
             n.clamp(1, 999) as u32
         } else if let Some(s) = raw.as_str() {
-            match s.trim().parse::<i64>() {
-                Ok(n) => n.clamp(1, 999) as u32,
-                Err(e) => match e.kind() {
-                    std::num::IntErrorKind::NegOverflow => 1,
-                    std::num::IntErrorKind::PosOverflow => 999,
-                    _ => 10,
-                },
-            }
+            loop_count(s).unwrap_or(10)
         } else if raw.is_i64() {
             1
         } else {
@@ -82,7 +110,8 @@ pub(super) const FORBIDDEN: &[&str] = &[
 pub(super) fn contains(s: &str, patterns: &[&str]) -> bool {
     patterns.iter().any(|p| s.contains(p))
 }
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 pub(super) struct Hit {
     pub text: String,
     pub rect: Roi,
@@ -162,7 +191,7 @@ impl Modal {
         }) {
             return Err("modal_header_mismatch");
         }
-        let (mut name, mut buy) = (false, false);
+        let mut name = false;
         for hit in hits {
             let (cx, cy) = hit.center();
             if (y..=y + 0.16 * h).contains(&(cy as f64))
@@ -177,6 +206,13 @@ impl Modal {
                 }
                 name = true;
             }
+        }
+        if !name {
+            return Err("item_name_mismatch");
+        }
+        let mut buy = false;
+        for hit in hits {
+            let (cx, cy) = hit.center();
             if (cx - self.buy().0).abs() as f64 <= 0.16 * w
                 && (cy - self.buy().1).abs() as f64 <= 0.08 * h
             {
@@ -185,9 +221,6 @@ impl Modal {
                 }
                 buy = true;
             }
-        }
-        if !name {
-            return Err("item_name_mismatch");
         }
         if !buy {
             return Err("buy_button_mismatch");
@@ -211,6 +244,15 @@ mod tests {
         assert_eq!(p.items, [Item::Meat, Item::Milk]);
         assert_eq!(p.loops, 999);
         assert_eq!(Order::parse(&json!({})).items, ITEMS);
+        for (raw, expected) in [
+            (" +１２ ", 12),
+            ("٢_٣", 23),
+            ("3__5", 10),
+            ("-456", 1),
+            ("999999999999999999999999oops", 10),
+        ] {
+            assert_eq!(Order::parse(&json!({"loops":raw})).loops, expected)
+        }
     }
     #[test]
     fn reject_mixed_names_and_payment_hits_even_with_correct_button() {
