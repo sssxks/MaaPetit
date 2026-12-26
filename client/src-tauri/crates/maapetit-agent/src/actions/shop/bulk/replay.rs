@@ -1,6 +1,6 @@
 //! Offline BGR replay. Keep the full vision and purchase paths in the loop.
 use super::{
-    flow::{Outcome, Shop},
+    flow::{Completion, Outcome, Shop},
     icons::Icons,
     network::Guard,
     pixels::{Dialog, Pixels},
@@ -114,6 +114,7 @@ impl Screen for Scene {
                 Hit::new("购买", [742, 510, 70, 26], 1.),
             ]),
             ([260, 80, 760, 620] | [180, 70, 920, 580], _) => Ok(vec![]),
+            ([290, 100, 701, 466], None) => Err(Stop::Ocr),
             _ => panic!("unexpected OCR {roi:?}"),
         }
     }
@@ -133,7 +134,7 @@ impl Host for Replay {
         self.check()?;
         let i = self.index.get();
         self.index.set(i + 1);
-        Ok(self.scenes[i].clone())
+        self.scenes.get(i).cloned().ok_or(Stop::Capture)
     }
     fn check(&self) -> Result {
         if Some(self.index.get()) == self.stop {
@@ -206,7 +207,7 @@ fn inspection_never_resubmits_and_requires_two_identical_increases() {
     }
     replay.scenes.extend([grid.clone(), grid.clone(), grid]);
     let out = replay.run();
-    assert_eq!(out.result, Ok(()));
+    assert_eq!(out.result, Ok(Completion::Purchased));
     assert_eq!(out.counts, [1, 0, 0]);
     assert_eq!(replay.index.get(), replay.scenes.len());
     assert_eq!(replay.drags.get(), 1);
@@ -243,4 +244,48 @@ fn stop_or_preview_change_after_drag_cannot_submit() {
             );
         }
     }
+}
+
+#[test]
+#[ignore = "requires MAAFW_BINARY_PATH containing the packaged runtime"]
+fn missing_frames_and_recognition_failures_never_trigger_a_retry() {
+    let mut unreadable = Replay::start();
+    unreadable.scenes[2].stock = None;
+    assert_eq!(unreadable.run().result, Err(Stop::Ocr));
+    assert_eq!(unreadable.drags.get(), 0);
+    assert_eq!(*unreadable.clicks.borrow(), [((627, 218), 300)]);
+
+    let no_reward = Replay::start();
+    let outcome = no_reward.run();
+    assert_eq!(outcome.result, Err(Stop::Capture));
+    assert_eq!(outcome.counts, [0; 3]);
+    assert_eq!(
+        *no_reward.clicks.borrow(),
+        [((627, 218), 300), ((778, 525), 250)]
+    );
+}
+
+#[test]
+#[ignore = "requires MAAFW_BINARY_PATH containing the packaged runtime"]
+fn a_confirmed_deal_survives_return_failure_and_only_five_dismissals() {
+    let mut replay = Replay::start();
+    let mut image = vec![26; 1280 * 720 * 3];
+    paint(&mut image, [560, 103, 140, 27], [80, 205, 246]);
+    paint(&mut image, [580, 645, 110, 21], [220; 3]);
+    replay
+        .scenes
+        .extend(std::iter::repeat_n(Scene::new(image, None), 7));
+    let outcome = replay.run();
+    assert_eq!(outcome.result, Err(Stop::Return));
+    assert_eq!(outcome.counts, [1, 0, 0]);
+    assert_eq!(
+        &replay.clicks.borrow()[2..],
+        &[
+            ((640, 675), 160),
+            ((640, 675), 320),
+            ((640, 675), 320),
+            ((640, 675), 320),
+            ((640, 675), 320)
+        ]
+    );
 }

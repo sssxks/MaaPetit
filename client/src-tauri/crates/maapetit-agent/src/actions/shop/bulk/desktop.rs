@@ -250,7 +250,11 @@ pub(in crate::actions) fn run(context: &Context, args: &ActionArgs<'_>) -> bool 
         message::notify(
             context,
             args.node_name,
-            "无法加载商店食材模板或随包 OpenCV，任务无法启动。",
+            &format!(
+                "{}（{}）。",
+                Stop::Templates.description(),
+                Stop::Templates.code()
+            ),
         );
         return false;
     };

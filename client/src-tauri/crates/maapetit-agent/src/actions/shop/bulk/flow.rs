@@ -62,10 +62,15 @@ pub(super) struct Shop<'a, H> {
     pub rewards: Rewards,
     pub network: Guard,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Completion {
+    Purchased,
+    NoItemsSelected,
+}
 #[derive(Debug)]
 pub(super) struct Outcome {
     pub counts: [u32; 3],
-    pub result: Result,
+    pub result: Result<Completion>,
 }
 
 impl<H: Host> Shop<'_, H> {
@@ -388,7 +393,7 @@ impl<H: Host> Shop<'_, H> {
                 .log("未勾选任何要购买的食材（肉 / 蛋 / 奶），商店批量购买安全结束。");
             return Outcome {
                 counts,
-                result: Ok(()),
+                result: Ok(Completion::NoItemsSelected),
             };
         }
         let items = order
@@ -418,6 +423,32 @@ impl<H: Host> Shop<'_, H> {
         self.host.log(&format!(
             "商店批量购买{status}{summary}（共成交 {total} 次）。"
         ));
-        Outcome { counts, result }
+        Outcome {
+            counts,
+            result: result.map(|()| Completion::Purchased),
+        }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn only_a_fresh_unchanged_card_can_be_reused() {
+    let card = Card {
+        center: (627, 218),
+        score: 0.99,
+        dim: false,
+    };
+    let data = vec![123; 1280 * 720 * 3];
+    let f = Pixels::new(&data);
+    let hint = || Hint {
+        card,
+        patch: Hint::crop(&f, card.center),
+        time: Duration::ZERO,
+    };
+    assert!(hint().reuse(&f, Duration::from_millis(350)).is_some());
+    assert!(hint().reuse(&f, Duration::from_millis(351)).is_none());
+    let changed = vec![121; 1280 * 720 * 3];
+    assert!(hint()
+        .reuse(&Pixels::new(&changed), Duration::ZERO)
+        .is_none());
 }

@@ -13,6 +13,7 @@ macro_rules! stops {
     }
 }
 stops! {
+    Templates=>("missing_templates","无法加载商店食材模板或随包 OpenCV，任务无法启动"),
     Manual=>("manual_stop","已手动停止"),
     Input=>("input_failed","游戏失去焦点或输入中断"),
     Capture=>("capture_failed","截图失败或无法确认游戏画面比例"),
