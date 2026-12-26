@@ -11,6 +11,28 @@ use std::{
 
 struct Screen {
     hwnd: usize,
+    png: Vec<u8>,
+}
+
+impl Screen {
+    fn fixture(dir: &std::path::Path) -> image::ImageResult<Self> {
+        let mut frame = image::RgbImage::new(1280, 720);
+        for y in 64..76 {
+            for x in 37..45 {
+                frame.put_pixel(x, y, image::Rgb([255; 3]));
+            }
+        }
+        fs::create_dir_all(dir.join("resource/image"))?;
+        image::imageops::crop_imm(&frame, 37, 64, 8, 12)
+            .to_image()
+            .save(dir.join("resource/image/marker.png"))?;
+        let mut png = std::io::Cursor::new(Vec::new());
+        frame.write_to(&mut png, image::ImageFormat::Png)?;
+        Ok(Self {
+            hwnd: 0,
+            png: png.into_inner(),
+        })
+    }
 }
 impl CustomControllerCallback for Screen {
     fn get_info(&self) -> String {
@@ -25,7 +47,7 @@ impl CustomControllerCallback for Screen {
     }
 
     fn screencap(&self) -> Option<Vec<u8>> {
-        Some(include_bytes!("../../../icons/icon.png").to_vec())
+        Some(self.png.clone())
     }
 }
 
@@ -59,8 +81,13 @@ impl Drop for Server {
 #[test]
 #[ignore = "set MAAFW_BINARY_PATH to the directory containing MaaFramework and MaaAgentServer"]
 fn runs_desktop_actions() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    if let Some(path) = env::var_os(window::FIXTURE) {
+        return window::hidden_window(path.into());
+    }
     let sdk = PathBuf::from(env::var_os("MAAFW_BINARY_PATH").ok_or("missing MAAFW_BINARY_PATH")?);
     let data = tempfile::tempdir()?;
+    let screen = Screen::fixture(data.path())?;
     #[cfg(windows)]
     winsafe::SetDllDirectory(Some(&sdk.to_string_lossy())).unwrap();
     maa_framework::load_library(&sdk.join(format!(
@@ -81,6 +108,7 @@ fn runs_desktop_actions() -> Result<(), Box<dyn std::error::Error>> {
     eprintln!("Testing {}", PathBuf::from(&agent).display());
     let mut process = Server(
         Command::new(agent)
+            .current_dir(data.path())
             .arg(
                 client
                     .identifier()
@@ -116,11 +144,31 @@ fn runs_desktop_actions() -> Result<(), Box<dyn std::error::Error>> {
             .wait()
             .succeeded());
     }
-    let controller = Controller::new_custom(Screen { hwnd: 0 })?;
+    let controller = Controller::new_custom(screen)?;
     assert!(controller.wait(controller.post_connection()?).succeeded());
     let tasker = Tasker::new()?;
     tasker.bind_resource(&resource)?;
     tasker.bind_controller(&controller)?;
+    let marker = r#"{
+        "MaaPetit_Daily_Action":{"next":["MaaPetit_UITemplate"],"timeout":1000},
+        "MaaPetit_UITemplate":{"custom_recognition_param":{
+            "template":"marker.png","roi":[30,60,20,20],"threshold":0.99
+        }}
+    }"#;
+    assert!(tasker
+        .post_task("MaaPetit_Daily_Action", marker)?
+        .wait()
+        .succeeded());
+    let id = tasker
+        .get_latest_node("MaaPetit_UITemplate")?
+        .ok_or("template node not executed")?;
+    let node = tasker.get_node_detail(id)?.ok_or("missing node details")?;
+    let hit = tasker
+        .get_recognition_detail(node.reco_id)?
+        .ok_or("missing recognition details")?;
+    assert!(hit.hit);
+    let rect = hit.box_rect;
+    assert_eq!((rect.x, rect.y, rect.width, rect.height), (37, 64, 8, 12));
     assert!(tasker
         .post_task("MaaPetit_Daily_Message", "{}")?
         .wait()
@@ -172,7 +220,7 @@ mod window {
         },
     };
 
-    const FIXTURE: &str = "MAAPETIT_TEST_WINDOW_PATH";
+    pub(super) const FIXTURE: &str = "MAAPETIT_TEST_WINDOW_PATH";
 
     unsafe extern "system" fn dispatch(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         // SAFETY: forward the system-supplied arguments unchanged.
@@ -180,12 +228,7 @@ mod window {
     }
 
     /// Re-enter the test harness in a child process, without a game or visible UI.
-    #[test]
-    #[ignore = "spawned by runs_desktop_actions"]
-    fn hidden_window() -> Result<(), Box<dyn std::error::Error>> {
-        let Some(path) = env::var_os(FIXTURE) else {
-            return Ok(());
-        };
+    pub(super) fn hidden_window(path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         // SAFETY: this thread owns the window and handles its messages. The class
         // name and default procedure remain live for the lifetime of this process.
         unsafe {
@@ -229,7 +272,7 @@ mod window {
         let handle = dir.join("test-window");
         let mut child = Server(
             Command::new(env::current_exe()?)
-                .args(["--ignored", "--exact", "window::hidden_window"])
+                .args(["--ignored", "--exact", "runs_desktop_actions"])
                 .env(FIXTURE, &handle)
                 .spawn()?,
         );
@@ -242,7 +285,10 @@ mod window {
         // SAFETY: Windows checks the borrowed handle and writes into a live PID slot.
         unsafe { GetWindowThreadProcessId(HWND(hwnd as _), Some(&mut owner)) };
         assert_eq!(owner, child.0.id());
-        let controller = Controller::new_custom(Screen { hwnd })?;
+        let controller = Controller::new_custom(Screen {
+            hwnd,
+            png: Vec::new(),
+        })?;
         assert!(controller.wait(controller.post_connection()?).succeeded());
         let tasker = Tasker::new()?;
         tasker.bind_resource(resource)?;
