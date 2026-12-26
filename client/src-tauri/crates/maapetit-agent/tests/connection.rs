@@ -9,8 +9,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-struct Screen;
+struct Screen {
+    hwnd: usize,
+}
 impl CustomControllerCallback for Screen {
+    fn get_info(&self) -> String {
+        format!(r#"{{"hwnd":{}}}"#, self.hwnd)
+    }
     fn connect(&self) -> bool {
         true
     }
@@ -111,7 +116,7 @@ fn runs_desktop_actions() -> Result<(), Box<dyn std::error::Error>> {
             .wait()
             .succeeded());
     }
-    let controller = Controller::new_custom(Screen)?;
+    let controller = Controller::new_custom(Screen { hwnd: 0 })?;
     assert!(controller.wait(controller.post_connection()?).succeeded());
     let tasker = Tasker::new()?;
     tasker.bind_resource(&resource)?;
@@ -137,6 +142,8 @@ fn runs_desktop_actions() -> Result<(), Box<dyn std::error::Error>> {
         .post_task("MaaPetit_CloseGame", "{}")?
         .wait()
         .failed());
+    #[cfg(windows)]
+    window::check_close(&resource, data.path())?;
     client.disconnect()?;
     process.wait_until(|child| Ok(child.try_wait()?.is_some()))?;
     assert!(process.0.wait()?.success());
@@ -147,4 +154,106 @@ fn runs_desktop_actions() -> Result<(), Box<dyn std::error::Error>> {
     assert!(contents.contains("MaaPetit ready"));
     assert!(contents.contains("MaaPetit_Daily_Message"));
     Ok(())
+}
+
+#[cfg(windows)]
+mod window {
+    use super::*;
+    use windows::{
+        core::w,
+        Win32::{
+            Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+            System::LibraryLoader::GetModuleHandleW,
+            UI::WindowsAndMessaging::{
+                CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW,
+                GetWindowThreadProcessId, RegisterClassW, MSG, WINDOW_EX_STYLE, WM_CLOSE,
+                WNDCLASSW, WS_OVERLAPPED,
+            },
+        },
+    };
+
+    const FIXTURE: &str = "MAAPETIT_TEST_WINDOW_PATH";
+
+    unsafe extern "system" fn dispatch(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        // SAFETY: forward the system-supplied arguments unchanged.
+        unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+    }
+
+    /// Re-enter the test harness in a child process, without a game or visible UI.
+    #[test]
+    #[ignore = "spawned by runs_desktop_actions"]
+    fn hidden_window() -> Result<(), Box<dyn std::error::Error>> {
+        let Some(path) = env::var_os(FIXTURE) else {
+            return Ok(());
+        };
+        // SAFETY: this thread owns the window and handles its messages. The class
+        // name and default procedure remain live for the lifetime of this process.
+        unsafe {
+            let class = WNDCLASSW {
+                hInstance: GetModuleHandleW(None)?.into(),
+                lpfnWndProc: Some(dispatch),
+                lpszClassName: w!("UnityWndClass"),
+                ..Default::default()
+            };
+            assert_ne!(RegisterClassW(&class), 0);
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                class.lpszClassName,
+                w!("Petit Planet"),
+                WS_OVERLAPPED,
+                0,
+                0,
+                100,
+                100,
+                None,
+                None,
+                Some(class.hInstance),
+                None,
+            )?;
+            fs::write(path, (hwnd.0 as usize).to_string())?;
+            let mut msg = MSG::default();
+            loop {
+                assert!(GetMessageW(&mut msg, None, 0, 0).0 > 0);
+                DispatchMessageW(&msg);
+                if msg.hwnd == hwnd && msg.message == WM_CLOSE {
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    pub(super) fn check_close(
+        resource: &Resource,
+        dir: &std::path::Path,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let handle = dir.join("test-window");
+        let mut child = Server(
+            Command::new(env::current_exe()?)
+                .args(["--ignored", "--exact", "window::hidden_window"])
+                .env(FIXTURE, &handle)
+                .spawn()?,
+        );
+        child.wait_until(|proc| {
+            assert_eq!(proc.try_wait()?, None);
+            Ok(handle.is_file() && handle.metadata()?.len() > 0)
+        })?;
+        let hwnd = fs::read_to_string(handle)?.parse::<usize>()?;
+        let mut owner = 0;
+        // SAFETY: Windows checks the borrowed handle and writes into a live PID slot.
+        unsafe { GetWindowThreadProcessId(HWND(hwnd as _), Some(&mut owner)) };
+        assert_eq!(owner, child.0.id());
+        let controller = Controller::new_custom(Screen { hwnd })?;
+        assert!(controller.wait(controller.post_connection()?).succeeded());
+        let tasker = Tasker::new()?;
+        tasker.bind_resource(resource)?;
+        tasker.bind_controller(&controller)?;
+        let options = r#"{"MaaPetit_CloseGame":{"custom_action_param":{"force_kill":false,"graceful_wait":2}}}"#;
+        assert!(tasker
+            .post_task("MaaPetit_CloseGame", options)?
+            .wait()
+            .succeeded());
+        child.wait_until(|proc| Ok(proc.try_wait()?.is_some()))?;
+        assert!(child.0.wait()?.success());
+        Ok(())
+    }
 }
