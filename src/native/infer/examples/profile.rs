@@ -34,7 +34,13 @@ fn main() -> Result<()> {
     let threads = args[2].parse::<usize>()?;
     let runs = args[3].parse::<usize>()?;
     ensure!((1..=10000).contains(&runs), "runs must be 1..=10000");
-    let cpu = Cpu::detect();
+    let cpu = if let Ok(name) = std::env::var("PETIT_KERNEL") {
+        Cpu::available()
+            .find(|k| k.name() == name)
+            .ok_or_else(|| anyhow::anyhow!("requested kernel is unavailable"))?
+    } else {
+        Cpu::detect()
+    };
     let mut session = Session::parallel(model, cpu, threads)?;
     let data = std::fs::read(&args[1])?;
     ensure!(

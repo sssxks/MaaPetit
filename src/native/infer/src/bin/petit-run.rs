@@ -13,6 +13,10 @@ fn main() -> Result<()> {
     );
     let cpu = if std::env::var_os("PETIT_SCALAR").is_some() {
         petit_infer::Cpu::portable()
+    } else if let Ok(name) = std::env::var("PETIT_KERNEL") {
+        petit_infer::Cpu::available()
+            .find(|k| k.name() == name)
+            .context("requested kernel is unavailable")?
     } else {
         petit_infer::Cpu::detect()
     };

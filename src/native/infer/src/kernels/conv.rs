@@ -118,29 +118,51 @@ impl Cpu {
         }
     }
 
-    pub fn detect() -> Self {
-        #[cfg(target_arch = "x86_64")]
-        if is_x86_feature_detected!("avx512vnni")
-            && is_x86_feature_detected!("avx512bw")
-            && is_x86_feature_detected!("avx512vl")
-        {
-            return Self {
+    /// Supported convolution kernels in preference order. The profiler can
+    /// exercise slower fallbacks on a newer CPU without bypassing ISA checks.
+    pub fn available() -> impl Iterator<Item = Self> {
+        [
+            #[cfg(target_arch = "x86_64")]
+            (is_x86_feature_detected!("avx512vnni")
+                && is_x86_feature_detected!("avx512bw")
+                && is_x86_feature_detected!("avx512vl"))
+            .then_some(Self {
                 name: "avx512vnni",
                 tile: 8,
                 center: 0,
                 run: Some(x86::vnni),
-            };
-        }
-        #[cfg(target_arch = "aarch64")]
-        if std::arch::is_aarch64_feature_detected!("dotprod") {
-            return Self {
+            }),
+            #[cfg(target_arch = "x86_64")]
+            (is_x86_feature_detected!("avx2") && is_x86_feature_detected!("avxvnni")).then_some(
+                Self {
+                    name: "avxvnni",
+                    tile: 8,
+                    center: 0,
+                    run: Some(x86::avx_vnni),
+                },
+            ),
+            #[cfg(target_arch = "x86_64")]
+            is_x86_feature_detected!("avx2").then_some(Self {
+                name: "avx2",
+                tile: 8,
+                center: 0,
+                run: Some(x86::avx2),
+            }),
+            #[cfg(target_arch = "aarch64")]
+            std::arch::is_aarch64_feature_detected!("dotprod").then_some(Self {
                 name: "sdot",
                 tile: 4,
                 center: 128,
                 run: Some(arm::dot),
-            };
-        }
-        Self::portable()
+            }),
+            Some(Self::portable()),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    pub fn detect() -> Self {
+        Self::available().next().unwrap()
     }
 
     pub(crate) fn prepare(self, conv: &mut Conv) {
@@ -262,7 +284,10 @@ mod tests {
                 );
                 out
             };
-            assert_eq!(run(Cpu::portable()), run(Cpu::detect()));
+            let reference = run(Cpu::portable());
+            for kernel in Cpu::available().filter(|cpu| cpu.run.is_some()) {
+                assert_eq!(reference, run(kernel), "{}", kernel.name());
+            }
         }
     }
 }

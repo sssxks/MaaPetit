@@ -45,3 +45,77 @@ pub(super) unsafe fn vnni(c: &Conv, patch: &[u8], out: &mut [u8]) {
         }
     }
 }
+
+// SAFETY: the caller checks AVX2. The AVX-VNNI variant additionally checks
+// AVX-VNNI before passing the non-saturating dot product.
+#[inline(always)]
+unsafe fn ymm(
+    c: &Conv,
+    patch: &[u8],
+    out: &mut [u8],
+    dot: impl Fn(__m256i, __m256i, __m256i) -> __m256i,
+) {
+    let depth = c.depth();
+    // SAFETY: as for the 512-bit kernel. Each group of sixteen channels
+    // contains two contiguous halves of 32 bytes per four inputs.
+    unsafe {
+        let zero = _mm256_set1_epi32(c.zero as i32);
+        for o in (0..c.outputs).step_by(8) {
+            let mut sums = [_mm256_loadu_si256(c.bias.as_ptr().add(o).cast()); 8];
+            let weights = c.weights.as_ptr().add((o & !15) * depth + (o % 16) * 4);
+            for k in (0..depth).step_by(4) {
+                let w = _mm256_loadu_si256(weights.add(k * 16).cast());
+                for (p, sum) in sums.iter_mut().enumerate() {
+                    let input = patch
+                        .as_ptr()
+                        .add(p * depth + k)
+                        .cast::<i32>()
+                        .read_unaligned();
+                    *sum = dot(*sum, _mm256_set1_epi32(input), w);
+                }
+            }
+            let scale = _mm256_loadu_ps(c.scale.as_ptr().add(o));
+            let channels = (c.outputs - o).min(8);
+            for (p, sum) in sums.into_iter().enumerate() {
+                let v = _mm256_mul_ps(_mm256_cvtepi32_ps(sum), scale);
+                let bounded = _mm256_min_ps(
+                    _mm256_set1_ps(255.),
+                    _mm256_max_ps(_mm256_set1_ps(-255.), v),
+                );
+                let rounded =
+                    _mm256_round_ps::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(bounded);
+                let q = _mm256_add_epi32(_mm256_cvttps_epi32(rounded), zero);
+                let halves =
+                    _mm_packs_epi32(_mm256_castsi256_si128(q), _mm256_extracti128_si256::<1>(q));
+                let bytes = _mm_cvtsi128_si64(_mm_packus_epi16(halves, halves)).to_le_bytes();
+                let offset = p * c.outputs + o;
+                out[offset..offset + channels].copy_from_slice(&bytes[..channels]);
+            }
+        }
+    }
+}
+
+#[target_feature(enable = "avx2,avxvnni")]
+pub(super) unsafe fn avx_vnni(c: &Conv, patch: &[u8], out: &mut [u8]) {
+    // SAFETY: dispatch checked the feature and all tile lengths.
+    unsafe {
+        ymm(c, patch, out, |sum, a, b| {
+            _mm256_dpbusd_avx_epi32(sum, a, b)
+        })
+    }
+}
+
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn avx2(c: &Conv, patch: &[u8], out: &mut [u8]) {
+    // SAFETY: dispatch checked AVX2 and all tile lengths.
+    unsafe {
+        ymm(c, patch, out, |sum, a, b| {
+            // VPMADDUBSW saturates each i16 pair. Split off the top bit
+            // before multiplication to keep both halves in [-32768, 32767].
+            let top = _mm256_and_si256(a, _mm256_set1_epi8(-128));
+            let low = _mm256_xor_si256(a, top);
+            let products = |v| _mm256_madd_epi16(_mm256_maddubs_epi16(v, b), _mm256_set1_epi16(1));
+            _mm256_add_epi32(sum, _mm256_add_epi32(products(low), products(top)))
+        })
+    }
+}
