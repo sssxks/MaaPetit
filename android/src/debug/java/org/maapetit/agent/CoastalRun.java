@@ -361,7 +361,7 @@ public final class CoastalRun extends Instrumentation {
             }
             if (timings && request == NativeRun.Request.AIM) {
                 report("aimUs=" + (SystemClock.elapsedRealtimeNanos() - begin) / 1000
-                        + " heldMs=" + (game.held() ? game.now() - game.changedAt() : 0));
+                        + " heldMs=" + (game.held() ? game.now() - game.changedAt() : 0) + models.aimTimings());
             }
             if (trace != null) {
                 trace.sample(game.now() - start, request, input, flags, task,

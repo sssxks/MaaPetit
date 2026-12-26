@@ -7,6 +7,7 @@ import ai.onnxruntime.OrtSession;
 import android.content.res.AssetManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.os.SystemClock;
 import com.sun.jna.Library;
 import com.sun.jna.Native;
 import java.io.ByteArrayOutputStream;
@@ -204,10 +205,19 @@ public final class CoastalModels implements AutoCloseable {
         }
     }
 
+    private long fishNs, finderNs, labelNs;
+
     synchronized Detection detect(CoastalCore core) throws OrtException {
         if (closed) throw new IllegalStateException("CoastalModels closed");
         core.desktopView(pixels);
-        return new Detection(detectFish(fish), detectReticle());
+        long start = SystemClock.elapsedRealtimeNanos();
+        var targets = detectFish(fish);
+        fishNs = SystemClock.elapsedRealtimeNanos() - start;
+        return new Detection(targets, detectReticle());
+    }
+
+    synchronized String aimTimings() {
+        return " fishUs=" + fishNs / 1000 + " finderUs=" + finderNs / 1000 + " labelUs=" + labelNs / 1000;
     }
 
     // Segmentation and fish detection consume the exact same viewport.
@@ -320,10 +330,15 @@ public final class CoastalModels implements AutoCloseable {
     }
 
     private Reticle detectReticle() throws OrtException {
+        long start = SystemClock.elapsedRealtimeNanos();
         int count = finder.find(pixels);
+        long classified = SystemClock.elapsedRealtimeNanos();
+        finderNs = classified - start;
+        labelNs = 0;
         for (int i = 0; i < count; i++) {
             State state = candidateState(finder.state(i));
             Reticle result = classify(finder.x(i), finder.y(i), finder.score(i), state, state == State.RED);
+            labelNs = SystemClock.elapsedRealtimeNanos() - classified;
             if (result != null) return result;
         }
         return null;
