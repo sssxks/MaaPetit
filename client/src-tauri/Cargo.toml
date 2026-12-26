@@ -152,6 +152,14 @@ reqwest = { workspace = true, features = ["json"] }
 [profile.dev.package.tauri-runtime-wry]
 opt-level = 2
 
+# dev:native runs the scanner itself from target/debug. Keep the
+# per-frame pixel loops and CTC decoder optimized with debug checks.
+[profile.dev.package.maapetit-agent]
+opt-level = 2
+
+[profile.dev.package.petit-hud]
+opt-level = 2
+
 [profile.release]
 # 保留行号级调试信息供崩溃回溯，避免完整 DWARF/PDB 符号显著拖慢发布编译与链接
 debug = "line-tables-only"
