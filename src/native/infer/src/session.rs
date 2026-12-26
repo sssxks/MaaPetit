@@ -2,26 +2,16 @@ use crate::kernels;
 use crate::model::Model;
 use crate::op::Op;
 use crate::shape::{Kind, Shape};
+use crate::workers::{Frame, Team};
 use anyhow::{Result, ensure};
-use rayon::prelude::*;
 use std::time::{Duration, Instant};
 
 /// One reusable execution context. Write directly into input_mut() before each run.
 pub struct Session {
-    pool: Option<rayon::ThreadPool>,
-    state: State,
-}
-
-struct State {
     model: Model,
-    worker: Worker,
-    arena: Vec<f32>,
-}
-
-struct Worker {
     cpu: kernels::Cpu,
-    threads: usize,
-    scratch: Vec<u8>,
+    arena: Vec<f32>,
+    team: Team,
 }
 
 /// Borrowed for one callback only. Future steps may reuse this storage.
@@ -38,77 +28,10 @@ impl Session {
         Self::with_cpu(model, kernels::Cpu::detect())
     }
     pub fn with_cpu(model: Model, cpu: kernels::Cpu) -> Self {
-        Self {
-            pool: None,
-            state: State::new(model, cpu, 1),
-        }
+        Self::parallel(model, cpu, 1).expect("single-thread sessions start no threads")
     }
-    /// Worker threads and scratch space are private to this session.
-    pub fn parallel(model: Model, cpu: kernels::Cpu, threads: usize) -> Result<Self> {
+    pub fn parallel(mut model: Model, cpu: kernels::Cpu, threads: usize) -> Result<Self> {
         ensure!((1..=32).contains(&threads), "expected 1..=32 threads");
-        if threads == 1 {
-            return Ok(Self::with_cpu(model, cpu));
-        }
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .thread_name(|n| format!("petit-{n}"))
-            .build()?;
-        Ok(Self {
-            pool: Some(pool),
-            state: State::new(model, cpu, threads),
-        })
-    }
-    pub fn model(&self) -> &Model {
-        &self.state.model
-    }
-    pub fn input_mut(&mut self) -> &mut [f32] {
-        &mut self.state.arena[..self.state.model.shapes[0].len()]
-    }
-    pub fn run(&mut self) -> &[f32] {
-        self.execute::<false>(|_| {})
-    }
-    pub fn trace(&mut self, observer: impl FnMut(Observation<'_>) + Send) -> &[f32] {
-        self.execute::<true>(observer)
-    }
-
-    fn execute<const TRACE: bool>(
-        &mut self,
-        observer: impl FnMut(Observation<'_>) + Send,
-    ) -> &[f32] {
-        let state = &mut self.state;
-        if let Some(pool) = &self.pool {
-            pool.install(move || state.execute::<TRACE>(observer))
-        } else {
-            state.execute::<TRACE>(observer)
-        }
-    }
-}
-
-const JOBS_PER_THREAD: usize = 4;
-impl Worker {
-    fn conv(&mut self, c: &crate::op::Conv, x: &[u8], dims: &[usize], out: &mut [u8]) {
-        let cpu = self.cpu;
-        let pixels = out.len() / c.outputs;
-        let work = c.depth() * out.len();
-        if self.threads == 1 || work < 512 * 1024 || pixels < self.threads * cpu.tile() {
-            cpu.convolve(c, x, dims, 0, out, &mut self.scratch);
-            return;
-        }
-        let rows = pixels
-            .div_ceil(self.threads * JOBS_PER_THREAD)
-            .next_multiple_of(cpu.tile());
-        let stride = cpu.scratch(c.depth());
-        out.par_chunks_mut(rows * c.outputs)
-            .zip(self.scratch.par_chunks_mut(stride))
-            .enumerate()
-            .for_each(|(i, (dst, scratch))| {
-                cpu.convolve(c, x, dims, i * rows, dst, scratch);
-            });
-    }
-}
-
-impl State {
-    fn new(mut model: Model, cpu: kernels::Cpu, threads: usize) -> Self {
         let depth = model
             .steps
             .iter_mut()
@@ -121,25 +44,28 @@ impl State {
             })
             .max()
             .unwrap_or(0);
-        Self {
+        Ok(Self {
             arena: vec![0.; model.words],
-            worker: Worker {
-                cpu,
-                threads,
-                scratch: vec![
-                    0;
-                    cpu.scratch(depth)
-                        * if threads == 1 {
-                            1
-                        } else {
-                            threads * JOBS_PER_THREAD
-                        }
-                ],
-            },
+            team: Team::new(threads, cpu.scratch(depth))?,
             model,
-        }
+            cpu,
+        })
     }
+    pub fn model(&self) -> &Model {
+        &self.model
+    }
+    pub fn input_mut(&mut self) -> &mut [f32] {
+        &mut self.arena[..self.model.shapes[0].len()]
+    }
+    pub fn run(&mut self) -> &[f32] {
+        self.execute::<false>(|_| {})
+    }
+    pub fn trace(&mut self, observer: impl FnMut(Observation<'_>)) -> &[f32] {
+        self.execute::<true>(observer)
+    }
+
     fn execute<const TRACE: bool>(&mut self, mut observer: impl FnMut(Observation<'_>)) -> &[f32] {
+        let mut frame = self.team.frame();
         let model = &self.model;
         for (i, step) in model.steps.iter().enumerate().skip(1) {
             let offset = model.offsets[i];
@@ -157,7 +83,7 @@ impl State {
                     after,
                     end: offset + words,
                 };
-                dispatch(&mut self.worker, &step.op, &src, shape, out);
+                dispatch(&mut frame, self.cpu, &step.op, &src, shape, out);
             }
             if let Some(start) = start {
                 let elapsed = start.elapsed();
@@ -214,7 +140,41 @@ impl Inputs<'_> {
     }
 }
 
-fn dispatch(worker: &mut Worker, op: &Op, x: &Inputs<'_>, shape: &Shape, out: &mut [f32]) {
+fn conv(
+    frame: &mut Frame<'_>,
+    cpu: kernels::Cpu,
+    c: &crate::op::Conv,
+    x: &[u8],
+    dims: &[usize],
+    out: &mut [u8],
+) {
+    let threads = frame.threads();
+    let pixels = out.len() / c.outputs;
+    if threads == 1 || c.depth() * out.len() < 512 * 1024 || pixels < threads * cpu.tile() {
+        cpu.convolve(c, x, dims, 0, out, frame.scratch());
+        return;
+    }
+    let rows = pixels.div_ceil(threads * 4).next_multiple_of(cpu.tile());
+    let queue = std::sync::Mutex::new(out.chunks_mut(rows * c.outputs).enumerate());
+    frame.dispatch(|_, scratch| {
+        loop {
+            let next = queue.lock().unwrap().next();
+            let Some((i, dst)) = next else {
+                break;
+            };
+            cpu.convolve(c, x, dims, i * rows, dst, scratch);
+        }
+    });
+}
+
+fn dispatch(
+    frame: &mut Frame<'_>,
+    cpu: kernels::Cpu,
+    op: &Op,
+    x: &Inputs<'_>,
+    shape: &Shape,
+    out: &mut [f32],
+) {
     let dims = &shape.dims;
     let n = shape.len();
     macro_rules! movement{
@@ -232,7 +192,9 @@ fn dispatch(worker: &mut Worker, op: &Op, x: &Inputs<'_>, shape: &Shape, out: &m
             kernels::quantize(x.words(0), *q, &mut bytemuck::cast_slice_mut(out)[..n])
         }
         Op::Dequantize(q) => kernels::dequantize(x.bytes(0), *q, out),
-        Op::Conv(c) => worker.conv(
+        Op::Conv(c) => conv(
+            frame,
+            cpu,
             c,
             x.bytes(0),
             x.dims(0),

@@ -10,7 +10,6 @@ compiler = ["dep:onnx-rs"]
 [dependencies]
 anyhow = "1"
 bytemuck = "1"
-rayon = "1.12"
 postcard = {version = "1", default-features = false, features = ["use-std"]}
 serde = {version = "1", features = ["derive"]}
 serde_bytes = "0.11"
