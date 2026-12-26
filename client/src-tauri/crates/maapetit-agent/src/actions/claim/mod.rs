@@ -51,6 +51,8 @@ fn colors(frame: &impl Screen, [x, y, w, h]: Roi) -> impl Iterator<Item = [u8; 3
 
 trait Screen {
     fn read(&self, roi: Roi) -> Result<Vec<TextHit>>;
+    #[cfg(windows)]
+    fn masked_read(&self, bounds: [usize; 4], roi: Roi) -> Result<Vec<TextHit>>;
     fn locate(&self, name: &str, roi: Roi, threshold: f64) -> Option<Point>;
     fn pixels(&self) -> &[u8];
 
@@ -151,6 +153,10 @@ trait Screen {
 }
 
 impl Screen for Frame<'_> {
+    #[cfg(windows)]
+    fn masked_read(&self, bounds: [usize; 4], roi: Roi) -> Result<Vec<TextHit>> {
+        self.masked(bounds).ok_or("无法遮挡输入内容")?.read(roi)
+    }
     fn read(&self, roi: Roi) -> Result<Vec<TextHit>> {
         self.ocr(roi).ok_or("文字识别失败")
     }
@@ -162,9 +168,14 @@ impl Screen for Frame<'_> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
+#[cfg_attr(test, derive(Debug))]
 enum Command {
     Click(Point),
+    #[cfg(windows)]
+    Character(u8),
+    #[cfg(windows)]
+    AltClick(Point),
     Swipe(Point, Point),
     Action(&'static str),
     Hold(u8, u64),
@@ -200,6 +211,10 @@ impl Ui for Session<'_> {
     fn perform(&self, command: Command, delay_ms: u64) -> Result {
         let sent = match command {
             Command::Click((x, y)) => self.click(x, y),
+            #[cfg(windows)]
+            Command::Character(ch) => self.input_character(ch),
+            #[cfg(windows)]
+            Command::AltClick((x, y)) => self.alt_click(x, y),
             Command::Action(name) => {
                 let key = key::resolve(self.context, name).ok_or("无法读取游戏按键")?;
                 self.press(key, Duration::ZERO)

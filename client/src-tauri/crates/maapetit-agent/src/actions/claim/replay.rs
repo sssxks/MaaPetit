@@ -15,6 +15,21 @@ impl Snapshot {
     }
 }
 impl Screen for Snapshot {
+    #[cfg(windows)]
+    fn masked_read(
+        &self,
+        [left, top, right, bottom]: [usize; 4],
+        roi: Roi,
+    ) -> Result<Vec<TextHit>> {
+        Ok(self
+            .read(roi)?
+            .into_iter()
+            .filter(|hit| {
+                let (x, y) = super::center(hit.rect);
+                !(left..right).contains(&(x as usize)) || !(top..bottom).contains(&(y as usize))
+            })
+            .collect())
+    }
     fn read(&self, [left, top, width, height]: Roi) -> Result<Vec<TextHit>> {
         Ok(self
             .0
