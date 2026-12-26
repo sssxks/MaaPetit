@@ -1,0 +1,145 @@
+//! Observe desktop gain toasts and catch dialogue without sending inputs.
+mod catalog;
+mod screen;
+
+use super::vision::{Frame, TextHit};
+use maapetit_account::{Catch, CatchKind, Rarity};
+use screen::{Row, Signature, Toast};
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Event {
+    pub(super) kind: CatchKind,
+    pub(super) catch: Catch,
+    pub(super) upgrade: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Watcher {
+    next: Option<Instant>,
+    absent: Option<Instant>,
+    toast: Option<Toast>,
+    stack: [Option<Row>; 2],
+    recent: Vec<(Instant, Event)>,
+    dialogue: Option<Signature>,
+    visible: Option<Event>,
+}
+
+impl Watcher {
+    pub(super) fn observe(&mut self, frame: &Frame<'_>, dialogue: bool) -> Vec<Event> {
+        if (frame.width(), frame.height()) != (1280, 720) {
+            return vec![];
+        }
+        self.sample(frame.bgr(), dialogue, Instant::now(), |roi| frame.ocr(roi))
+    }
+
+    fn sample(
+        &mut self,
+        bgr: &[u8],
+        dialogue: bool,
+        now: Instant,
+        mut read: impl FnMut([i32; 4]) -> Option<Vec<TextHit>>,
+    ) -> Vec<Event> {
+        if self.next.is_some_and(|at| now < at) || bgr.len() != 1280 * 720 * 3 {
+            return vec![];
+        }
+        self.next = Some(now + Duration::from_millis(180));
+        self.recent
+            .retain(|(at, _)| now.saturating_duration_since(*at) <= Duration::from_secs(6));
+        let pixels = bgr.as_chunks::<3>().0;
+        let mut events = Vec::new();
+        if let Some(toast) = Toast::detect(pixels) {
+            self.absent = None;
+            if !self.toast.as_ref().is_some_and(|prev| prev.same(&toast)) {
+                if let Some(hits) = read(screen::STACK) {
+                    let rows = toast.rows(&hits);
+                    // A failed OCR read must not erase a previously counted stack.
+                    if rows[1].is_some() {
+                        self.accept(rows, now, &mut events);
+                        self.toast = Some(toast);
+                    }
+                }
+            }
+        } else {
+            self.toast = None;
+            if now - *self.absent.get_or_insert(now) >= Duration::from_millis(350) {
+                self.stack = [None, None];
+            }
+        }
+        if let Some(signature) = dialogue.then(|| screen::bubble(pixels)).flatten() {
+            if !self
+                .dialogue
+                .as_ref()
+                .is_some_and(|last| signature.same(last))
+            {
+                if let Some(hits) = read(screen::DIALOGUE) {
+                    let has_text = hits.iter().any(|h| h.score >= 0.65 && !h.text.is_empty());
+                    if let Some(event) = screen::dialogue(hits) {
+                        self.annotate(event, now, &mut events);
+                    }
+                    if has_text {
+                        self.dialogue = Some(signature);
+                    }
+                }
+            }
+        } else {
+            self.dialogue = None;
+            self.visible = None;
+        }
+        events
+    }
+
+    fn accept(&mut self, rows: [Option<Row>; 2], now: Instant, events: &mut Vec<Event>) {
+        // A second copy at the bottom of a two-row stack is a new catch,
+        // while an item sliding from bottom to top remains the same catch.
+        let mut used = [false; 2];
+        for (slot, row) in rows.iter().enumerate() {
+            let Some(row) = row else { continue };
+            let Some(event) = &row.event else { continue };
+            let matched = self.stack.iter().enumerate().position(|(i, old)| {
+                !used[i] && old.as_ref().is_some_and(|old| old.key == row.key)
+            });
+            if let Some(index) = matched {
+                used[index] = true;
+                let switched =
+                    slot == 1 && self.stack[1].as_ref().is_some_and(|old| old.key != row.key);
+                if !switched
+                    || self.recent.iter().any(|(t, e)| {
+                        e.catch.name == event.catch.name && now - *t < Duration::from_millis(450)
+                    })
+                {
+                    continue;
+                }
+            }
+            self.recent.push((now, event.clone()));
+            events.push(event.clone());
+        }
+        self.stack = rows;
+    }
+
+    fn annotate(&mut self, mut event: Event, now: Instant, events: &mut Vec<Event>) {
+        if self.visible.as_ref() == Some(&event) {
+            return;
+        }
+        self.visible = Some(event.clone());
+        if let Some((_, recent)) = self
+            .recent
+            .iter_mut()
+            .rev()
+            .find(|(_, e)| e.kind == event.kind && e.catch.name == event.catch.name)
+        {
+            let old = &mut recent.catch;
+            event.catch.radiant &= !old.radiant;
+            event.catch.is_new &= !old.is_new;
+            if !(event.catch.radiant || event.catch.is_new) {
+                return;
+            }
+            old.radiant |= event.catch.radiant;
+            old.is_new |= event.catch.is_new;
+            event.upgrade = true;
+        } else {
+            self.recent.push((now, event.clone()));
+        }
+        events.push(event);
+    }
+}
