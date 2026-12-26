@@ -126,10 +126,10 @@ public final class CoastalRun extends Instrumentation {
                 long start = SystemClock.elapsedRealtimeNanos();
                 int flags = core.observe(frame);
                 long hud = SystemClock.elapsedRealtimeNanos();
-                if (mask != null) mask.segment(core);
-                long coast = SystemClock.elapsedRealtimeNanos();
+                var scan = mask != null ? models.scan(core, mask) : null;
+                long coast = scan != null ? scan.segmentedAtNs() : hud;
                 boolean detect = mask != null || "yes".equals(args.getString("all")) || file.getName().startsWith("aim");
-                var scene = detect ? models.detect(core) : null;
+                var scene = scan != null ? scan.detection() : detect ? models.detect(core) : null;
                 long end = SystemClock.elapsedRealtimeNanos();
                 String predictions = "";
                 if (scene != null) {
@@ -213,16 +213,19 @@ public final class CoastalRun extends Instrumentation {
                 task.dispatch(task.evidence(game.now(), name), game, core, null);
                 continue;
             }
+            long captureStart = game.now();
             boolean scan = request == NativeRun.Request.SCAN;
             Bitmap frame = game.frame();
+            long captured = game.now();
             int flags;
             CoastalModels.Detection scene;
             byte[] map;
             try {
                 if (request == NativeRun.Request.REEL) sheet.early(frame, game.now());
                 flags = core.observe(frame);
-                map = scan ? mask.segment(core) : null;
-                scene = scan || request == NativeRun.Request.AIM ? models.detect(core) : null;
+                var observation = scan ? models.scan(core, mask) : null;
+                map = scan ? observation.mask() : null;
+                scene = scan ? observation.detection() : request == NativeRun.Request.AIM ? models.detect(core) : null;
             } finally {
                 frame.recycle();
             }
@@ -230,6 +233,9 @@ public final class CoastalRun extends Instrumentation {
             if (scene != null && CoastalCore.aligned(scene)) flags |= CoastalCore.HIT;
             var input = task.frame(game, flags, scan ? core.pixels() : null, map, scene);
             if (input != previous || request != lastRequest || flags != lastFlags || scene != null) {
+                if (scan && "yes".equals(args.getString("timings"))) {
+                    report("captureMs=" + (captured-captureStart) + " processMs=" + (game.now()-captured));
+                }
                 report((game.now()-start) + "ms " + request + " " + input + " flags=" + flags +
                         (scene == null ? "" : " " + scene.json()));
                 previous = input;

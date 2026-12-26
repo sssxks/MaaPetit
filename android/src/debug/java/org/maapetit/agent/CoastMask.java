@@ -18,7 +18,6 @@ import java.util.Collections;
 /** Low-resolution coastal classes in desktop viewport coordinates. */
 final class CoastMask implements AutoCloseable {
     private static final int WIDTH = 320, HEIGHT = 192, AREA = WIDTH * HEIGHT;
-    private static final int STRIDE = 1280;
     private static final long[] SHAPE = {1, 3, HEIGHT, WIDTH};
 
     interface Agent extends Library {
@@ -27,7 +26,6 @@ final class CoastMask implements AutoCloseable {
     }
     private static final Agent API = Native.load("petit_agent", Agent.class);
 
-    private final int[] view = new int[STRIDE * 720];
     private final FloatBuffer input = tensorBuffer();
     private final FloatBuffer logits = tensorBuffer();
     private final OrtSession session;
@@ -57,9 +55,8 @@ final class CoastMask implements AutoCloseable {
     }
 
     /** Returns a fresh 320x192 row-major mask: land 0, ocean 1, pier 2. */
-    synchronized byte[] segment(CoastalCore core) throws Exception {
+    synchronized byte[] segment(int[] view) throws OrtException {
         if (closed) throw new IllegalStateException("CoastMask is closed");
-        core.desktopView(view);
         input.clear();
         logits.clear();
         if (API.maapetit_coast_input_v1(view, view.length * Integer.BYTES,

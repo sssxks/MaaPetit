@@ -121,6 +121,17 @@ public final class CoastalModels implements AutoCloseable {
         return new Detection(detectFish(), detectReticle());
     }
 
+    // Segmentation and fish detection consume the exact same viewport.
+    record Scan(byte[] mask, Detection detection, long segmentedAtNs) {}
+
+    synchronized Scan scan(CoastalCore core, CoastMask mask) throws OrtException {
+        if (closed) throw new IllegalStateException("CoastalModels closed");
+        core.desktopView(pixels);
+        byte[] map = mask.segment(pixels);
+        long segmented = android.os.SystemClock.elapsedRealtimeNanos();
+        return new Scan(map, new Detection(detectFish(), null), segmented);
+    }
+
     String finishProfile() throws OrtException { return fish.session.endProfiling(); }
 
     record Box(float x, float y, float w, float h, float score, boolean gold) {
