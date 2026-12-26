@@ -77,6 +77,7 @@ impl Correction {
 pub(super) struct Aim {
     point: [i32; 2],
     opening: Option<(u64, f64)>,
+    last_shadow: Option<(u64, Center)>,
     velocity: Center,
     pending: Option<Drag>,
     last_heading: Option<(u64, Center, Heading)>,
@@ -88,6 +89,7 @@ impl Default for Aim {
         Self {
             point: ROD_BUTTON,
             opening: None,
+            last_shadow: None,
             velocity: [0.; 2],
             pending: None,
             last_heading: None,
@@ -97,6 +99,24 @@ impl Default for Aim {
 }
 
 impl Aim {
+    /// During the opening zoom a fish can leave the viewport before
+    /// a ring appears. Never infer a miss from a blank frame alone.
+    fn lost_before_drag(&mut self, at: u64, frame: &AimFrame<'_>) -> bool {
+        if frame.hit || self.point != ROD_BUTTON || self.pending.is_some() {
+            self.last_shadow = None;
+            return false;
+        }
+        match frame.fish {
+            [] => (),
+            &[fish] => self.last_shadow = Some((at, fish)),
+            _ => self.last_shadow = None,
+        }
+        let (Some((seen, [x, y])), Some([rx, ry])) = (self.last_shadow, frame.ring) else {
+            return false;
+        };
+        at.saturating_sub(seen) >= 500 && (x - rx).hypot(y - ry) >= 180.
+    }
+
     // Adjacent frames must agree on one nearby target. A school,
     // occlusion or a turn invalidates the vote immediately.
     fn direction(&mut self, at: u64, frame: &AimFrame<'_>) -> f64 {
@@ -228,6 +248,7 @@ impl Session {
             return None;
         }
         let at = now.saturating_sub(age);
+        let stray = self.aim.lost_before_drag(at, &frame);
         let first_heading = self.aim.last_heading.is_none();
         let direction = self.aim.direction(at, &frame);
         let AimFrame {
@@ -265,6 +286,9 @@ impl Session {
         };
         let command = self.frame(now, obs, true, since, ring.is_some())?;
         if command == Command::Release {
+            if stray {
+                self.task.missed_release(now);
+            }
             self.bobber = ring.and_then(petit_hud::Bobber::new);
             if let (Some(profile), Some(correction)) = (&mut self.profile, &self.aim.correction) {
                 profile.correction(
@@ -311,6 +335,71 @@ mod tests {
         };
         assert_eq!(s.frame(0, obs, false, 0, false), Some(Command::Aim));
         s
+    }
+
+    #[test]
+    fn a_fish_leaving_the_zoom_before_the_first_drag_does_not_cost_a_full_bite_window() {
+        let mut s = Session::continuous(Run::island());
+        for now in [0, 1] {
+            s.task
+                .scan(
+                    now,
+                    petit_task::Scan {
+                        gear: petit_task::Gear::Ready,
+                        shore: Some(petit_task::Shore {
+                            normal: [0., -1.],
+                            distance: 0.15,
+                            pier_offset: None,
+                        }),
+                        target: Some([0.5, 0.3]),
+                        stalled: false,
+                    },
+                )
+                .unwrap();
+        }
+        let obs = CastObservation {
+            ready: true,
+            fish: true,
+            ..Default::default()
+        };
+        assert_eq!(s.frame(2, obs, false, 0, false), Some(Command::Aim));
+        // The shadow ran up and right while the first reticle opened
+        // on the opposite shore. No correction ever reached the game.
+        let leaving = scene(false, None, &[[792.5, 69.5]]);
+        assert_eq!(s.aim(521, 475, 62, leaving), Some(Input::Delay(15)));
+        let blank = scene(false, Some([440., 461.]), &[]);
+        for t in (620..1520).step_by(100) {
+            assert_eq!(s.aim(t, t - 46, 40, blank), Some(Input::Delay(60)));
+        }
+        assert_eq!(s.aim(1520, 1474, 56, blank), Some(Input::Release));
+        let line = || CastObservation {
+            line_out: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            s.frame(5520, line(), false, 4000, false),
+            Some(Command::Wait)
+        );
+        assert_eq!(
+            s.frame(5740, line(), false, 4220, false),
+            Some(Command::Retract)
+        );
+    }
+
+    #[test]
+    fn a_temporary_occlusion_or_solid_ring_cannot_mark_a_miss() {
+        let mut aim = Aim::default();
+        let visible = scene(false, None, &[[792., 69.]]);
+        let far = scene(false, Some([440., 461.]), &[]);
+        let near = scene(false, Some([747., 118.]), &[]);
+        assert!(!aim.lost_before_drag(200, &visible));
+        assert!(!aim.lost_before_drag(650, &far));
+        assert!(!aim.lost_before_drag(890, &near));
+        assert!(!aim.lost_before_drag(932, &AimFrame { hit: true, ..far }));
+        assert!(!aim.lost_before_drag(1010, &far));
+        assert!(!aim.lost_before_drag(1275, &visible));
+        aim.adjust(1275, 40, [40., 50.], 0.);
+        assert!(!aim.lost_before_drag(1810, &far));
     }
 
     #[test]
