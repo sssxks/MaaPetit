@@ -47,9 +47,16 @@ fn deque(
 }
 
 impl Response {
-    fn timing(&mut self, py: Python<'_>) -> PyResult<&PondResponse> {
+    fn sync_delays(&mut self, py: Python<'_>) -> PyResult<()> {
         if let Some(values) = &self.latencies {
             self.inner.replace_delays(values.extract::<Vec<f64>>(py)?);
+        }
+        Ok(())
+    }
+
+    fn timing(&mut self, py: Python<'_>, opening: bool) -> PyResult<&PondResponse> {
+        if opening {
+            self.sync_delays(py)?;
         }
         self.sync_locks(py)?;
         Ok(&self.inner)
@@ -108,7 +115,8 @@ impl Response {
     }
 
     fn delay(&mut self, py: Python<'_>, fallback: f64) -> PyResult<f64> {
-        Ok(self.timing(py)?.delay(fallback))
+        self.sync_delays(py)?;
+        Ok(self.inner.delay(fallback))
     }
 
     fn record_lock(&mut self, py: Python<'_>, offset: [f64; 2], hit: bool) -> PyResult<()> {
@@ -328,7 +336,7 @@ impl Motion {
             .as_ref()
             .map(|d| d.try_borrow_mut(py))
             .transpose()?;
-        let response = device.as_mut().map(|d| d.timing(py)).transpose()?;
+        let response = device.as_mut().map(|d| d.timing(py, opening)).transpose()?;
         self.inner
             .forecast_time(response, dt, speed, opening)
             .map_err(error)
@@ -347,33 +355,61 @@ impl Motion {
             .as_ref()
             .map(|d| d.try_borrow_mut(py))
             .transpose()?;
-        let response = device.as_mut().map(|d| d.timing(py)).transpose()?;
+        let response = device.as_mut().map(|d| d.timing(py, true)).transpose()?;
         self.inner
             .carry(response, velocity.into(), swimming_s, dt, max_lead)
             .map_err(error)
     }
 
+    fn _lost(&mut self) {
+        self.inner.track(None, [0.; 2]);
+        self.last = None;
+    }
+
+    // Receive the already-validated observation fields directly. Attribute
+    // lookup and allocating a reticle-state String dominated stationary frames.
+    #[allow(clippy::too_many_arguments)]
     fn _track(
         &mut self,
-        py: Python<'_>,
-        obs: Option<Py<PyAny>>,
+        obs: Py<PyAny>,
         shift: XY,
+        frame_id: i64,
+        captured_at: f64,
+        track_epoch: i64,
+        fish_xy: XY,
+        reticle_xy: XY,
+        trial: Option<&Bound<'_, PyAny>>,
+        min_speed: f64,
+        max_lead: f64,
     ) -> PyResult<Option<(XY, f64, Option<XY>)>> {
-        let current = obs
-            .as_ref()
-            .map(|o| o.extract::<Observation>(py))
-            .transpose()?
-            .map(Into::into);
-        let step = self.inner.track(current, shift.into());
-        self.last = if self.inner.last.is_some() { obs } else { None };
-        Ok(step.map(|s| (s.origin.into(), s.dt, s.patrol_velocity.map(Into::into))))
+        let current = petit_game::FlickObservation {
+            frame_id,
+            captured_at,
+            track_epoch,
+            fish_xy: fish_xy.into(),
+            reticle_xy: reticle_xy.into(),
+            association_valid: true,
+            red: false,
+        };
+        let step = self.inner.track(Some(current), shift.into());
+        self.last = Some(obs);
+        let Some(step) = step else { return Ok(None) };
+        if let Some(trial) = trial {
+            self.advance_step(trial, step, min_speed, max_lead)?;
+            Ok(None)
+        } else {
+            Ok(Some((
+                step.origin.into(),
+                step.dt,
+                step.patrol_velocity.map(Into::into),
+            )))
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature=(trial,origin,current,dt,*,min_speed,max_lead,patrol_velocity=None,opening=false))]
     fn advance(
         &mut self,
-        py: Python<'_>,
         trial: &Bound<'_, PyAny>,
         origin: XY,
         current: XY,
@@ -390,29 +426,48 @@ impl Motion {
             patrol_velocity: patrol_velocity.map(Into::into),
             opening,
         };
-        let pending_at =
-            if dt > POND_MAX_INTERVAL && self.device.is_some() && self.inner.first_at.is_some() {
-                let pending = trial.getattr(pyo3::intern!(py, "pending"))?;
-                if pending.is_none() {
-                    None
-                } else {
-                    Some(
-                        pending
-                            .getattr("before")?
-                            .getattr("captured_at")?
-                            .extract()?,
-                    )
-                }
-            } else {
+        self.advance_step(trial, step, min_speed, max_lead)
+    }
+}
+
+impl Motion {
+    fn advance_step(
+        &mut self,
+        trial: &Bound<'_, PyAny>,
+        step: PondStep,
+        min_speed: f64,
+        max_lead: f64,
+    ) -> PyResult<()> {
+        let py = trial.py();
+        let pending_at = if step.dt > POND_MAX_INTERVAL
+            && self.device.is_some()
+            && self.inner.first_at.is_some()
+        {
+            let pending = trial.getattr(pyo3::intern!(py, "pending"))?;
+            if pending.is_none() {
                 None
-            };
+            } else {
+                Some(
+                    pending
+                        .getattr("before")?
+                        .getattr("captured_at")?
+                        .extract()?,
+                )
+            }
+        } else {
+            None
+        };
         let mut device = self
             .device
             .as_ref()
             .map(|d| d.try_borrow_mut(py))
             .transpose()?;
-        let response = if pending_at.is_some() {
-            device.as_mut().map(|d| d.timing(py)).transpose()?
+        let response = if let Some(d) = &mut device
+            && pending_at.is_some()
+            && pending_at == self.inner.first_at
+        {
+            d.sync_delays(py)?;
+            Some(&d.inner)
         } else {
             None
         };
@@ -427,16 +482,10 @@ impl Motion {
             uncertain,
             ..Default::default()
         };
-        let response = if let Some(device) = &mut device {
-            if opening {
-                Some(device.timing(py)?)
-            } else {
-                device.sync_locks(py)?;
-                Some(&device.inner)
-            }
-        } else {
-            None
-        };
+        let response = device
+            .as_mut()
+            .map(|d| d.timing(py, step.opening))
+            .transpose()?;
         self.inner
             .project(movement, &calibration, size.into(), max_lead, response)
             .map_err(error)

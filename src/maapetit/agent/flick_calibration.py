@@ -214,10 +214,12 @@ class PondMotion(_native._PondMotion, _PondFields):
     def observe(
         self, trial: FlickTrial, obs: FlickObservation | None, shift: XY, *, min_speed: float, max_lead: float,
     ) -> None:
-        if obs is not None and obs.reticle_state not in ("hit", "miss"):
-            obs = None
-        step = self._track(obs, shift)
-        if step is not None and obs is not None:
+        if obs is None or not obs.association_valid or obs.reticle_state not in ("hit", "miss"):
+            self._lost()
+            return
+        step = self._track(obs, shift, obs.frame_id, obs.captured_at, obs.track_epoch, obs.fish_xy, obs.reticle_xy,
+                           trial if type(self) is PondMotion else None, min_speed, max_lead)
+        if step is not None:
             # ReleaseMotion overrides advance to apply its water-mask limit.
             origin, dt, initial_velocity = step
             self.advance(trial, origin, obs.fish_xy, dt, min_speed=min_speed, max_lead=max_lead,
