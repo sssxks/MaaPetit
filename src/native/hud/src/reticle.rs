@@ -2,6 +2,8 @@
 
 use std::f64::consts::PI;
 
+mod scale;
+
 #[cfg(target_arch = "aarch64")]
 mod color;
 #[cfg(target_arch = "aarch64")]
@@ -46,8 +48,6 @@ impl Template {
         let width = scaled(30);
         let height = scaled(36);
         let mut weights = Vec::with_capacity(width * height);
-        let mut sum = 0;
-        let mut squares = 0;
         for row in 0..height {
             let y = ((row as f64 + 0.5) * 36.0 / height as f64 - 0.5).max(0.0);
             let top = y as usize;
@@ -63,10 +63,18 @@ impl Template {
                 let value = (10.0 * (sample(top) * (1.0 - dy) + sample((top + 1).min(35)) * dy))
                     .round() as u8;
                 weights.push(value);
-                sum += u32::from(value);
-                squares += u32::from(value).pow(2);
             }
         }
+        Self::from_weights(scale, weights)
+    }
+
+    fn from_weights(scale: f64, weights: Vec<u8>) -> Self {
+        let scaled = |n: usize| (n as f64 * scale).round_ties_even() as usize;
+        let width = scaled(30);
+        let height = scaled(36);
+        assert_eq!(weights.len(), width * height);
+        let sum: u32 = weights.iter().copied().map(u32::from).sum();
+        let squares: u32 = weights.iter().map(|&v| u32::from(v).pow(2)).sum();
         let mean = f64::from(sum) / weights.len() as f64;
         Self {
             width,
@@ -122,6 +130,7 @@ impl Template {
 
 pub struct Detector {
     templates: Vec<Template>,
+    desktop: bool,
     gaussian: [f32; 21],
     directions: [(f64, f64); 72],
     highpass: Vec<u8>,
@@ -195,13 +204,33 @@ impl Detector {
             let pattern = raw.map(|v| v.saturating_add(5).div_euclid(11).min(15));
             templates.extend(SCALES.map(|scale| Template::new(&pattern, scale)));
         }
+        Some(Self::build(templates, false))
+    }
+
+    /// Reference desktop templates retain their original precision and
+    /// match faint edges while the zoom is in progress.
+    pub fn desktop(miss: &[u8], hit: &[u8]) -> Option<Self> {
+        let mut templates = Vec::with_capacity(2 * SCALES.len());
+        for raw in [miss, hit] {
+            let raw = raw.try_into().ok()?;
+            templates.extend(SCALES.map(|scale| {
+                let width = (30. * scale).round_ties_even() as usize;
+                let height = (36. * scale).round_ties_even() as usize;
+                Template::from_weights(scale, scale::resize(raw, width, height))
+            }));
+        }
+        Some(Self::build(templates, true))
+    }
+
+    fn build(templates: Vec<Template>, desktop: bool) -> Self {
         let gaussian = std::array::from_fn(|i| {
             let x = i as f64 - 10.0;
             (-x * x / 12.5).exp() as f32
         });
         let sum: f32 = gaussian.iter().sum();
-        Some(Self {
+        Self {
             templates,
+            desktop,
             gaussian: gaussian.map(|v| v / sum),
             directions: std::array::from_fn(|i| {
                 let angle = i as f64 * PI / 36.0;
@@ -213,7 +242,7 @@ impl Detector {
             blurred: vec![0.0; W * H / 4],
             ring: vec![0.0; W * H],
             red: vec![false; W * H],
-        })
+        }
     }
 
     /// White proposal first, then red fallbacks in scan order. Invalid frame lengths yield no proposals.
@@ -324,30 +353,58 @@ impl Detector {
     }
 
     fn white_candidate(&self, pixels: &[[u8; 4]]) -> Option<Candidate> {
+        if self.desktop {
+            self.white_peak::<true>(pixels)
+        } else {
+            self.white_peak::<false>(pixels)
+        }
+    }
+
+    fn white_peak<const DESKTOP: bool>(&self, pixels: &[[u8; 4]]) -> Option<Candidate> {
         let hp = &self.highpass;
         let mut best = None;
         // During zoom the center icon is often still translucent, even
         // when the dashed perimeter is already visible.
-        let mut score = 0.48;
+        let mut score = if DESKTOP { 0.56 } else { 0.48 };
+        let minimum = if DESKTOP { 8 } else { 24 };
         for y in TOP..H - 21 {
-            // Only centers 7..=13 pixels to the right of a bright sample
-            // can pass the left-edge test. Overlapping windows must still
-            // visit each center exactly once and in the original tie order.
+            // The desktop marker can lose its left edge over a shadow.
+            // Seed those windows from the right (6..=12 px away); touch
+            // searches from the left (7..=13 px). Visit overlaps only once.
             let mut next = 18;
             let line = &hp[y * W..(y + 1) * W];
             #[cfg(target_arch = "x86_64")]
-            let edges = x86::edges(line);
+            let edges = x86::edges(line, minimum);
             #[cfg(not(target_arch = "x86_64"))]
-            let edges = (5..W - 25).filter(|&x| line[x] >= 24);
+            let edges = (0..W).filter(|&x| line[x] >= minimum);
             for edge in edges {
-                let end = (edge + 14).min(W - 18);
-                for x in next.max(edge + 7)..end {
+                let start = if !DESKTOP {
+                    edge + 7
+                } else {
+                    edge.saturating_sub(12)
+                };
+                let end = (start + 7).min(W - 18);
+                for x in next.max(start)..end {
                     let i = y * W + x;
-                    if hp[i] > 20
-                        || !hp[i + 6..i + 13].iter().any(|&v| v >= 24)
-                        || !(10..=17).any(|k| hp[i - k * W] >= 24)
-                    {
+                    if hp[i] > 20 {
                         continue;
+                    }
+                    if !DESKTOP {
+                        if !hp[i + 6..i + 13].iter().any(|&v| v >= 24)
+                            || !(10..=17).any(|k| hp[i - k * W] >= 24)
+                        {
+                            continue;
+                        }
+                    } else {
+                        let top = (10..=17).map(|k| hp[i - k * W]).max().unwrap();
+                        if top < minimum {
+                            continue;
+                        }
+                        let left = hp[i - 13..i - 6].iter().copied().max().unwrap();
+                        let right = hp[i + 6..i + 13].iter().copied().max().unwrap();
+                        if u16::from(left) + u16::from(right) + u16::from(top) < 72 {
+                            continue;
+                        }
                     }
                     #[cfg(target_arch = "x86_64")]
                     let scores = x86::scores(&self.templates, hp, i);
@@ -360,7 +417,7 @@ impl Detector {
                         }
                     }
                 }
-                next = end;
+                next = next.max(end);
             }
         }
         let (i, template) = best?;

@@ -262,20 +262,18 @@ fn interior(line: &mut [u8; W], white: &[u32; W], a: &[f32; HALF], b: &[f32; HAL
 }
 
 // Collect bright pixels once per row. Drain low bits first to retain
-// left-to-right tie order, excluding the same margins as the scalar scan.
-pub(super) fn edges(line: &[u8]) -> impl Iterator<Item = usize> {
-    let mut masks = if is_x86_feature_detected!("avx2") {
+// left-to-right tie order. Candidate windows clip both margins.
+pub(super) fn edges(line: &[u8], minimum: u8) -> impl Iterator<Item = usize> {
+    let masks = if is_x86_feature_detected!("avx2") {
         // SAFETY: runtime check above.
-        unsafe { bright(line) }
+        unsafe { bright(line, minimum) }
     } else {
         let mut masks = [0u32; W / 32];
         for (i, &v) in line.iter().enumerate() {
-            masks[i / 32] |= u32::from(v >= 24) << (i % 32);
+            masks[i / 32] |= u32::from(v >= minimum) << (i % 32);
         }
         masks
     };
-    masks[0] &= u32::MAX << 5;
-    masks[W / 32 - 1] &= u32::MAX >> 25;
     masks.into_iter().enumerate().flat_map(|(i, mut mask)| {
         std::iter::from_fn(move || {
             if mask == 0 {
@@ -289,14 +287,14 @@ pub(super) fn edges(line: &[u8]) -> impl Iterator<Item = usize> {
 }
 
 #[target_feature(enable = "avx2")]
-fn bright(line: &[u8]) -> [u32; W / 32] {
+fn bright(line: &[u8], minimum: u8) -> [u32; W / 32] {
     let mut masks = [0; W / 32];
     for (mask, chunk) in masks.iter_mut().zip(line.as_chunks::<32>().0) {
         // SAFETY: load exactly one 32-byte chunk.
         let v = unsafe { _mm256_loadu_si256(chunk.as_ptr().cast()) };
         *mask = _mm256_movemask_epi8(_mm256_cmpeq_epi8(
             v,
-            _mm256_max_epu8(v, _mm256_set1_epi8(24)),
+            _mm256_max_epu8(v, _mm256_set1_epi8(minimum as i8)),
         )) as u32;
     }
     masks
@@ -307,10 +305,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sparse_scans_preserve_thresholds_margins_and_order() {
+    fn sparse_scans_preserve_thresholds_and_order() {
         for offset in 0..64 {
-            let row: [u8; W] = std::array::from_fn(|i| [0, 23, 24, 25, 255][(i + offset) % 5]);
-            assert!(edges(&row).eq((5..W - 25).filter(|&x| row[x] >= 24)));
+            let row: [u8; W] =
+                std::array::from_fn(|i| [0, 7, 8, 9, 23, 24, 25, 255][(i + offset) % 8]);
+            assert!(edges(&row, 8).eq((0..W).filter(|&x| row[x] >= 8)));
+            assert!(edges(&row, 24).eq((0..W).filter(|&x| row[x] >= 24)));
             let mut red = [false; 256];
             for i in [offset, offset + 64, offset + 128, 255] {
                 red[i] = true;

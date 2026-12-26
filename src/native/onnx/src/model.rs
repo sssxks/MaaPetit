@@ -157,7 +157,7 @@ impl Reticle {
             }
             Ok(image.into_raw())
         };
-        let rings = ReticleDetector::new(
+        let rings = ReticleDetector::desktop(
             &pattern("cast_bobber_miss.png")?,
             &pattern("cast_bobber_hit.png")?,
         )
