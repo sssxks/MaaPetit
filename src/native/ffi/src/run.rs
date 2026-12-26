@@ -134,7 +134,7 @@ pub unsafe extern "C" fn maapetit_run_request_v1(p: *const Session) -> i32 {
     let Some(s) = (unsafe { p.as_ref() }) else {
         return -1;
     };
-    match s.task.request() {
+    match s.request() {
         Request::Scan => 0,
         Request::Aim => 1,
         Request::Bite => 2,
@@ -146,8 +146,22 @@ pub unsafe extern "C" fn maapetit_run_request_v1(p: *const Session) -> i32 {
 
 fn encode(input: Input) -> [i32; 8] {
     let (code, delay) = match input {
-        Input::Move { from, to, lease_ms } => {
-            return [8, 0, from[0], from[1], to[0], to[1], lease_ms, 0];
+        Input::Move {
+            from,
+            to,
+            lease_ms,
+            tracking,
+        } => {
+            return [
+                8,
+                0,
+                from[0],
+                from[1],
+                to[0],
+                to[1],
+                lease_ms,
+                i32::from(tracking),
+            ];
         }
         Input::Delay(ms) => (0, ms),
         Input::Swipe(g) => {
@@ -196,7 +210,7 @@ pub unsafe extern "C" fn maapetit_run_frame_v1(
     // SAFETY: caller grants exclusive access to a live handle.
     let s = unsafe { &mut *p };
     let ready = flags & 1 != 0;
-    let command = match s.task.request() {
+    let command = match s.request() {
         Request::Scan => {
             if bytes != 1280 * 576 * 4
                 || len != 320 * 192

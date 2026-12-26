@@ -322,7 +322,8 @@ public final class CoastalRun extends Instrumentation {
             long begin = SystemClock.elapsedRealtimeNanos();
             if (scan != null) {
                 flags = scan.core().hud();
-                var observation = models.scan(scan.core(), mask, previous == NativeRun.Input.MOVE);
+                var observation = models.scan(scan.core(), mask,
+                        previous == NativeRun.Input.MOVE && !task.tracking());
                 map = observation.mask();
                 fast = observation.fast();
                 scene = observation.detection();
@@ -354,7 +355,8 @@ public final class CoastalRun extends Instrumentation {
                             " resultMs=" + (end-t.start())/1_000_000 +
                             " deliveredMs=" + (end-t.delivered())/1_000_000 +
                             " queuedMs=" + (begin-scan.read())/1_000_000 +
-                            " prefetched=" + scan.prefetched() + " fast=" + fast + task.motion(input));
+                            " prefetched=" + scan.prefetched() + " fast=" + fast +
+                            " tracking=" + task.tracking() + task.motion(input));
                 }
             }
             if (timings && request == NativeRun.Request.AIM) {

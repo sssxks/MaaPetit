@@ -1,4 +1,7 @@
 //! Game-specific coordinates and timing for the touch layout.
+mod approach;
+
+use approach::{Approach, Step};
 use petit_hud::{Gesture, Terrain};
 use petit_task::{CastObservation, Command, Gear, PierEdge, Request, Run, Scan, Shore};
 
@@ -8,6 +11,7 @@ pub struct Session {
     walk_start: Option<(u64, Option<f32>)>,
     stick: Option<[i32; 2]>,
     press: Option<u64>,
+    approach: Option<Approach>,
     continuous: bool,
 }
 
@@ -21,6 +25,7 @@ impl Session {
             walk_start: None,
             stick: None,
             press: None,
+            approach: None,
             continuous: false,
         }
     }
@@ -29,6 +34,13 @@ impl Session {
         Self {
             continuous: true,
             ..Self::new(task)
+        }
+    }
+
+    pub fn request(&self) -> Request {
+        match self.task.request() {
+            Request::Aim if self.approach.is_some() => Request::Scan,
+            request => request,
         }
     }
 
@@ -51,6 +63,7 @@ impl Session {
                 from: g.from,
                 to,
                 lease_ms: 900,
+                tracking: self.approach.is_some() || self.task.confirming_target(),
             };
         }
         self.stick = None;
@@ -135,6 +148,9 @@ impl Session {
         } else {
             Gear::Ready
         };
+        if self.approach.is_some() {
+            return self.position(now, gear, shore.filter(|_| pier.is_none()), mask, fish);
+        }
         let command = self.task.scan_with_pier(
             now,
             Scan {
@@ -145,12 +161,71 @@ impl Session {
             },
             pier,
         )?;
+        let command = match command {
+            Command::Face(point) if self.continuous => {
+                self.walk_start = None;
+                self.approach = Some(Approach::new(now, point));
+                return self.position(now, gear, shore.filter(|_| pier.is_none()), mask, fish);
+            }
+            Command::Settle
+                if self.continuous && gear == Gear::Ready && self.task.confirming_target() =>
+            {
+                // Renew the current pointer for one full-resolution verification
+                // instead of braking on a single low-resolution observation.
+                if let Some([x, y]) = self.stick {
+                    Command::Walk([(x - 440) as f32, (y - 780) as f32], false)
+                } else {
+                    Command::Wait
+                }
+            }
+            // A short course correction can be reconsidered next frame.
+            // A genuine collision still needs an independent new gesture.
+            Command::Walk(dir, true) if self.continuous && !stalled => Command::Walk(dir, false),
+            other => other,
+        };
         self.walk_start = match command {
             Command::Walk(..) if sample => Some((now, distance)),
             Command::Walk(..) => baseline,
             _ => None,
         };
         Some(command)
+    }
+
+    fn position(
+        &mut self,
+        now: u64,
+        gear: Gear,
+        shore: Option<Shore>,
+        mask: &[u8],
+        fish: &[[f32; 2]],
+    ) -> Option<Command> {
+        let step = match (gear, shore) {
+            (Gear::Ready, Some(shore)) => {
+                self.approach
+                    .as_mut()?
+                    .advance(now, shore, petit_hud::reachable_fish(mask, fish))
+            }
+            _ => Step::Lost,
+        };
+        if let Step::Walk(direction) = step {
+            return Some(Command::Walk(direction, false));
+        }
+        self.approach = None;
+        if matches!(step, Step::Ready) {
+            // Release the stick before the fresh, stationary aim frame.
+            return Some(Command::Wait);
+        }
+        // Finish the pending face command with a negative observation.
+        // The task owns resumption and interruption, even on target loss.
+        self.task.frame(
+            now,
+            CastObservation {
+                ready: gear != Gear::Unavailable,
+                ..Default::default()
+            },
+            false,
+            0,
+        )
     }
 }
 
@@ -162,6 +237,7 @@ pub enum Input {
         from: [i32; 2],
         to: [i32; 2],
         lease_ms: i32,
+        tracking: bool,
     },
     Aim(u32),
     Adjust(u32),
@@ -282,7 +358,43 @@ mod tests {
     }
 
     #[test]
-    fn movement_samples_span_time_and_first_sighting_brakes_before_aim() {
+    fn verify_in_motion_until_a_close_cast_or_target_loss() {
+        let pixels = vec![0; 1280 * 576 * 4];
+        let mut mask = vec![0; 320 * 192];
+        mask[..320 * 84].fill(1);
+        let mut s = Session::continuous(Run::island());
+        let scan = |s: &mut Session, now, fish: &[[f32; 2]]| {
+            assert_eq!(s.request(), Request::Scan);
+            let cmd = s.scan(now, true, &pixels, &mask, fish).unwrap();
+            s.input(cmd)
+        };
+        assert!(matches!(
+            scan(&mut s, 0, &[]),
+            Input::Move {
+                tracking: false,
+                ..
+            }
+        ));
+        for (t, x) in [(40, 355.), (80, 370.), (120, 382.)] {
+            assert!(matches!(
+                scan(&mut s, t, &[[x, 190.]]),
+                Input::Move { tracking: true, .. }
+            ));
+        }
+        assert!(matches!(scan(&mut s, 250, &[]), Input::Delay(_)));
+        assert_eq!(s.request(), Request::Scan);
+        assert_eq!(s.task.report().attempts, 0);
+        assert!(matches!(
+            scan(&mut s, 600, &[]),
+            Input::Move {
+                tracking: false,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn movement_samples_span_time_and_recovery_needs_a_new_gesture() {
         let mut session = Session::continuous(Run::new(Mode::Patrol, 0));
         let pixels = vec![0; 1280 * 576 * 4];
         let mut mask = vec![0; 320 * 192];
@@ -298,6 +410,11 @@ mod tests {
         assert!(matches!(scan(980, &[]), Input::Swipe(_)));
         let fish = [[640., 240.]];
         assert!(matches!(scan(2100, fish.as_slice()), Input::Delay(_)));
-        assert!(matches!(scan(2600, fish.as_slice()), Input::Swipe(_)));
+        assert!(matches!(
+            scan(2200, fish.as_slice()),
+            Input::Move { tracking: true, .. }
+        ));
+        assert!(matches!(scan(2400, fish.as_slice()), Input::Delay(_)));
+        assert_eq!(session.request(), Request::Aim);
     }
 }

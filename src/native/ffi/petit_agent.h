@@ -143,7 +143,8 @@ int32_t maapetit_run_validate_patrol_v1(uint32_t casts, uint32_t seconds);
 petit_run *maapetit_run_patrol_v1(uint64_t now, uint32_t casts, uint32_t seconds);
 /* v2 opts into at most 0..8 equipped-food taps. v1 never consumes food. */
 int32_t maapetit_run_validate_patrol_v2(uint32_t casts, uint32_t seconds, uint32_t meals);
-/* v3 adds INPUT_MOVE: [code, 0, x, y, end_x, end_y, lease_ms, 0].
+/* v3 adds INPUT_MOVE: [code, 0, x, y, end_x, end_y, lease_ms, tracking].
+ * With tracking=1 use a full-resolution detector on the next scan.
  * Renew the same pointer, cancel on expiry and release before any other command. */
 petit_run *maapetit_run_patrol_v3(uint64_t now, uint32_t casts, uint32_t seconds, uint32_t meals);
 /* One direction until interrupted or unable to proceed. Uses equipped food automatically. */

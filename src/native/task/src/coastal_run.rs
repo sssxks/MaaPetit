@@ -301,15 +301,22 @@ impl Run {
         }
     }
 
-    pub fn select_target(&self, candidates: impl Iterator<Item = [f32; 2]>) -> Option<[f32; 2]> {
-        let lock = match &self.phase {
-            Phase::Reacquire { lock, .. } => lock,
+    fn sightings(&self) -> Option<&TargetLock> {
+        match &self.phase {
+            Phase::Reacquire { lock, .. } => Some(lock),
             Phase::Searching | Phase::AfterLanding { .. } => {
-                self.stationary.as_ref().unwrap_or(self.patrol.sightings())
+                Some(self.stationary.as_ref().unwrap_or(self.patrol.sightings()))
             }
-            _ => return None,
-        };
-        lock.select(candidates.map(|p| (p, p)))
+            _ => None,
+        }
+    }
+
+    pub fn confirming_target(&self) -> bool {
+        self.sightings().is_some_and(TargetLock::pending)
+    }
+
+    pub fn select_target(&self, candidates: impl Iterator<Item = [f32; 2]>) -> Option<[f32; 2]> {
+        self.sightings()?.select(candidates.map(|p| (p, p)))
     }
 
     pub fn scan(&mut self, now: u64, scan: Scan) -> Option<Command> {

@@ -88,6 +88,8 @@ final class NativeRun implements AutoCloseable {
         return Input.values()[out[0]];
     }
 
+    boolean tracking() { return out[0] == Input.MOVE.ordinal() && out[7] == 1; }
+
     String motion(Input input) {
         return input == Input.MOVE || input == Input.SWIPE
                 ? " delta=" + (out[4] - out[2]) + "," + (out[5] - out[3]) + " settleMs=" + out[1]
