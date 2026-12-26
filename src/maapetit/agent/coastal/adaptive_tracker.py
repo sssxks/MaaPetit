@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Literal, cast
 
 import numpy as np
 
+from maapetit._native import ReticleControl
 from maapetit.agent.adaptive_flick import AdaptiveProfile
 from maapetit.agent.img_types import Frame
 from maapetit.agent.pond_patrol import PondPatrol
@@ -770,8 +771,7 @@ class CoastalAdaptiveTracker:
             if isinstance(trial, FlickTrial)
             else self._reticle_samples
         )
-        significant = max(6.0, 0.2 * max(abs(ex), abs(ey)))
-        return min(sx if abs(ex) >= significant else 2, sy if abs(ey) >= significant else 2)
+        return ReticleControl.direct_confidence((ex, ey), (sx, sy))
 
     def direct_fraction(self, ex: float, ey: float) -> float:
         confidence = self.direct_confidence(ex, ey)

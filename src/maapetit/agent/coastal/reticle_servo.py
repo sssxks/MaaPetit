@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 import cv2
 
-from maapetit._native import ReticleCalibration, split_reticle_move as _split_reticle_move
+from maapetit._native import ReticleCalibration, ReticleControl, split_reticle_move as _split_reticle_move
 from maapetit.agent.adaptive_flick import (
     AdaptiveProfile,
     AxisResponse,
@@ -272,13 +272,17 @@ class _ReticleServo:
         gaps = int((remaining - _CAST_DIRECT_SETTLE_S) / _CAST_CHUNK_GAP_S)
         self.chunk_budget = float(max(1, min(_CAST_MAX_CHUNKS, 1 + gaps)))
 
+    def _control(self) -> ReticleControl:
+        samples = (
+            (self.trial.confidence(0), self.trial.confidence(1))
+            if self.trial else self._tracker._reticle_samples
+        )
+        return ReticleControl(
+            (self.gain_x, self.gain_y), samples, self.calibrated, self.flick, int(self.chunk_budget),
+        )
+
     def limits(self, x: int, y: int) -> tuple[int, int]:
-        def limit(axis: int, base: int, gain: float, chunk: int) -> int:
-            confidence = self.trial.confidence(axis) if self.trial else self._tracker._reticle_samples[axis]
-            if confidence and self.flick:
-                base = round(base * max(1.0, gain / 3.2))
-            return int(min(base, chunk * self.chunk_budget))
-        return limit(0, x, self.gain_x, 460), limit(1, y, self.gain_y, 260)
+        return self._control().limits(x, y)
 
     def passive_x(self, ret: CastReticle, dy: int) -> float:
         if not self.trial:
@@ -328,66 +332,13 @@ class _ReticleServo:
                     return adjusted
             scale = max(1.0, abs(dx) / (460 * self.chunk_budget), abs(dy) / (260 * self.chunk_budget))
             return round(dx / scale), round(dy / scale)
-        if direct and dist > _CAST_DIRECT_MIN_DISTANCE:
-            # Use one feedback interval, even if the vertical input needs splitting.
-            # Budget more chunks only after observing the relevant axes. Keep the
-            # single-input limits separate from the total travel budget.
-            dx, dy = ex * self.gain_x, ey * self.gain_y
-            fraction = self._tracker.direct_fraction(ex, ey)
-            # Launching a flick from dry land (`red`) across an elevated bank can drop
-            # the camera ~80px mid-flight; keep slight undershoot so it lands on water.
-            if ret.state == "red":
-                fraction = min(fraction, 0.82)
-            # On high-sensitivity devices retain a margin while reversing overshoot.
-            if self._tracker.flick_overran:
-                fraction = min(fraction, 0.90)
-            budget = (4, 7, 10)[self._tracker.direct_confidence(ex, ey)]
-            max_dx, max_dy = self.limits(budget * 460, budget * 260)
-            limit = max(abs(dx) / max_dx, abs(dy) / max_dy)
-            if limit > 1.0:
-                fraction = min(fraction, 1.0 / limit)
-            sent_y = round(dy * fraction)
-            sent_x = round((ex * fraction - self.passive_x(ret, sent_y)) * self.gain_x)
-            return max(-max_dx, min(max_dx, sent_x)), sent_y
-
-        # Coarse-to-fine approach: take brisk steps while far (>150 px), then smoothly
-        # brake into fine micro-steps as the reticle nears the fish so it settles near
-        # center instead of overshooting past the fish onto the seaward side.
-        # On dry land (`red`) the reticle cannot lock onto a fish anyway, so keep full
-        # recovery speed across all distances to pull it back onto water rapidly.
-        if ret.state == "red":
-            if dist > 150.0:
-                scale_boost, max_dx, max_dy = 0.92, 460, 250
-            elif dist > 75.0:
-                scale_boost, max_dx, max_dy = 0.88, 380, 240
-            else:
-                scale_boost, max_dx, max_dy = 0.85, 260, 200
-        elif dist > 150.0:
-            scale_boost = 0.85
-            max_dx = 320
-            max_dy = 210
-        elif dist > 75.0:
-            scale_boost = 0.68
-            max_dx = 260
-            max_dy = 180
-        else:
-            scale_boost = 0.85 if center else 0.55
-            max_dx = 160
-            max_dy = 125
-        if not self.calibrated:
-            scale_boost = min(scale_boost, 0.78)
-            max_dx = min(max_dx, 360)
-        max_dx, max_dy = self.limits(max_dx, max_dy)
-        min_step_err = 3.0 if ret.state == "red" else 5.0
-
-        def bounded(error: float, gain: float, cap: int) -> int:
-            delta = round(error * gain)
-            if not delta and abs(error) >= min_step_err:
-                delta = 1 if error > 0 else -1
-            return max(-cap, min(cap, delta))
-
-        dy = bounded(ey * scale_boost, self.gain_y, max_dy)
-        return bounded(ex * scale_boost - self.passive_x(ret, dy), self.gain_x, max_dx), dy
+        perspective = None
+        if self.trial and all(axis.weight for axis in self.trial.frozen):
+            relative_x = (ret.cx + aim_x) / (2 * self.trial.frame_w) - 0.5
+            perspective = (relative_x, self._vertical_scale, self._base_y, self.trial.frozen[0].coupling)
+        return self._control().approach(
+            (ex, ey), dist, ret.state == "red", center, self._tracker.flick_overran if direct else None, perspective,
+        )
 
     def probe_move(self, ret: CastReticle, phase: _MicroProbing) -> tuple[int, int]:
         off_x, off_y = _MICRO_SWEEP_OFFSETS[phase.step - 1]

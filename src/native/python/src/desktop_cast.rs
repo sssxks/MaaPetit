@@ -182,7 +182,67 @@ fn split_reticle_move(
     Ok(reticle_chunks([dx, dy], limits).map(Into::into).collect())
 }
 
+#[pyclass(name = "ReticleControl", module = "maapetit._native")]
+struct Control(petit_game::ReticleControl);
+
+#[pymethods]
+impl Control {
+    #[new]
+    fn new(
+        gains: (f64, f64),
+        confidence: (u8, u8),
+        calibrated: bool,
+        flick: bool,
+        chunks: u8,
+    ) -> Self {
+        Self(petit_game::ReticleControl {
+            gains: gains.into(),
+            confidence: confidence.into(),
+            calibrated,
+            flick,
+            chunks,
+        })
+    }
+
+    #[staticmethod]
+    fn direct_confidence(error: (f64, f64), confidence: (u8, u8)) -> u8 {
+        petit_game::ReticleControl::direct_confidence(error.into(), confidence.into())
+    }
+
+    fn limits(&self, x: i32, y: i32) -> (i32, i32) {
+        self.0.limits([x, y]).into()
+    }
+
+    #[pyo3(signature = (error, distance, red, center, direct_overrun, perspective))]
+    fn approach(
+        &self,
+        error: (f64, f64),
+        distance: f64,
+        red: bool,
+        center: bool,
+        direct_overrun: Option<bool>,
+        perspective: Option<(f64, f64, f64, f64)>,
+    ) -> (i32, i32) {
+        use petit_game::Correction;
+        let correction = match direct_overrun {
+            Some(overran) if distance > 75. => Correction::Direct { overran },
+            _ if center => Correction::Center,
+            _ => Correction::Track,
+        };
+        let passive = |dy: i32| match perspective {
+            Some((relative_x, vertical_scale, gain, coupling)) if dy != 0 => {
+                coupling * (relative_x * f64::from(dy) * vertical_scale / gain)
+            }
+            _ => 0.,
+        };
+        self.0
+            .approach(error.into(), distance, red, correction, passive)
+            .into()
+    }
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<Control>()?;
     m.add_class::<Calibration>()?;
     m.add_function(wrap_pyfunction!(split_reticle_move, m)?)?;
     m.add_class::<FishingTarget>()?;
