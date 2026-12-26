@@ -24,6 +24,7 @@ final class PatrolTrace implements AutoCloseable {
     private final File directory;
     private Ring active = new Ring(), spare = new Ring();
     private Thread writer;
+    private NativeRun.Request phase;
     private String outcome = "interrupted";
 
     void finished(String status) { outcome = status; }
@@ -90,10 +91,13 @@ final class PatrolTrace implements AutoCloseable {
 
     void sample(long ms, NativeRun.Request request, NativeRun.Input input, int flags, NativeRun task,
                 int[] pixels, byte[] mask, CoastalModels.Detection scene) throws org.json.JSONException {
-        if (ms < next && input != NativeRun.Input.STOP && input != NativeRun.Input.SWIPE
-                && input != NativeRun.Input.RELEASE) return;
+        // A 24 s bite wait would evict the entire aim sequence at 4 Hz.
+        // Keep up to twelve observations of the bobber and every phase change.
+        if (phase == request && ms < next && input != NativeRun.Input.STOP
+                && input != NativeRun.Input.SWIPE && input != NativeRun.Input.RELEASE) return;
         long start = SystemClock.elapsedRealtimeNanos();
-        next = ms + INTERVAL_MS;
+        phase = request;
+        next = ms + (request == NativeRun.Request.BITE ? 2000 : INTERVAL_MS);
         active.take().set(pixels, mask, ms + " " + request + " " + input + " flags=" + flags
                 + task.motion(input) + (scene == null ? "" : " " + scene.json()));
         long elapsed = SystemClock.elapsedRealtimeNanos() - start;
@@ -103,12 +107,20 @@ final class PatrolTrace implements AutoCloseable {
     }
 
     /** Hand over one complete ring. A busy writer can only drop a diagnostic. */
-    void unconfirmed(CatchSheet sheet) {
+    void landing(int sample, String name, CatchSheet sheet) {
+        if (name == null || sample == 1 || sample % 20 == 0) {
+            save(name == null ? "unconfirmed" : "caught " + name, sheet);
+        }
+    }
+
+    void retracted() { save("retracted", null); }
+
+    private void save(String reason, CatchSheet sheet) {
         if (writer != null && writer.isAlive()) {
             skipped++;
             return;
         }
-        var toast = sheet.snapshot();
+        var toast = sheet != null ? sheet.snapshot() : null;
         var full = active;
         active = spare;
         active.cursor = active.size = 0;
@@ -116,9 +128,9 @@ final class PatrolTrace implements AutoCloseable {
         writer = new Thread(() -> {
             Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
             try {
-                store(full, toast);
+                store(full, toast, reason, false);
             } finally {
-                toast.recycle();
+                if (toast != null) toast.recycle();
             }
         }, "CoastalTrace");
         writer.start();
@@ -127,26 +139,26 @@ final class PatrolTrace implements AutoCloseable {
     private File oldest() {
         File oldest = null;
         for (int i = 0; i < SLOTS; i++) {
-            var file = new File(directory, "miss-" + i + ".zip");
+            var file = new File(directory, "event-" + i + ".zip");
             if (!file.exists()) return file;
             if (oldest == null || file.lastModified() < oldest.lastModified()) oldest = file;
         }
         return oldest;
     }
 
-    /** Eight misses, one last stop, one temporary file. Enforce the bound before writing. */
-    private void store(Ring ring, Bitmap toast) {
+    /** Eight events, one last stop, one temporary file. Enforce the bound before writing. */
+    private void store(Ring ring, Bitmap toast, String reason, boolean terminal) {
         long start = SystemClock.elapsedRealtimeNanos(), cpu = Debug.threadCpuTimeNanos();
         File temp = new File(directory, "pending.zip");
         try {
             Files.createDirectories(directory.toPath());
-            File target = toast != null ? oldest() : new File(directory, "end.zip");
+            File target = terminal ? new File(directory, "end.zip") : oldest();
             try (var stream = new FileOutputStream(temp);
                  var zip = new ZipOutputStream(new BufferedOutputStream(new Limited(stream)))) {
                 zip.setLevel(1);
                 ring.encode(zip);
                 zip.putNextEntry(new ZipEntry("outcome.txt"));
-                zip.write((toast == null ? outcome : "unconfirmed").getBytes(StandardCharsets.UTF_8));
+                zip.write(reason.getBytes(StandardCharsets.UTF_8));
                 if (toast != null) {
                     zip.putNextEntry(new ZipEntry("toast.png"));
                     if (!toast.compress(Bitmap.CompressFormat.PNG, 100, zip)) throw new IOException("Trace PNG");
@@ -189,6 +201,6 @@ final class PatrolTrace implements AutoCloseable {
 
     @Override public void close() throws InterruptedException {
         if (writer != null) writer.join();
-        if (active.size > 0) store(active, null);
+        if (active.size > 0) store(active, null, outcome, true);
     }
 }
