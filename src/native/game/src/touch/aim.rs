@@ -46,9 +46,27 @@ impl Default for Aim {
 }
 
 impl Aim {
-    fn observe(&mut self, at: u64, since: u64, fish: &[Center], error: Option<Center>) -> bool {
+    fn observe(
+        &mut self,
+        at: u64,
+        since: u64,
+        fish: &[Center],
+        error: Option<Center>,
+        hit: bool,
+    ) -> bool {
         if let Some(pending) = &self.pending {
-            if !pending.visible(since, error) {
+            // The ring can turn solid before camera follow has finished.
+            // Release on this frame only if the remaining drag and swim
+            // still leave the shadow inside the central hit window.
+            let aligned = hit
+                && since >= 75
+                && error.is_some()
+                && pending.error.iter().enumerate().all(|(i, &offset)| {
+                    let horizon = (at.saturating_sub(pending.at).min(300) + 100) as f64;
+                    (offset - pending.response[i] + self.velocity[i] * horizon).abs()
+                        <= [30., 55.][i]
+                });
+            if !aligned && !pending.visible(since, error) {
                 return false;
             }
             // Estimate swimming from the change in relative position *after*
@@ -134,7 +152,10 @@ impl Session {
         }
         let at = now.saturating_sub(age);
         let error = ring.and_then(|r| aim_offset(r, fish));
-        if !self.aim.observe(at, since.saturating_sub(age), fish, error) {
+        if !self
+            .aim
+            .observe(at, since.saturating_sub(age), fish, error, hit)
+        {
             return Some(Input::Delay(0));
         }
         let obs = CastObservation {
@@ -202,6 +223,17 @@ mod tests {
         );
         assert_eq!(
             s.aim(743, 280, 70, true, Some([684., 266.]), &[[673., 228.]]),
+            Some(Input::Release)
+        );
+    }
+
+    #[test]
+    fn release_an_incoming_solid_hit_without_waiting_for_camera_follow() {
+        let mut s = held();
+        let first = s.aim(432, 432, 70, false, Some([550., 240.]), &[[620., 291.]]);
+        assert!(matches!(first, Some(Input::Drag(..))));
+        assert_eq!(
+            s.aim(624, 182, 67, true, Some([592., 260.]), &[[620., 292.]]),
             Some(Input::Release)
         );
     }
