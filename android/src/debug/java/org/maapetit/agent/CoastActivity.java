@@ -19,27 +19,15 @@ public final class CoastActivity extends Activity {
     private Button connect;
     private View actions;
 
-    private enum Mode {
-        PROBE("probe", R.string.last_probe),
-        CAST("cast", R.string.last_cast),
-        PATROL("patrol", R.string.last_patrol);
-
-        final String argument;
-        final int label;
-
-        Mode(String argument, int label) {
-            this.argument = argument;
-            this.label = label;
-        }
-
-        static int lastLabel(SharedPreferences prefs) {
-            String saved = prefs.getString("mode", null);
-            if (saved == null) return prefs.getBoolean("cast", false) ? CAST.label : PROBE.label;
-            for (Mode mode : values()) {
-                if (mode.argument.equals(saved)) return mode.label;
-            }
-            return R.string.last_unknown;
-        }
+    private static int lastLabel(SharedPreferences prefs) {
+        String saved = prefs.getString("mode", null);
+        if (saved == null) return prefs.getBoolean("cast", false) ? R.string.last_cast : R.string.last_probe;
+        return switch (saved) {
+            case "probe" -> R.string.last_probe;
+            case "cast" -> R.string.last_cast;
+            case "patrol" -> R.string.last_patrol;
+            default -> R.string.last_unknown;
+        };
     }
 
     private final Shizuku.OnBinderReceivedListener connected = this::refresh;
@@ -63,7 +51,7 @@ public final class CoastActivity extends Activity {
                 Shizuku.requestPermission(1);
             }
         });
-        findViewById(R.id.patrol).setOnClickListener(v -> begin(Mode.PATROL));
+        findViewById(R.id.patrol).setOnClickListener(v -> begin(GameTask.PATROL));
         Shizuku.addBinderReceivedListenerSticky(connected);
         Shizuku.addBinderDeadListener(disconnected);
         Shizuku.addRequestPermissionResultListener(permission);
@@ -78,11 +66,11 @@ public final class CoastActivity extends Activity {
         var menu = new PopupMenu(this, anchor);
         if (actions.getVisibility() == View.VISIBLE) {
             menu.getMenu().add(R.string.probe).setOnMenuItemClickListener(item -> {
-                begin(Mode.PROBE);
+                begin(GameTask.PROBE);
                 return true;
             });
             menu.getMenu().add(R.string.cast).setOnMenuItemClickListener(item -> {
-                begin(Mode.CAST);
+                begin(GameTask.CAST);
                 return true;
             });
         }
@@ -112,37 +100,22 @@ public final class CoastActivity extends Activity {
         if (stamp > 0) {
             String time = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
                     .format(new Date(stamp));
-            label.setText(getString(Mode.lastLabel(prefs), time));
+            label.setText(getString(lastLabel(prefs), time));
         }
         TextView result = findViewById(R.id.result);
         result.setText(prefs.getString("last", getString(R.string.empty)));
     }
 
-    private void begin(Mode mode) {
-        Intent game = getPackageManager().getLaunchIntentForPackage("com.HoYoverse.Planet");
-        if (game == null || !Shizuku.pingBinder()) {
-            showStatus(R.string.no_game);
-            return;
-        }
+    private void begin(GameTask task) {
         try {
-            // Shizuku 13.6 on HyperOS 3 crashes before a UserService constructor
-            // runs. Use the server's process API for this fixed command only.
-            var server = moe.shizuku.server.IShizukuService.Stub.asInterface(Shizuku.getBinder());
             // A failed shell launch must not leave an old catch on screen as the new result.
             if (!getSharedPreferences("coastal", MODE_PRIVATE).edit()
-                    .putLong("time", System.currentTimeMillis()).putString("mode", mode.argument)
+                    .putLong("time", System.currentTimeMillis()).putString("mode", task.mode)
                     .putString("last", getString(R.string.interrupted)).commit()) {
                 showStatus(R.string.launch_failed);
                 return;
             }
-            startActivity(game);
-            // Instrumentation restarts this app. Its UiAutomation connection is
-            // owned by am, so am must outlive the launcher's binder connection.
-            String options = mode == Mode.PATROL ? " -e route island" : "";
-            String command = "/system/bin/am instrument -w -e mode " + mode.argument + options
-                    + " -e source launcher org.maapetit.flower.preview/org.maapetit.agent.CoastalRun"
-                    + " </dev/null >/dev/null 2>&1 &";
-            server.newProcess(new String[]{"/system/bin/sh", "-c", command}, null, null);
+            task.launch(this);
         } catch (RemoteException | RuntimeException error) {
             showStatus(R.string.launch_failed);
             android.util.Log.e("MaaPetit", "Launch failed", error);
