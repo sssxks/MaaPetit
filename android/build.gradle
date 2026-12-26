@@ -13,8 +13,17 @@ def compiledFish = []
 if (petitModels.present) {
     if (lookupModels.present || providers.gradleProperty('fishModel').present || providers.gradleProperty('searchModel').present)
         throw new GradleException('petitModels already supplies both fish models')
-    for (key in ['fish_det', 'fish_search']) {
-        def inputModel = new File(file(petitModels.get()), key + '.onnx')
+    def directory = file(petitModels.get())
+    def fishKeys = ['fish_det', 'fish_search']
+    def precompiled = fishKeys.any { new File(directory, it + '.petit').isFile() }
+    for (key in fishKeys) {
+        if (precompiled) {
+            def model = new File(directory, key + '.petit')
+            if (!model.isFile()) throw new GradleException("Missing $model")
+            compiledFish.add(model)
+            continue
+        }
+        def inputModel = new File(directory, key + '.onnx')
         def artifact = layout.buildDirectory.file('generated/petit/' + key + '.petit').get().asFile
         compiledFish.add(tasks.register("compile_${key}", Exec) {
             inputs.file inputModel
@@ -161,7 +170,7 @@ def coastalModels = tasks.register('coastalModels', Sync) {
         rename { compiledShore ? 'coastal_seg.petit' : 'coastal_seg.onnx' }
     }
     if (petitModels.present) {
-        compiledFish.each { task -> from task }
+        compiledFish.each { model -> from model }
     } else if (lookupModels.present) {
         def directory = file(lookupModels.get())
         for (name in ['fish_det.onnx', 'fish_search.onnx']) {
