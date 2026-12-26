@@ -1,15 +1,15 @@
 """Fish-relative, per-device flick response. All positions are recognition pixels."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field
 import json
 import math
 import os
 from pathlib import Path
-from statistics import median
 import tempfile
 from typing import Literal, cast
 
+from maapetit import _native
 from maapetit.paths import app_root
 from maapetit.agent.pond_response import PondResponse
 
@@ -19,16 +19,14 @@ _CACHE_VERSION = 5
 _ADAPTIVE_VERSION = 4
 ADAPTIVE_GAIN_MAX = 40.0
 GainPair = tuple[float | None, float | None]
-_Y_SHAPE = -0.55
-_X_COUPLING = 0.5
 
 
 def normalized_z(y_norm: float) -> float:
-    return 0.5 - min(1.0, max(0.0, y_norm))
+    return _native.flick_normalized_z(y_norm)
 
 
 def plan_z(start_y: float, aim_y: float, frame_h: float) -> float:
-    return normalized_z((start_y + aim_y) / (2 * frame_h))
+    return _native.flick_plan_z(start_y, aim_y, frame_h)
 
 
 @dataclass(frozen=True)
@@ -70,7 +68,13 @@ class Sample:
 
     @property
     def quality(self) -> float:
-        return self.expected ** 2 / (self.expected ** 2 + self.sigma ** 2)
+        return _native.flick_quality(self.expected, self.sigma)
+
+    def _state(self) -> _native._WeightedSample:
+        # Six-pond LightSample overrides quality without changing the dataclass fields.
+        quality = None if type(self) is Sample else self.quality
+        return (self.u, self.d, self.z, self.expected, self.sigma, self.direct,
+                self.frame_span, self.perspective), quality
 
 
 @dataclass
@@ -89,92 +93,32 @@ class Axis:
     # ridge scale in pixels²/count² and permits a joint PSD check.
     x_second: float = 0.0
 
+    def _state(self) -> _native._FlickAxis:
+        return (self.weight, self.weight_sq, self.az, self.azz, self.b, self.bz,
+                self.residual_scale, self.accepted_casts, self.x_second)
+
     @property
     def coupling(self) -> float:
-        if not self.x_second:
-            return _X_COUPLING
-        mean = self.az / self.weight
-        spread = max(0.0, self.azz - mean * self.az)
-        prior = self.x_second / (12 * self.accepted_casts)
-        # Centering eliminates the unpenalized device response. The ridge
-        # damps the correction to the prior when p and u are collinear.
-        delta = (self.bz - mean * self.b - _X_COUPLING * spread) / (spread + prior)
-        return min(2.5, max(-0.5, _X_COUPLING + delta))
+        return _native.flick_coupling(self._state())
 
     @property
     def effective(self) -> float:
-        return self.weight ** 2 / self.weight_sq if self.weight_sq else 0.0
+        return _native.flick_effective(self._state())
 
     def predict(self, z: float) -> tuple[float, float]:
-        if not self.weight:
-            return 1 / 3.2, math.inf
-        mean = self.az / self.weight
-        center = self.b / self.weight
-        spread = max(0.0, self.azz - mean * self.az)
-        if self.x_second:
-            bx = center - self.coupling * mean
-            leverage = mean ** 2 / (spread + self.x_second / (12 * self.accepted_casts))
-            return bx, self.residual_scale * math.sqrt(1 / self.weight + leverage)
-        dz = z - mean
-        # Ridge is one observation of uniform height variance, in normalized
-        # units. Prediction leverage damps extrapolation outside the data.
-        unit = self.weight / self.accepted_casts
-        information = spread + unit / 12
-        leverage = unit * dz * dz / information
-        # At the observed mean, b(mean)=b(0)*(1+k*mean). Preserve
-        # b(mean) exactly, even with only one observed height.
-        prior_slope = _Y_SHAPE * center / (1 + _Y_SHAPE * mean)
-        slope = (self.bz - mean * self.b + unit / 12 * prior_slope) / information
-        response = center + slope * dz / math.sqrt(1 + leverage)
-        uncertainty = self.residual_scale * math.sqrt(1 / self.weight + leverage)
-        return (response if response > 0 else center), uncertainty
+        return _native.flick_predict(self._state(), z)
 
     def confidence(self, z: float) -> int:
-        prediction, error = self.predict(z)
-        if self.effective < 2 or self.weight < 1 or error > prediction / 4:
-            return 0
-        return 2 if self.effective >= 3 and self.weight >= 2 and error < prediction / 10 else 1
+        return _native.flick_confidence(self._state(), z)
 
     def update(self, sample: Sample, z: float, *, horizontal: bool = False) -> float:
-        pred, uncertainty = self.predict(z)
-        if horizontal:
-            z = sample.perspective / sample.u
-            pred += self.coupling * z
-        value = sample.d / sample.u
-        noise = sample.sigma / abs(sample.u)
-        residual = abs(value - pred) if self.weight else noise
-        scale = math.hypot(max(noise, self.residual_scale), uncertainty) if self.weight else noise
-        # Standard normal Huber tuning (95% efficiency). Never reject a
-        # correction just because it differs from the current sensitivity.
-        huber = min(1.0, 1.345 * scale / residual) if residual and self.effective >= 2 else 1.0
-        # Weighted forward regression: u² / (u² + u_ref²). Convert both
-        # measurement resolution and frame extent to counts using the frozen
-        # response. Their geometric mean places the knee midway on a log
-        # scale, independent of DPI. A single long command contributes <= 1.
-        travel_sq = sample.expected ** 2
-        leverage = travel_sq / (travel_sq + sample.frame_span * sample.sigma)
-        w = sample.quality * huber * leverage
-        if horizontal:
-            self.x_second += w * value * value
-        self.weight += w
-        self.weight_sq += w * w
-        self.az += w * z
-        self.azz += w * z * z
-        self.b += w * value
-        self.bz += w * value * z
-        self.residual_scale += w / self.weight * (max(noise, residual * huber) - self.residual_scale)
-        self.accepted_casts += 1
-        return w
+        updated, weight = _native.flick_update(self._state(), sample._state(), z, horizontal)
+        (self.weight, self.weight_sq, self.az, self.azz, self.b, self.bz,
+         self.residual_scale, self.accepted_casts, self.x_second) = updated
+        return weight
 
     def rescaled(self, ratio: float) -> Axis:
-        # Keep one observation worth of old shape. Scale both moments of
-        # the weights consistently, gating confidence on total mass too.
-        f = 1 / max(1.0, self.weight)
-        # p/u and D/u scale together under a DPI change, so c_xy is invariant.
-        r = ratio if self.x_second else 1.0
-        return Axis(self.weight * f, self.weight_sq * f * f, self.az * f * r, self.azz * f * r * r,
-                    self.b * f * ratio, self.bz * f * ratio * r, self.residual_scale * ratio,
-                    self.accepted_casts, self.x_second * f * r * r)
+        return Axis(*_native.flick_rescaled(self._state(), ratio))
 
     @classmethod
     def decode(cls, data: object, vertical: bool) -> Axis:
@@ -190,32 +134,8 @@ class Axis:
             raise ValueError
         obj = cls(*(float(values[k]) for k in ("weight", "weight_sq", "az", "azz", "b", "bz", "residual_scale")),
                   accepted_casts=count, x_second=float(values["x_second"]))
-        w = obj.weight
-        if (obj.accepted_casts < 1
-                or not 0 < w <= obj.accepted_casts or not 0 < obj.weight_sq <= w
-                or not 1 - 1e-10 <= obj.effective <= obj.accepted_casts * (1 + 1e-10)
-                or obj.azz < 0 or obj.az ** 2 > w * obj.azz * (1 + 1e-12)
-                or obj.residual_scale <= 0):
+        if not 0 < count < 2**64 or not _native.flick_valid(obj._state(), vertical):
             raise ValueError
-        if vertical:
-            if obj.x_second or obj.azz > w / 4 or obj.b <= 0 or abs(obj.bz) > obj.b * (0.5 + 1e-12):
-                raise ValueError
-        else:
-            spread = obj.azz - obj.az ** 2 / w
-            variance = obj.x_second - obj.b ** 2 / w
-            cov = obj.bz - obj.az * obj.b / w
-            if (obj.x_second <= 0 or not all(map(math.isfinite, (spread, variance, cov, obj.azz * obj.x_second)))
-                    or variance < -1e-12 * obj.x_second
-                    or cov ** 2 > max(0.0, spread * variance) + 1e-12 * obj.azz * obj.x_second
-                    or obj.predict(0)[0] <= 0):
-                raise ValueError
-        if (math.isclose(obj.az * obj.az, w * obj.azz, rel_tol=1e-12)
-                and not math.isclose(obj.bz, obj.b * (obj.az / w), rel_tol=1e-10, abs_tol=1e-14 * obj.b)):
-            raise ValueError
-        for z in (-0.5, 0.0, 0.5):
-            pred, err = obj.predict(z)
-            if not all(math.isfinite(v) for v in (pred, err, 1 / pred, 1280 * pred, 1280 / pred)):
-                raise ValueError
         return obj
 
 
@@ -225,38 +145,18 @@ class FlickChangeDetector:
     evidence: list[tuple[float, float, int]] = field(default_factory=list)
     candidate: Axis | None = None
 
+    def _state(self) -> _native._FlickDetector:
+        return self.evidence, self.candidate._state() if self.candidate is not None else None
+
+    def _restore(self, state: _native._FlickDetector) -> None:
+        evidence, candidate = state
+        self.evidence[:] = evidence
+        self.candidate = Axis(*candidate) if candidate is not None else None
+
     def observe(self, axis: Axis, sample: Sample, z: float, success: bool) -> str:
-        if axis.effective < 2:
-            return "cold"
-        pred, err = axis.predict(z)
-        measured = (sample.d - axis.coupling * sample.perspective) / sample.u
-        if measured <= 0:
-            return "suspect"
-        q = math.log(measured / pred)
-        tolerance = 3 * math.hypot(sample.sigma / abs(sample.u), err, axis.residual_scale) / pred
-        if self.candidate is not None:
-            proposed, _ = self.candidate.predict(z)
-            if success and abs(math.log(measured / proposed)) <= tolerance and abs(q) > tolerance:
-                return "confirmed"
-            if not success and abs(math.log(measured / proposed)) <= tolerance:
-                return "candidate"
-            self.candidate = None
-        if abs(q) <= tolerance:
-            self.evidence.clear()
-            return "stable"
-        if self.evidence and abs(q - median(e[0] for e in self.evidence)) > tolerance:
-            self.evidence.clear()
-        self.evidence.append((q, sample.z, sample.u))
-        del self.evidence[:-6]
-        heights = [e[1] for e in self.evidence]
-        # A local bias (even if approached from both directions) cannot
-        # establish a global change. Require coverage beyond tracking jitter.
-        directions = {u > 0 for _, _, u in self.evidence}
-        if len(heights) >= 3 and len(directions) == 2 and max(heights) - min(heights) >= 0.1:
-            self.candidate = axis.rescaled(math.exp(median(e[0] for e in self.evidence)))
-            self.evidence.clear()
-            return "candidate"
-        return "suspect"
+        change, state = _native.flick_observe(self._state(), axis._state(), sample._state(), z, success)
+        self._restore(state)
+        return change
 
 
 class FlickModel:
@@ -264,30 +164,24 @@ class FlickModel:
         self.axes = [x or Axis(), y or Axis()]
         self.detectors = [FlickChangeDetector(), FlickChangeDetector()]
 
+    def _state(self) -> tuple[list[_native._FlickAxis], list[_native._FlickDetector]]:
+        return [a._state() for a in self.axes], [d._state() for d in self.detectors]
+
     def snapshot(self) -> FlickTrial:
-        return FlickTrial(tuple(replace(d.candidate or a) for a, d in zip(self.axes, self.detectors)),
-                          tuple(bool(d.evidence or d.candidate) for d in self.detectors))
+        frozen, uncertain = _native.flick_snapshot(*self._state())
+        return FlickTrial(tuple(Axis(*a) for a in frozen), tuple(uncertain))
 
     def commit(self, trial: FlickTrial, success: bool) -> list[str]:
         reports = []
-        for i, sample in enumerate(trial.best):
-            if sample is None:
+        for i, report in enumerate(_native.flick_commit(*self._state(), trial._samples(), success)):
+            if report is None:
                 continue
-            axis, detector = self.axes[i], self.detectors[i]
-            z = sample.z if i else 0.0
-            state = detector.observe(axis, sample, z, success)
-            if state == "confirmed" and detector.candidate is not None:
-                axis = self.axes[i] = detector.candidate
-                detector.candidate = None
-            w = 0.0
-            if success and state != "candidate":
-                updated = replace(axis)
-                w = updated.update(sample, z, horizontal=i == 0)
-                if updated.predict(z)[0] > 0:
-                    self.axes[i] = updated
-                else:
-                    w = 0.0
-            reports.append(f"{'XY'[i]} {state} w={w:.4f} N_eff={axis.effective:.2f}")
+            change, weight, effective, updated, detector = report
+            self.detectors[i]._restore(detector)
+            # StableModel detects a committed fit by axis identity.
+            if updated is not None:
+                self.axes[i] = Axis(*updated)
+            reports.append(f"{'XY'[i]} {change} w={weight:.4f} N_eff={effective:.2f}")
         return reports
 
 
@@ -455,16 +349,18 @@ class FlickTrial:
     z: float = 0.0
     pond_motion: PondMotion | None = None
 
+    def _samples(self) -> list[_native._WeightedSample | None]:
+        return [s._state() if s is not None else None for s in self.best]
+
     def perspective(self, start_x: float, aim_x: float, dy: int, scale: float) -> float:
-        if not dy or not all(axis.weight for axis in self.frozen):
-            return 0.0
-        return ((start_x + aim_x) / (2 * self.frame_w) - 0.5) * dy * scale / self.gain(1)
+        return _native.flick_perspective([a._state() for a in self.frozen], start_x, aim_x,
+                                         dy, scale, self.frame_w, self.z)
 
     def gain(self, axis: int) -> float:
-        return 1 / self.frozen[axis].predict(self.z if axis else 0.0)[0]
+        return _native.flick_gain(self.frozen[axis]._state(), bool(axis), self.z)
 
     def confidence(self, axis: int) -> int:
-        return 0 if self.uncertain[axis] else self.frozen[axis].confidence(self.z if axis else 0.0)
+        return _native.flick_trial_confidence(self.frozen[axis]._state(), bool(axis), self.z, self.uncertain[axis])
 
     def settle(self, after: FlickObservation | None, reason: str = "") -> str:
         m, self.pending = self.pending, None
@@ -475,34 +371,23 @@ class FlickTrial:
         origin = f"r={a.reticle_xy} f={a.fish_xy} sent={m.sent}"
         if reason or after is None:
             return f"{origin} 跳过：{reason or '无同帧鱼影'}"
+        skip, measurements = _native.flick_settle([axis._state() for axis in self.frozen], self._samples(), m, after)
+        if skip:
+            return f"{origin} 跳过：{skip}"
         dt = after.captured_at - a.captured_at
-        if (not a.association_valid or not after.association_valid or a.track_epoch != after.track_epoch
-                or dt <= 0 or after.frame_id <= a.frame_id):
-            return f"{origin} 跳过：匹配歧义或目标不连续"
-        if a.reticle_state == "red" or after.reticle_state == "red" or m.probing or m.retry:
-            return f"{origin} 跳过：红圈/微扫/重试"
         z = plan_z(a.reticle_xy[1], m.aim_y, m.frame_h)
         details = [f"r={a.reticle_xy}->{after.reticle_xy} f={a.fish_xy}->{after.fish_xy} "
                    f"sent={m.sent} dt={dt:.3f} z={z:.4f}"]
-        for i, u in enumerate(m.sent):
-            if not u:
+        for i, measurement in enumerate(measurements):
+            if measurement is None:
                 continue
-            scale = m.vertical_scale if i else 1.0
-            d = ((after.reticle_xy[i] - after.fish_xy[i]) - (a.reticle_xy[i] - a.fish_xy[i])) / scale
-            # Four independent coordinate readings. Include only speed known
-            # before the move, never estimate swimming from this same pair.
-            sigma = math.hypot(2.0, m.speed[i] * dt) / scale
-            p = m.perspective if not i and m.sent[1] else 0.0
-            sample = Sample(u, d, z, m.expected[i] / scale, sigma, m.direct, m.frame_h / scale, p)
-            pred = u * self.frozen[i].predict(z if i else 0.0)[0]
-            passive = self.frozen[i].coupling * p
-            pred += passive
+            fields, pred, valid, selected = measurement
+            sample = Sample(*fields)
+            d = sample.d
             details.append(f"{'XY'[i]} pred={pred:.2f} D={d:.2f} residual={d-pred:.2f} quality={sample.quality:.4f}")
-            if (d - passive) * u <= 0 or not math.isfinite(d) or not sample.quality:
+            if not valid:
                 details.append("无有效同向响应")
-                continue
-            old = self.best[i]
-            if old is None or (sample.direct, sample.quality) > (old.direct, old.quality):
+            if selected:
                 self.best[i] = sample
         return " ".join(details)
 
