@@ -132,4 +132,3 @@ OrtStatus *RegisterCustomOps(OrtSessionOptions *options, const OrtApiBase *base)
 __attribute__((destructor)) static void unload(void) {
     if (domain) runtime->ReleaseCustomOpDomain(domain);
 }
-

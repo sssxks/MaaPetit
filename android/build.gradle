@@ -8,6 +8,12 @@ def ort = 'com.microsoft.onnxruntime:onnxruntime-android:1.22.0'
 def lookupModels = providers.gradleProperty('lookupModels')
 def lookupLibs = layout.buildDirectory.dir('generated/lookupLibs')
 
+def ndkClang = providers.environmentVariable('ANDROID_NDK_HOME').map { root ->
+    fileTree(new File(root, 'toolchains/llvm/prebuilt')) {
+        include '*/bin/clang', '*/bin/clang.exe'
+    }.singleFile
+}
+
 if (lookupModels.present) {
     if (providers.gradleProperty('fishModel').present || providers.gradleProperty('searchModel').present)
         throw new GradleException('lookupModels already supplies both fish models')
@@ -21,16 +27,13 @@ if (lookupModels.present) {
         dependsOn headers
         def src = file('src/debug/c/lookup.c')
         def library = lookupLibs.get().file('arm64-v8a/libpetit_lookup.so').asFile
+        inputs.file ndkClang
         inputs.file src
         inputs.files headers
         outputs.file library
         doFirst {
-            def root = providers.environmentVariable('ANDROID_NDK_HOME').get()
-            def clang = fileTree(new File(root, 'toolchains/llvm/prebuilt')) {
-                include '*/bin/clang', '*/bin/clang.exe'
-            }.singleFile
             library.parentFile.mkdirs()
-            commandLine clang, '--target=aarch64-linux-android28', '-O3', '-Wall', '-Werror',
+            commandLine ndkClang.get(), '--target=aarch64-linux-android28', '-O3', '-Wall', '-Werror',
                 '-shared', '-fPIC', '-Wl,-z,max-page-size=16384', '-Wl,-soname,libpetit_lookup.so',
                 "-I${headers.get().destinationDir}/headers", src, '-o', library
         }
@@ -43,12 +46,8 @@ tasks.register('buildAgent', Exec) {
     commandLine 'cargo', 'build', '--locked', '--release', '-p', 'petit-agent',
             '--target', 'aarch64-linux-android', '--target-dir', 'target'
     doFirst {
-        def root = providers.environmentVariable('ANDROID_NDK_HOME').orNull
-        if (!root) throw new GradleException('Set ANDROID_NDK_HOME to the unpacked NDK directory.')
-        def clang = fileTree(new File(root, 'toolchains/llvm/prebuilt')) {
-            include '*/bin/clang', '*/bin/clang.exe'
-        }.singleFile
-        environment 'CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER', clang.absolutePath
+        if (!ndkClang.present) throw new GradleException('Set ANDROID_NDK_HOME to the unpacked NDK directory.')
+        environment 'CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER', ndkClang.get().absolutePath
         environment 'CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS',
                 '-C link-arg=--target=aarch64-linux-android28 -C link-arg=-Wl,-z,max-page-size=16384 ' +
                 '-C link-arg=-Wl,-soname,libpetit_agent.so -C strip=symbols'
