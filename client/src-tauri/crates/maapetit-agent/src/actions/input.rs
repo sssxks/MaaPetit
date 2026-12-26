@@ -149,7 +149,6 @@ impl GameWindow {
 
     pub(super) fn connected(controller: &ControllerRef<'_>) -> Option<Self> {
         use windows::Win32::Foundation::HWND;
-        use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowTextW};
 
         #[derive(serde::Deserialize)]
         struct Info {
@@ -161,23 +160,29 @@ impl GameWindow {
         if info.hwnd == 0 {
             return None;
         }
+        window.class()?;
+        Some(window)
+    }
+
+    pub(super) fn class(&self) -> Option<String> {
+        use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowTextW};
         let mut buf = [0u16; 258];
         // SAFETY: both APIs validate the borrowed window handle and receive
         // the writable buffer and its length from the windows bindings.
-        let len = unsafe { GetClassNameW(window.0, &mut buf) };
+        let len = unsafe { GetClassNameW(self.0, &mut buf) };
         let class = String::from_utf16(&buf[..len as usize]).ok()?;
         if !matches!(class.as_str(), "UnityWndClass" | "UnrealWindow") {
             return None;
         }
         // SAFETY: same as GetClassNameW above.
-        let len = unsafe { GetWindowTextW(window.0, &mut buf) };
+        let len = unsafe { GetWindowTextW(self.0, &mut buf) };
         let title = String::from_utf16(&buf[..len as usize]).ok()?;
         let title = title.trim();
         (title == "星布谷地"
             || title
                 .strip_prefix("Petit")
                 .is_some_and(|rest| rest.trim_start() == "Planet"))
-        .then_some(window)
+        .then_some(class)
     }
 
     pub(super) fn active(&self) -> bool {
