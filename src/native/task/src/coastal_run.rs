@@ -70,7 +70,7 @@ pub struct Scan {
 
 enum Phase {
     Searching,
-    AfterLanding { since: u64 },
+    AfterLanding { until: u64 },
     Reacquire { lock: TargetLock, remaining: u8 },
     Fishing(Cast),
     Landing,
@@ -206,7 +206,9 @@ impl Run {
         {
             return false;
         }
-        self.phase = Phase::AfterLanding { since: now };
+        self.phase = Phase::AfterLanding {
+            until: now.saturating_add(3000),
+        };
         true
     }
 
@@ -369,8 +371,8 @@ impl Run {
         }
         // The toast can be readable while the landing animation still hides
         // the rod. Wait in place and ignore sightings until the selector returns.
-        if let Phase::AfterLanding { since } = self.phase {
-            if gear == Gear::Unavailable && now.saturating_sub(since) < 3000 {
+        if let Phase::AfterLanding { until } = self.phase {
+            if gear == Gear::Unavailable && now < until {
                 return Some(Command::Settle);
             }
             self.phase = Phase::Searching;
@@ -566,7 +568,13 @@ impl Run {
         };
         let command = self.finish_target(now, outcome)?;
         if matches!(self.phase, Phase::Searching) {
-            self.phase = Phase::AfterLanding { since: now };
+            // An escape can leave the line, then the escape bubble on
+            // screen for longer than a normal catch. Resume as soon as
+            // the selector returns, never tap through a missing HUD.
+            let grace = if name.is_some() { 3000 } else { 6000 };
+            self.phase = Phase::AfterLanding {
+                until: now.saturating_add(grace),
+            };
         }
         if let Some(name) = name {
             self.report.catches.push(name);
@@ -827,6 +835,26 @@ mod tests {
             Some(Command::Release)
         );
         assert_eq!(run.request(), Request::Evidence);
+    }
+
+    #[test]
+    fn after_an_unconfirmed_catch_the_selector_can_return_late() {
+        let mut run = Run::island();
+        face(&mut run, 0);
+        hook(&mut run, 1000);
+        assert_eq!(run.landed(7500, None), Some(Command::Settle));
+        let hidden = || Scan {
+            gear: Gear::Unavailable,
+            target: None,
+            shore: None,
+            stalled: false,
+        };
+        assert_eq!(run.scan(10554, hidden()), Some(Command::Settle));
+        assert_eq!(run.scan(13500, hidden()), Some(Command::Stop));
+        assert!(matches!(
+            run.summary(),
+            Some((End::Rod(Action::NotReady), _))
+        ));
     }
 
     #[test]
