@@ -206,6 +206,19 @@ fn dispatch(
         ),
         #[cfg(feature = "compiler")]
         Op::Calibration(layer) => layer.run(x.words(0), x.dims(0), out),
+        Op::Upsample2x => {
+            let channels = dims[3];
+            let grain = 16384
+                .max(n.div_ceil(frame.threads() * 4))
+                .next_multiple_of(channels);
+            frame.chunks(
+                &mut bytemuck::cast_slice_mut(out)[..n],
+                grain,
+                |offset, out, _| {
+                    kernels::upsample(x.bytes(0), x.dims(0), offset / channels, out);
+                },
+            );
+        }
         Op::Depthwise(c) => {
             let channels = dims[3];
             let grain = 8192

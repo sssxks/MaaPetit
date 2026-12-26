@@ -5,6 +5,8 @@ pub(crate) use depthwise::depthwise;
 mod float;
 mod lookup;
 mod movement;
+mod upsample;
+pub(crate) use upsample::upsample;
 
 pub use conv::Cpu;
 #[cfg(feature = "compiler")]

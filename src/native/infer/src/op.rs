@@ -189,6 +189,7 @@ pub(crate) enum Op {
     },
     Distribution(Box<Projection>),
     Depthwise(Box<Depthwise>),
+    Upsample2x,
     #[cfg(feature = "compiler")]
     #[serde(skip)]
     Calibration(Box<crate::compiler::Reference>),
@@ -219,6 +220,7 @@ impl Op {
             Self::Sample { .. } => "Sample",
             Self::Distribution(_) => "Distribution",
             Self::Depthwise(_) => "Depthwise3x3",
+            Self::Upsample2x => "Upsample2x",
             #[cfg(feature = "compiler")]
             Self::Calibration(_) => "Calibration",
         }
