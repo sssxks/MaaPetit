@@ -1,4 +1,4 @@
-//! Single-frame fishing cues on the 1280 × 576 mobile HUD.
+//! Fishing cues on the mobile BGRA and desktop BGR HUDs.
 
 type Pixel = [u8; 4];
 const WIDTH: usize = 1280;
@@ -122,15 +122,38 @@ pub fn exhausted(bgra: &[u8]) -> bool {
     })
 }
 
-fn gold([b, g, r, _]: Pixel) -> bool {
+fn gold<const N: usize>(pixel: [u8; N]) -> bool {
+    let [b, g, r] = [pixel[0], pixel[1], pixel[2]];
     r >= 205 && g >= 165 && r > g && r - g <= 58 && g.saturating_sub(b) >= 68
 }
 
-fn bronze([b, g, r, _]: Pixel) -> bool {
+fn bronze<const N: usize>(pixel: [u8; N]) -> bool {
+    let [b, g, r] = [pixel[0], pixel[1], pixel[2]];
     (82..=163).contains(&r) && (60..=138).contains(&g) && r > g && g > b
 }
 
+/// A reference-size, top-down BGR capture borrowed from the desktop controller.
+pub struct DesktopFishing<'a>(&'a [[u8; 3]]);
+
+impl<'a> DesktopFishing<'a> {
+    pub fn new(bgr: &'a [u8]) -> Option<Self> {
+        (bgr.len() == WIDTH * 720 * 3).then(|| Self(bgr.as_chunks::<3>().0))
+    }
+
+    pub fn bite(&self) -> bool {
+        hook(self.0, 40..660, &[21, 20, 18, 16, 23, 25, 27, 15])
+    }
+
+    pub fn red_line(&self) -> bool {
+        scan_line(self.0, 100..580)
+    }
+}
+
 fn bite(frame: &[Pixel]) -> bool {
+    hook(frame, 32..528, &[20, 18, 16, 14, 12, 22])
+}
+
+fn hook<const N: usize>(frame: &[[u8; N]], rows: std::ops::Range<usize>, sizes: &[usize]) -> bool {
     // Sample the eye, shank and bend of fishing/bite_icon.png, and the gold
     // negative space around them. Coordinates are relative to its 21 × 22 crop.
     const HOOK: [(usize, usize); 12] = [
@@ -159,15 +182,15 @@ fn bite(frame: &[Pixel]) -> bool {
         (1, 8),
         (1, 20),
     ];
-    // Project the desktop search bounds and scale range onto the mobile frame.
-    for y in 32..=528 - 12 {
+
+    for y in rows.start..=rows.end - 12 {
         for x in 80..=1200 - 12 {
             let origin = y * WIDTH + x;
             if !gold(frame[origin]) {
                 continue;
             }
-            for size in [20, 18, 16, 14, 12, 22] {
-                if x + size > 1200 || y + size > 528 {
+            for &size in sizes {
+                if x + size > 1200 || y + size > rows.end {
                     continue;
                 }
                 let sample = |(u, v): (usize, usize)| {
@@ -186,7 +209,8 @@ fn bite(frame: &[Pixel]) -> bool {
     false
 }
 
-fn danger([b, g, r, _]: Pixel) -> bool {
+fn danger<const N: usize>(pixel: [u8; N]) -> bool {
+    let [b, g, r] = [pixel[0], pixel[1], pixel[2]];
     // Desktop vivid, antialiased and cool water-blended HSV bands. Only
     // red and nearby magenta can pass, so skip general HSV conversion.
     if r < 140 || r.saturating_sub(g) < 48 {
@@ -210,22 +234,27 @@ fn danger([b, g, r, _]: Pixel) -> bool {
     }
 }
 
-fn ridge(frame: &[Pixel], index: usize, stride: usize) -> bool {
+fn ridge<const N: usize>(frame: &[[u8; N]], index: usize, stride: usize) -> bool {
     let center = frame[index];
     if !danger(center) {
         return false;
     }
-    let redness = |[b, g, r, _]: Pixel| i16::from(r) - i16::from(b.max(g));
+    let redness = |p: [u8; N]| i16::from(p[2]) - i16::from(p[0].max(p[1]));
     let limit = redness(center) - 28;
     redness(frame[index - 5 * stride]) <= limit && redness(frame[index + 5 * stride]) <= limit
 }
 
 fn red_line(frame: &[Pixel]) -> bool {
+    scan_line(frame, 80..464)
+}
+
+fn scan_line<const N: usize>(frame: &[[u8; N]], rows: std::ops::Range<usize>) -> bool {
     // Sweep both major axes. Pair ridge pixels 64 px apart and verify
     // support along the segment, tolerating AA and small gaps in the line.
-    for (major, minor, along, across) in
-        [(80..1200, 80..464, 1, WIDTH), (80..464, 80..1200, WIDTH, 1)]
-    {
+    for (major, minor, along, across) in [
+        (80..1200, rows.clone(), 1, WIDTH),
+        (rows, 80..1200, WIDTH, 1),
+    ] {
         for start in (major.start..major.end - 64).step_by(8) {
             let base = start * along;
             for a in minor.clone() {
@@ -248,8 +277,8 @@ fn red_line(frame: &[Pixel]) -> bool {
     false
 }
 
-fn supported(
-    frame: &[Pixel],
+fn supported<const N: usize>(
+    frame: &[[u8; N]],
     base: usize,
     along: usize,
     across: usize,

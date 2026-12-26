@@ -16,7 +16,9 @@ pub use catch::{
     BAND_LEN, Reader as CatchReader, TOAST_WIDTH, WIDE_BAND_LEN, bounds as catch_bounds,
 };
 pub use detection::{Fish, FishOutput, Label, fish as detect_fish, reticle as classify_reticle};
-pub use fishing::{Observation as FishingObservation, exhausted, observe as observe_fishing};
+pub use fishing::{
+    DesktopFishing, Observation as FishingObservation, exhausted, observe as observe_fishing,
+};
 pub use flower::{
     BOTTOM_SHADE_Y, DRAG_BOTTOM, DRAG_SIDE, DRAG_TOP, DragArea, HEADER_BOTTOM, clear_of_controls,
     drag_limits, occlusion, over_load_meter, pickup, reachable as can_reach_tile,
