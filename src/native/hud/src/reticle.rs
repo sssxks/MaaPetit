@@ -3,6 +3,8 @@
 use std::f64::consts::PI;
 
 #[cfg(target_arch = "aarch64")]
+mod color;
+#[cfg(target_arch = "aarch64")]
 mod dot;
 
 const W: usize = 1280;
@@ -212,7 +214,7 @@ impl Detector {
         out
     }
 
-    fn prepare(&mut self, pixels: &[[u8; 4]]) {
+    fn extract(&mut self, pixels: &[[u8; 4]]) {
         for (i, &[b, g, r, _]) in pixels.iter().enumerate() {
             let (x, y) = (i % W, i / W);
             let v = r.max(g).max(b);
@@ -234,6 +236,18 @@ impl Detector {
             }
             self.scratch[i] = (white * 100.0).round() as u32;
         }
+    }
+
+    fn prepare(&mut self, pixels: &[[u8; 4]]) {
+        #[cfg(target_arch = "aarch64")]
+        if std::arch::is_aarch64_feature_detected!("neon") {
+            // SAFETY: the running CPU advertises Advanced SIMD.
+            unsafe { color::extract(self, pixels) };
+        } else {
+            self.extract(pixels);
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        self.extract(pixels);
         blur(&self.small, &mut self.blurred, 1, &self.gaussian);
         blur(&self.blurred, &mut self.small, HALF, &self.gaussian);
         let neighbor = |i: usize, limit: usize| {
