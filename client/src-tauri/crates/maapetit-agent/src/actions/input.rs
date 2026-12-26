@@ -11,23 +11,31 @@ pub(super) fn run(context: &Context, f: impl FnOnce(&Session<'_>) -> bool) -> bo
     let Ok(tasker) = (unsafe { Tasker::from_raw(context.tasker_handle(), false) }) else {
         return false;
     };
-    let session = Session { tasker: &tasker };
-    !tasker.stopping() && f(&session) && !tasker.stopping()
+    let session = Session {
+        tasker: &tasker,
+        context,
+    };
+    !session.stopping() && f(&session) && !session.stopping()
 }
 
 pub(super) struct Session<'a> {
     pub(super) tasker: &'a Tasker,
+    pub(super) context: &'a Context,
 }
 
 impl Session<'_> {
-    pub(super) fn wait(&self, duration: Duration) -> bool {
-        wait(duration, || !self.tasker.stopping())
+    pub(super) fn stopping(&self) -> bool {
+        self.tasker.stopping()
     }
 
-    fn foreground(&self) -> Option<(ControllerRef<'_>, GameWindow)> {
+    pub(super) fn wait(&self, duration: Duration) -> bool {
+        wait(duration, || !self.stopping())
+    }
+
+    pub(super) fn foreground(&self) -> Option<(ControllerRef<'_>, GameWindow)> {
         let controller = self.tasker.controller()?;
         let window = GameWindow::foreground(&controller)?;
-        (!self.tasker.stopping()).then_some((controller, window))
+        (!self.stopping()).then_some((controller, window))
     }
 
     pub(super) fn click(&self, x: i32, y: i32) -> bool {
@@ -43,7 +51,7 @@ impl Session<'_> {
         let Some((controller, window)) = self.foreground() else {
             return false;
         };
-        let running = || window.active() && !self.tasker.stopping();
+        let running = || window.active() && !self.stopping();
         let key = match binding {
             Binding::Mouse(button) => {
                 let pulse = if duration.is_zero() {
@@ -75,7 +83,7 @@ impl Session<'_> {
 }
 
 #[cfg(windows)]
-fn mouse(button: Button, down: bool) -> bool {
+pub(super) fn mouse(button: Button, down: bool) -> bool {
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     let (press, release, data) = match button {
         Button::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, 0),
@@ -100,7 +108,7 @@ fn mouse(button: Button, down: bool) -> bool {
 }
 
 #[cfg(not(windows))]
-fn mouse(_: Button, _: bool) -> bool {
+pub(super) fn mouse(_: Button, _: bool) -> bool {
     false
 }
 
@@ -158,7 +166,7 @@ impl GameWindow {
         .then_some(window)
     }
 
-    fn active(&self) -> bool {
+    pub(super) fn active(&self) -> bool {
         // SAFETY: no arguments or ownership transfer.
         unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() == self.0 }
     }
@@ -166,14 +174,14 @@ impl GameWindow {
 
 // Do not send global inputs until the target window can be verified.
 #[cfg(not(windows))]
-struct GameWindow;
+pub(super) struct GameWindow;
 
 #[cfg(not(windows))]
 impl GameWindow {
     fn foreground(_: &ControllerRef<'_>) -> Option<Self> {
         None
     }
-    fn active(&self) -> bool {
+    pub(super) fn active(&self) -> bool {
         false
     }
 }

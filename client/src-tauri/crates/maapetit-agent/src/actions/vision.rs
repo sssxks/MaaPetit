@@ -1,0 +1,130 @@
+use super::input::Session;
+use maa_framework::{
+    buffer::MaaImageBuffer,
+    common::{RecognitionDetail, Rect},
+    sys,
+};
+use serde::{Deserialize, Serialize};
+
+/// A fresh controller capture. Keep Maa's BGR buffer alive while observers borrow it.
+pub(super) struct Frame<'a> {
+    session: &'a Session<'a>,
+    image: MaaImageBuffer,
+}
+
+impl Session<'_> {
+    pub(super) fn capture(&self) -> Option<Frame<'_>> {
+        if self.stopping() {
+            return None;
+        }
+        let controller = self.tasker.controller()?;
+        // SAFETY: the controller is borrowed from the callback's live tasker.
+        let job = unsafe { sys::MaaControllerPostScreencap(controller.raw()) };
+        if !controller.wait(job).succeeded() || self.stopping() {
+            return None;
+        }
+        // A failed capture must not hand back an earlier frame.
+        let image = controller.cached_image().ok()?;
+        const CV_8UC3: i32 = 16;
+        if image.image_type() != CV_8UC3 {
+            return None;
+        }
+        image.raw_data()?;
+        Some(Frame {
+            session: self,
+            image,
+        })
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub(super) struct TextHit {
+    pub(super) text: String,
+    #[serde(rename = "box")]
+    pub(super) rect: Rect,
+    pub(super) score: f64,
+}
+
+#[derive(Deserialize)]
+struct OcrResults {
+    all: Vec<TextHit>,
+    filtered: Vec<TextHit>,
+}
+
+impl Frame<'_> {
+    pub(super) fn width(&self) -> usize {
+        self.image.width() as usize
+    }
+
+    pub(super) fn height(&self) -> usize {
+        self.image.height() as usize
+    }
+
+    pub(super) fn bgr(&self) -> &[u8] {
+        self.image
+            .raw_data()
+            .expect("validated immutable BGR capture")
+    }
+
+    fn recognize(&self, algorithm: &str, params: impl Serialize) -> Option<RecognitionDetail> {
+        if self.session.stopping() {
+            return None;
+        }
+        let params = serde_json::to_string(&params).ok()?;
+        let result = self
+            .session
+            .context
+            .run_recognition_direct(algorithm, &params, &self.image)
+            .ok()?;
+        if self.session.stopping() {
+            return None;
+        }
+        result
+    }
+
+    /// Coordinates are in the captured frame, including the ROI offset.
+    pub(super) fn ocr(&self, roi: [i32; 4]) -> Option<Vec<TextHit>> {
+        #[derive(Serialize)]
+        struct Query {
+            roi: [i32; 4],
+            expected: [&'static str; 1],
+        }
+        let detail = self.recognize(
+            "OCR",
+            Query {
+                roi,
+                expected: [".*"],
+            },
+        )?;
+        let hits: OcrResults = serde_json::from_value(detail.detail).ok()?;
+        Some(if hits.filtered.is_empty() {
+            hits.all
+        } else {
+            hits.filtered
+        })
+    }
+
+    /// Use Maa's loaded image resources and OpenCV TM_CCOEFF_NORMED.
+    pub(super) fn find_template(&self, name: &str, roi: [i32; 4], threshold: f64) -> Option<Rect> {
+        #[derive(Serialize)]
+        struct Query<'a> {
+            template: &'a str,
+            roi: [i32; 4],
+            threshold: f64,
+            method: u8,
+        }
+        if !(0.0..=1.0).contains(&threshold) {
+            return None;
+        }
+        let detail = self.recognize(
+            "TemplateMatch",
+            Query {
+                template: name,
+                roi,
+                threshold,
+                method: 5,
+            },
+        )?;
+        detail.hit.then_some(detail.box_rect)
+    }
+}
