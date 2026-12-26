@@ -48,6 +48,8 @@ adb shell am instrument -w -e mode patrol $runner
 
 要单独测试路线，可运行 `adb shell am instrument -w -e mode survey -e seconds 30 $runner`。这会实际移动角色和转动镜头，需要装备鱼竿，允许零体力，沿用巡逻的受阻处理。必须指定 1 到 720 秒，不接受 `casts` 和 `meals`，不会抛竿或补给，不覆盖上次钓鱼报告。
 
+调试巡逻路径时，`-e traceShore yes` 会把分割结果写到测试日志的 `shoreMs` 行。第一项为启动后的毫秒数，第二项依次做 Base64 解码和 zlib 解压即可得到 320×192 单字节标签，0 为陆地，1 为海水，2 为码头。持续移动时每 250 毫秒最多采一次，转向或停步时保留当帧。默认关闭。
+
 单竿或巡逻命令加 `-e evidence yes` 会在核对渔获时保存获得提示的局部拼图。每次保存会覆盖上一张。输出出现 `cache/coastal.png` 后，可以用 `adb exec-out run-as org.maapetit.flower.preview cat cache/coastal.png > result.png` 取回，Windows 使用 PowerShell 7.4 或更高版本以保留二进制数据。旧缓存可能在下次成功写入前保留。用 `-e evidence series` 可以将这一轮前 12 次的提示分别保存到 `cache/coastal-1.png` 至 `cache/coastal-12.png`。只取本轮日志中实际出现的文件。默认不存图。
 
 ### 离线回放

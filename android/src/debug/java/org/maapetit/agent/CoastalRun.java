@@ -8,9 +8,12 @@ import android.graphics.BitmapFactory;
 import android.os.Bundle;
 import android.os.Debug;
 import android.os.SystemClock;
+import android.util.Base64;
 import android.util.Log;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.util.Arrays;
+import java.util.zip.DeflaterOutputStream;
 
 /** Debug APK only. A single, explicitly requested field test. */
 public final class CoastalRun extends Instrumentation {
@@ -290,6 +293,8 @@ public final class CoastalRun extends Instrumentation {
         NativeRun.Request lastRequest = null;
         int lastFlags = -1;
         boolean timings = "yes".equals(args.getString("timings"));
+        boolean traceShore = "yes".equals(args.getString("traceShore"));
+        long nextMask = 0;
         int samples = 0;
         while (true) {
             var request = task.request();
@@ -326,6 +331,14 @@ public final class CoastalRun extends Instrumentation {
             if (scan != null) {
                 long end = SystemClock.elapsedRealtimeNanos();
                 if (input != NativeRun.Input.MOVE) scans.stopMoving();
+                if (traceShore && (game.now() >= nextMask || input != NativeRun.Input.MOVE)) {
+                    nextMask = game.now() + 250;
+                    var bytes = new ByteArrayOutputStream();
+                    try (var zip = new DeflaterOutputStream(bytes)) {
+                        zip.write(map);
+                    }
+                    report("shoreMs=" + (game.now()-start) + " " + Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP));
+                }
                 if (timings) {
                     var t = scan.timing();
                     report("captureMs=" + (scan.read()-t.start())/1_000_000 +
