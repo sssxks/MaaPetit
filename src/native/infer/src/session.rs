@@ -204,6 +204,19 @@ fn dispatch(
             x.dims(0),
             &mut bytemuck::cast_slice_mut(out)[..n],
         ),
+        Op::Depthwise(c) => {
+            let channels = dims[3];
+            let grain = 8192
+                .max(n.div_ceil(frame.threads() * 6))
+                .next_multiple_of(channels);
+            frame.chunks(
+                &mut bytemuck::cast_slice_mut(out)[..n],
+                grain,
+                |offset, out, _| {
+                    kernels::depthwise(c, x.bytes(0), x.dims(0), offset / channels, out);
+                },
+            );
+        }
         Op::Distribution(p) => {
             let grain = 128.max(n.div_ceil(frame.threads() * 8));
             frame.chunks(

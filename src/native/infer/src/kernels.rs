@@ -1,5 +1,7 @@
 mod conv;
+mod depthwise;
 mod distribution;
+pub(crate) use depthwise::depthwise;
 mod float;
 mod lookup;
 mod movement;

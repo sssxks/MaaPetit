@@ -109,6 +109,20 @@ pub(crate) fn infer(step: &Step, values: &[Shape]) -> Result<Shape> {
                 ],
             )
         }
+        Depthwise(c) => {
+            x.expect(Byte)?;
+            ensure!(rank == 4 && dims[0] == 1, "expected NHWC");
+            c.validate(dims[3])?;
+            Shape::new(
+                Byte,
+                vec![
+                    1,
+                    dims[1].div_ceil(c.stride),
+                    dims[2].div_ceil(c.stride),
+                    dims[3],
+                ],
+            )
+        }
         Distribution(p) => {
             ensure!(
                 (1..=8).contains(&ids.len()) && ids.len() == p.levels.len(),

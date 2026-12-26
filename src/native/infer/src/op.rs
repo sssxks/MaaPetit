@@ -45,6 +45,40 @@ pub(crate) struct Projection {
     pub exp: Vec<f32>,
 }
 
+/// One signed 3x3 kernel per channel. Weights are ordered [kernel row, column, channel].
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Depthwise {
+    pub stride: usize,
+    pub input_zero: u8,
+    pub zero: u8,
+    #[serde(with = "serde_bytes")]
+    pub weights: Vec<u8>,
+    pub bias: Vec<i32>,
+    pub scale: Vec<f32>,
+}
+
+impl Depthwise {
+    pub(crate) fn validate(&self, channels: usize) -> Result<()> {
+        ensure!(
+            (1..=4096).contains(&channels)
+                && matches!(self.stride, 1 | 2)
+                && self.weights.len() == 9 * channels
+                && self.bias.len() == channels
+                && self.scale.len() == channels,
+            "invalid depthwise geometry"
+        );
+        ensure!(
+            self.scale.iter().all(|s| s.is_finite() && *s > 0.)
+                && self
+                    .bias
+                    .iter()
+                    .all(|v| v.unsigned_abs() <= i32::MAX as u32 - 9 * 255 * 128),
+            "invalid depthwise parameters"
+        );
+        Ok(())
+    }
+}
+
 /// Weights are interleaved by groups of 16 outputs and 4 input bytes.
 /// The bias accounts for the input zero point with *unsigned* activations.
 /// Both the scalar implementation and dot-product kernels use this format.
@@ -154,6 +188,7 @@ pub(crate) enum Op {
         quant: Quant,
     },
     Distribution(Box<Projection>),
+    Depthwise(Box<Depthwise>),
 }
 
 impl Op {
@@ -180,6 +215,7 @@ impl Op {
             Self::Binary(_) => "Binary",
             Self::Sample { .. } => "Sample",
             Self::Distribution(_) => "Distribution",
+            Self::Depthwise(_) => "Depthwise3x3",
         }
     }
 }
