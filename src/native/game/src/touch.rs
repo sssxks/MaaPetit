@@ -6,6 +6,7 @@ pub struct Session {
     pub task: Run,
     terrain: Terrain,
     walking_since: Option<u64>,
+    stick: Option<[i32; 2]>,
     continuous: bool,
 }
 
@@ -15,6 +16,7 @@ impl Session {
             task,
             terrain: Terrain::default(),
             walking_since: None,
+            stick: None,
             continuous: false,
         }
     }
@@ -26,19 +28,28 @@ impl Session {
         }
     }
 
-    pub fn input(&self, command: Command) -> Input {
+    pub fn input(&mut self, command: Command) -> Input {
         if self.continuous
             && let Command::Walk(dir, false) = command
         {
             // Valid until renewed. An independent host timer cancels a
             // stalled capture or inference, even if no more frames arrive.
             let g = petit_hud::walk(dir, false);
+            // Eight pixels on the 225 px stick is about two degrees. Renew
+            // the lease at the last sent point through segmentation jitter.
+            // Comparing with the last sent point preserves gradual turns.
+            let to = self
+                .stick
+                .filter(|&[x, y]| (x - g.to[0]).pow(2) + (y - g.to[1]).pow(2) <= 8 * 8)
+                .unwrap_or(g.to);
+            self.stick = Some(to);
             return Input::Move {
                 from: g.from,
-                to: g.to,
+                to,
                 lease_ms: 900,
             };
         }
+        self.stick = None;
         input(command)
     }
 
@@ -136,6 +147,20 @@ pub fn input(command: Command) -> Input {
 mod tests {
     use super::*;
     use petit_task::Mode;
+
+    #[test]
+    fn suppress_stick_jitter_until_the_direction_drifts_or_walking_stops() {
+        let mut s = Session::continuous(Run::new(Mode::Patrol, 0));
+        let walk = |offset| Command::Walk([-225., offset], false);
+        let start = s.input(walk(0.));
+        assert_eq!(s.input(walk(4.)), start);
+        assert_eq!(s.input(walk(7.)), start);
+        let turn = s.input(walk(11.));
+        assert_ne!(turn, start);
+        assert_eq!(s.input(walk(7.)), turn);
+        s.input(Command::Settle);
+        assert_ne!(s.input(walk(7.)), turn);
+    }
 
     #[test]
     fn movement_samples_span_time_and_first_sighting_brakes_before_aim() {
