@@ -56,183 +56,152 @@ impl Walk {
 }
 
 pub(super) fn run(context: &Context, args: &ActionArgs<'_>) -> bool {
+    input::run(context, |session| match monitor(session) {
+        Ok(()) => true,
+        Err(error) => {
+            if !session.stopping() {
+                message::notify(context, args.node_name, error);
+            }
+            false
+        }
+    })
+}
+
+fn monitor(session: &input::Session<'_>) -> Result<(), &'static str> {
+    let context = session.context;
     let talk = enabled(context, "MaaPetit_Assist_Dialogue");
     let fishing = enabled(context, "MaaPetit_Assist_Fishing");
     let sprint = enabled(context, "MaaPetit_Assist_AutoSprint");
     let jump = enabled(context, "MaaPetit_Assist_AutoJump");
     let shore = enabled(context, "MaaPetit_Assist_AutoCatch");
     let bug = enabled(context, "MaaPetit_Assist_AutoBug");
-    let prompts = if shore || bug {
-        let Some(prompts) = catch::Prompts::load(shore, bug) else {
-            message::notify(context, args.node_name, "无法读取赶海或捕虫提示图标。");
-            return false;
-        };
-        Some(prompts)
-    } else {
-        None
-    };
-    let pickup = if enabled(context, "MaaPetit_Assist_Pickup") {
-        let Some(detector) = pickup::Pickup::new(context) else {
-            message::notify(context, args.node_name, "拾取图标或过滤设置未能加载。");
-            return false;
-        };
-        Some(detector)
-    } else {
-        None
-    };
-    if !talk && !fishing && !sprint && !jump && pickup.is_none() && prompts.is_none() {
-        message::write(args.node_name, "未开启支持的辅助功能。");
-        return false;
+    let pickup = enabled(context, "MaaPetit_Assist_Pickup");
+    let footprints = enabled(context, "MaaPetit_Assist_Footprints");
+    let encyclopedia = enabled(context, "MaaPetit_Assist_Encyclopedia");
+    if ![
+        talk,
+        fishing,
+        sprint,
+        jump,
+        shore,
+        bug,
+        pickup,
+        footprints,
+        encyclopedia,
+    ]
+    .contains(&true)
+    {
+        return Err("未开启支持的辅助功能。");
     }
-    let rod = if fishing {
-        let Some(rod) = fishing::Rod::load() else {
-            message::notify(context, args.node_name, "无法读取鱼竿模板。");
-            return false;
+    let mut dialogue = dialogue::Dialogue::new(context, talk)?;
+    let mut rewards = super::claim::Resident::new(footprints, encyclopedia);
+    let prompts = (shore || bug)
+        .then(|| catch::Prompts::load(shore, bug).ok_or("无法读取赶海或捕虫提示图标。"))
+        .transpose()?;
+    let pickup = pickup
+        .then(|| pickup::Pickup::new(context).ok_or("拾取图标或过滤设置未能加载。"))
+        .transpose()?;
+    let rod = fishing
+        .then(|| fishing::Rod::load().ok_or("无法读取鱼竿模板。"))
+        .transpose()?;
+    let jump_key = jump
+        .then(|| key::resolve(context, "jump").ok_or("跳跃键配置无效。"))
+        .transpose()?;
+
+    let mut latch = jump::Latch::default();
+    let mut walk = Walk::default();
+    let mut sprint_at = Instant::now();
+    let mut jump_at = sprint_at;
+    let mut pickup_at = sprint_at;
+    let mut catch_at = sprint_at;
+    while !session.stopping() {
+        let Some((_, window)) = session.foreground() else {
+            walk = Walk::default();
+            latch.observe(None);
+            dialogue.reset();
+            if !session.wait(Duration::from_millis(300)) {
+                break;
+            }
+            continue;
         };
-        Some(rod)
-    } else {
-        None
-    };
-    let jump_key = if jump {
-        let Some(binding) = key::resolve(context, "jump") else {
-            message::notify(context, args.node_name, "跳跃键配置无效。");
-            return false;
-        };
-        Some(binding)
-    } else {
-        None
-    };
-    let mut dialogue = match dialogue::Dialogue::new(context, talk) {
-        Ok(detector) => detector,
-        Err(error) => {
-            message::notify(context, args.node_name, error);
-            return false;
+        let frame = session.capture().ok_or("常驻辅助截图失败。")?;
+        if (frame.width(), frame.height()) != (1280, 720) {
+            return Err("常驻辅助需要 1280×720 的识别画面。");
         }
-    };
-    input::run(context, |session| {
-        let mut latch = jump::Latch::default();
-        let mut walk = Walk::default();
-        let mut sprint_at = Instant::now();
-        let mut jump_at = sprint_at;
-        let mut pickup_at = sprint_at;
-        let mut catch_at = sprint_at;
-        while !session.stopping() {
-            let Some((_, window)) = session.foreground() else {
-                walk = Walk::default();
-                latch.observe(None);
-                dialogue.reset();
-                if !session.wait(Duration::from_millis(300)) {
-                    break;
-                }
-                continue;
-            };
-            let Some(frame) = session.capture() else {
-                return false;
-            };
-            if (frame.width(), frame.height()) != (1280, 720) {
-                message::notify(
-                    context,
-                    args.node_name,
-                    "常驻辅助需要 1280×720 的识别画面。",
-                );
-                return false;
-            }
-            match dialogue.tick(session, &frame) {
-                Ok(true) => {
-                    latch.observe(None);
-                    walk = Walk::default();
-                    if !session.wait(Duration::from_millis(80)) {
-                        break;
-                    }
-                    continue;
-                }
-                Err(error) => {
-                    if !session.stopping() {
-                        message::notify(context, args.node_name, error);
-                    }
-                    return false;
-                }
-                Ok(false) => {}
-            }
-            if let Some(rod) = &rod {
-                if rod.hooked(&frame) {
-                    if let Err(e) = fishing::reel(session, &window, rod) {
-                        message::notify(context, args.node_name, e);
-                        return false;
-                    }
-                    walk = Walk::default();
-                    latch.observe(None);
-                    if !session.wait(Duration::from_millis(700)) {
-                        break;
-                    }
-                    continue;
-                }
-            }
-            let now = Instant::now();
-            if let Some(prompts) = &prompts {
-                if now >= catch_at && !left_pressed() {
-                    catch_at = now + Duration::from_millis(100);
-                    if prompts.visible(frame.bgr()) && window.active() && !left_pressed() {
-                        if !session.press(
-                            key::Binding::Mouse(key::Button::Left),
-                            Duration::from_millis(50),
-                        ) {
-                            return false;
-                        }
-                        catch_at = Instant::now() + Duration::from_millis(750);
-                        walk = Walk::default();
-                        latch.observe(None);
-                        continue;
-                    }
-                }
-            }
-            if let Some(detector) = &pickup {
-                if now >= pickup_at {
-                    pickup_at = now + Duration::from_millis(200);
-                    match detector.tick(session, &frame) {
-                        Ok(true) => {
-                            walk = Walk::default();
-                            pickup_at = Instant::now() + Duration::from_millis(240);
-                            continue;
-                        }
-                        Ok(false) => {}
-                        Err(error) => {
-                            if !session.stopping() {
-                                message::notify(context, args.node_name, error);
-                            }
-                            return false;
-                        }
-                    }
-                }
-            }
-            if let Some(key) = jump_key {
-                if now >= jump_at && latch.observe(Some(jump::prompt(frame.bgr()))) {
-                    if !session.press(key, Duration::ZERO) {
-                        return false;
-                    }
-                    latch.pressed();
-                    jump_at = now + Duration::from_millis(550);
-                    walk = Walk::default();
-                    continue;
-                }
-            }
-            if sprint && now >= sprint_at {
-                sprint_at = now + Duration::from_millis(200);
-                if walk.ready(now, sprint::moving() && sprint::walking(frame.bgr()))
-                    && sprint::moving()
-                {
-                    if !session.press(key::Binding::Key(160), Duration::ZERO) {
-                        return false;
-                    }
-                    sprint_at = now + Duration::from_millis(1800);
-                }
-            }
+        // After an input, discard this frame before dispatching another assist.
+        if dialogue.tick(session, &frame)? || rewards.tick(session, &frame)? {
+            latch.observe(None);
+            walk = Walk::default();
             if !session.wait(Duration::from_millis(80)) {
                 break;
             }
+            continue;
         }
-        true
-    })
+        if let Some(rod) = &rod {
+            if rod.hooked(&frame) {
+                fishing::reel(session, &window, rod)?;
+                walk = Walk::default();
+                latch.observe(None);
+                if !session.wait(Duration::from_millis(700)) {
+                    break;
+                }
+                continue;
+            }
+        }
+        let now = Instant::now();
+        if let Some(prompts) = &prompts {
+            if now >= catch_at && !left_pressed() {
+                catch_at = now + Duration::from_millis(100);
+                if prompts.visible(frame.bgr()) && window.active() && !left_pressed() {
+                    if !session.press(
+                        key::Binding::Mouse(key::Button::Left),
+                        Duration::from_millis(50),
+                    ) {
+                        return Err("捕捉时鼠标输入失败。");
+                    }
+                    catch_at = Instant::now() + Duration::from_millis(750);
+                    walk = Walk::default();
+                    latch.observe(None);
+                    continue;
+                }
+            }
+        }
+        if let Some(detector) = &pickup {
+            if now >= pickup_at {
+                pickup_at = now + Duration::from_millis(200);
+                if detector.tick(session, &frame)? {
+                    walk = Walk::default();
+                    pickup_at = Instant::now() + Duration::from_millis(240);
+                    continue;
+                }
+            }
+        }
+        if let Some(key) = jump_key {
+            if now >= jump_at && latch.observe(Some(jump::prompt(frame.bgr()))) {
+                if !session.press(key, Duration::ZERO) {
+                    return Err("跳跃键输入失败。");
+                }
+                latch.pressed();
+                jump_at = now + Duration::from_millis(550);
+                walk = Walk::default();
+                continue;
+            }
+        }
+        if sprint && now >= sprint_at {
+            sprint_at = now + Duration::from_millis(200);
+            if walk.ready(now, sprint::moving() && sprint::walking(frame.bgr())) && sprint::moving()
+            {
+                if !session.press(key::Binding::Key(160), Duration::ZERO) {
+                    return Err("冲刺键输入失败。");
+                }
+                sprint_at = now + Duration::from_millis(1800);
+            }
+        }
+        if !session.wait(Duration::from_millis(80)) {
+            break;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
