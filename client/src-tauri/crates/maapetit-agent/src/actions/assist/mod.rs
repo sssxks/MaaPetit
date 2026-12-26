@@ -1,5 +1,6 @@
 mod catch;
 mod dialogue;
+mod fertilizer;
 mod fishing;
 mod food;
 mod jump;
@@ -79,6 +80,7 @@ fn monitor(session: &input::Session<'_>) -> Result<(), &'static str> {
     let shore = enabled(context, "MaaPetit_Assist_AutoCatch");
     let bug = enabled(context, "MaaPetit_Assist_AutoBug");
     let pickup = enabled(context, "MaaPetit_Assist_Pickup");
+    let remind = enabled(context, "MaaPetit_Assist_FertilizerReminder");
     let crafting = enabled(context, "MaaPetit_Assist_Crafting");
     let cooking = enabled(context, "MaaPetit_Assist_Cooking");
     let footprints = enabled(context, "MaaPetit_Assist_Footprints");
@@ -96,11 +98,13 @@ fn monitor(session: &input::Session<'_>) -> Result<(), &'static str> {
         encyclopedia,
         cooking,
         crafting,
+        remind,
     ]
     .contains(&true)
     {
         return Err("未开启支持的辅助功能。");
     }
+    let mut fertilizer = fertilizer::Fertilizer::new(remind);
     let mut food = food::Food::new(context, eat)?;
     let mut dialogue = dialogue::Dialogue::new(context, talk)?;
     let mut bench = (cooking || crafting)
@@ -131,6 +135,7 @@ fn monitor(session: &input::Session<'_>) -> Result<(), &'static str> {
             walk = Walk::default();
             latch.observe(None);
             dialogue.reset();
+            fertilizer.reset();
             if let Some(bench) = &mut bench {
                 bench.reset();
             }
@@ -139,18 +144,20 @@ fn monitor(session: &input::Session<'_>) -> Result<(), &'static str> {
             }
             continue;
         };
+        let capture_started = Instant::now();
         let frame = session.capture().ok_or("常驻辅助截图失败。")?;
         if (frame.width(), frame.height()) != (1280, 720) {
             return Err("常驻辅助需要 1280×720 的识别画面。");
         }
         // After an input, discard this frame before dispatching another assist.
-        let talking = dialogue.tick(session, &frame)?;
-        if talking {
+        let occupied =
+            fertilizer.tick(session, &frame, capture_started)? || dialogue.tick(session, &frame)?;
+        if occupied {
             if let Some(bench) = &mut bench {
                 bench.reset();
             }
         }
-        if talking
+        if occupied
             || food.tick(session, &frame)?
             || bench
                 .as_mut()
