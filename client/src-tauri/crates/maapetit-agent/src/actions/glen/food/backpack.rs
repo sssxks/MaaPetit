@@ -83,7 +83,10 @@ impl Page {
 impl Shop<'_> {
     fn scroll_food(&self, ticks: i32) -> Result<Page> {
         self.wheel(1035, 420, ticks)?;
-        self.pause(405)?;
+        // Keep hover enlargement out of the overlap fingerprints.
+        self.pause(95)?;
+        self.hover(863, 420)?;
+        self.pause(310)?;
         let mut last = Vec::new();
         let frame = self.until(
             |f| {
@@ -205,8 +208,20 @@ impl DishInventory for Backpack<'_, '_> {
             if grid::similar(&self.page.image, &next.image, 3.) {
                 return Ok(None);
             }
-            self.pos = self.page.overlap(&next)?;
-            self.page = next;
+            let mut page = next;
+            // Scroll easing can briefly deliver identical frames. Recheck
+            // without scrolling again or accepting a weaker icon match.
+            let mut pos = self.page.overlap(&page);
+            for _ in 0..3 {
+                if pos.is_ok() {
+                    break;
+                }
+                self.shop.pause(60)?;
+                page = Page::read(&self.shop.capture()?)?;
+                pos = self.page.overlap(&page);
+            }
+            self.pos = pos?;
+            self.page = page;
             self.pages += 1;
         }
         let item = (self.index, self.page.slots[self.pos]);

@@ -34,7 +34,7 @@ impl View<'_> {
         patch(self.pixels(), [578, 250, 7, 74]).all(|p| p.iter().all(|&v| v > 170))
     }
     fn toast(&self) -> bool {
-        patch(self.pixels(), [510, 155, 260, 50])
+        patch(self.pixels(), [520, 155, 240, 30])
             .filter(|p| p.iter().all(|&v| v > 180))
             .nth(230)
             .is_some()
@@ -81,9 +81,21 @@ impl Shop<'_> {
         names: &RecipeNames,
         target: Option<&Target>,
         previous: &mut Option<Slot>,
+        before: &View<'_>,
     ) -> Result<Option<Dish>> {
+        // The detail card itself is bright below y=187. Compare the text
+        // band above it and only OCR a new notification, never the old one.
+        let band = |f: &View<'_>| grid::fingerprint(f.pixels(), [520, 155, 240, 30]);
+        let background = band(before);
         let f = self.until(
-            |f| f.panel() && f.marked(s) || target.is_none() && !f.marked(s) && f.refused(),
+            |f| {
+                f.panel() && f.marked(s)
+                    || target.is_none()
+                        && !f.marked(s)
+                        && !grid::similar(&band(f), &background, 15.)
+                        && f.refused()
+                        && !before.refused()
+            },
             "未看到料理详情",
         )?;
         if !f.marked(s) {
@@ -190,12 +202,8 @@ impl Shop<'_> {
             prices: vec![],
             stamina: 0,
         };
-        // A previous refusal is not evidence about the next slot.
-        if target.is_none() && before.refused() {
-            self.until(|f| !f.toast(), "请等待菜市提示消失")?;
-        }
         self.click(s.x, s.y)?;
-        let result = self.read_food(dish, s, names, target, previous);
+        let result = self.read_food(dish, s, names, target, previous, before);
         if target.is_some_and(|t| t.keep.len() < t.dish.prices.len())
             && matches!(result, Ok(Some(_)))
         {
