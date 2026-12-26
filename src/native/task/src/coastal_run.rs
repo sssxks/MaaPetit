@@ -242,7 +242,11 @@ impl Run {
 
     pub fn survey(now: u64, seconds: u32) -> Option<Self> {
         let limits = PatrolLimits::new(None, Some(seconds))?;
-        Some(Self::start(Mode::Survey, now, limits))
+        // Walk the same route as autonomous fishing, including ramps.
+        Some(Self {
+            patrol: Patrol::island(),
+            ..Self::start(Mode::Survey, now, limits)
+        })
     }
 
     fn start(mode: Mode, now: u64, limits: PatrolLimits) -> Self {
@@ -650,6 +654,41 @@ mod tests {
         }
         assert_eq!(pier(&mut run, 3600500), Command::Stop);
         assert_eq!(run.summary().unwrap().0, End::Deadline);
+    }
+
+    #[test]
+    fn a_no_cast_survey_takes_the_same_pier_exit_as_island_fishing() {
+        let mut survey = Run::survey(0, 30).unwrap();
+        let mut island = Run::island();
+        for (now, edge) in [
+            (0, None),
+            (
+                300,
+                Some(PierEdge {
+                    normal: [0., -1.],
+                    distance: 0.14,
+                }),
+            ),
+            (2000, None),
+        ] {
+            let step = |run: &mut Run| {
+                run.scan_with_pier(
+                    now,
+                    Scan {
+                        gear: Gear::Ready,
+                        target: None,
+                        shore: Some(Shore {
+                            normal: [0., -1.],
+                            distance: 0.15,
+                            pier_offset: Some(-0.02),
+                        }),
+                        stalled: false,
+                    },
+                    edge,
+                )
+            };
+            assert_eq!(step(&mut survey), step(&mut island));
+        }
     }
 
     #[test]
