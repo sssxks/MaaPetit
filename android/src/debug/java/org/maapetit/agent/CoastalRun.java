@@ -341,7 +341,7 @@ public final class CoastalRun extends Instrumentation {
             var request = task.request();
             if (lastRequest == NativeRun.Request.BITE && request != lastRequest) {
                 if (contacts) report(task.contact(waitMs, request == NativeRun.Request.REEL));
-                if (trace != null) trace.afterBite(request);
+                if (trace != null) trace.afterBite(request, contacts && task.missingDip());
             }
             if (request == NativeRun.Request.DONE) return task.result(mask != null);
             if (request == NativeRun.Request.EVIDENCE) {
@@ -384,6 +384,8 @@ public final class CoastalRun extends Instrumentation {
                             - live.timing().delivered()) / 1_000_000);
                     waitMs = Math.max(0, game.now() - releasedAt - ageMs);
                     flags = task.biteHud(core.pixels(), waitMs);
+                    if (trace != null && (flags & CoastalCore.BITE) == 0)
+                        trace.water(waitMs, core.pixels());
                     if (sampleSplash && waitMs >= 700) {
                         // A single diagnostic inference on the delivered frame. Never feed
                         // the result back to the task or delay a visible hook prompt.
@@ -475,6 +477,7 @@ public final class CoastalRun extends Instrumentation {
                 if (contacts && request == NativeRun.Request.AIM && input == NativeRun.Input.RELEASE) {
                     releasedAt = game.changedAt();
                     sampleSplash = splash;
+                    if (trace != null) trace.released(task);
                     report(task.searchReport());
                     report("releaseMs=" + (releasedAt - start) + " aimMs=" + (releasedAt - game.downAt())
                             + " flags=" + flags + " " + scene.json());

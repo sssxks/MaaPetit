@@ -333,6 +333,24 @@ pub unsafe extern "C" fn maapetit_run_bite_hud_v1(
     flags
 }
 
+/// Read the initial search center even when the bobber was never found.
+///
+/// # Safety
+/// Supply a live, idle session and two writable u32 values disjoint from it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_run_bobber_anchor_v1(p: *const Session, out: *mut u32) -> i32 {
+    if p.is_null() || out.is_null() {
+        return -1;
+    }
+    // SAFETY: the session is live and not being mutated during this call.
+    let Some(bobber) = (unsafe { &*p }).bobber() else {
+        return 0;
+    };
+    // SAFETY: the caller owns two writable integers.
+    unsafe { out.cast::<[u32; 2]>().write(bobber.anchor()) };
+    1
+}
+
 /// Read the last confirmed float position until the next press.
 ///
 /// # Safety
@@ -343,7 +361,7 @@ pub unsafe extern "C" fn maapetit_run_bobber_rest_v1(p: *const Session, out: *mu
         return -1;
     }
     // SAFETY: the session is live and not being mutated during this call.
-    let Some(center) = (unsafe { &*p }).bobber_rest() else {
+    let Some(center) = (unsafe { &*p }).bobber().and_then(petit_hud::Bobber::rest) else {
         return 0;
     };
     // SAFETY: the caller owns two writable doubles.

@@ -71,8 +71,8 @@ impl Session {
             .map_or(petit_hud::Dip::Unlocated, |b| b.observe(pixels, elapsed))
     }
 
-    pub fn bobber_rest(&self) -> Option<petit_hud::Center> {
-        self.bobber.as_ref()?.rest()
+    pub fn bobber(&self) -> Option<&petit_hud::Bobber> {
+        self.bobber.as_ref()
     }
 
     pub fn input(&mut self, command: Command) -> Input {

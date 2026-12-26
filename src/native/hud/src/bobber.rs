@@ -44,6 +44,12 @@ impl Bobber {
         })
     }
 
+    /// Search center on the original 1280×576 frame. A diagnostic crop
+    /// must include the same water even when no stable float is found.
+    pub fn anchor(&self) -> [u32; 2] {
+        self.anchor.map(|x| x as u32)
+    }
+
     /// Stable position before the first dip, in the reticle's coordinate system.
     /// A splash or a single plausible patch is not a reference.
     pub fn rest(&self) -> Option<Center> {

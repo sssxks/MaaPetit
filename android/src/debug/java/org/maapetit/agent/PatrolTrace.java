@@ -64,23 +64,31 @@ final class PatrolTrace implements AutoCloseable {
         }
     }
 
-    /** Lossless center of the 1280×576 source, before detector resizing.
+    /** Lossless crop of the 1280×576 source, before detector resizing.
      * Only allocate on the first relevant frame, never during a survey. */
     private static final class Detail {
-        private static final int WIDTH = 384, HEIGHT = 448;
+        private final int width, height;
         private int[] pixels;
         long time = -1;
 
-        void set(long ms, int[] frame) {
-            if (pixels == null) pixels = new int[WIDTH * HEIGHT];
-            for (int y = 0; y < HEIGHT; y++)
-                System.arraycopy(frame, (80 + y) * 1280 + 448, pixels, y * WIDTH, WIDTH);
+        Detail(int width, int height) {
+            this.width = width;
+            this.height = height;
+        }
+
+        void set(long ms, int[] frame, int left, int top) {
+            if (pixels == null) pixels = new int[width * height];
+            for (int y = 0; y < height; y++) {
+                System.arraycopy(frame, (top + y) * 1280 + left, pixels, y * width, width);
+                if (top + y >= 552 && left + width > 1040)
+                    Arrays.fill(pixels, y * width + Math.max(0, 1040 - left), (y + 1) * width, 0xff000000);
+            }
             time = ms;
         }
 
         void encode(ZipOutputStream zip, String stage) throws IOException {
             if (time < 0) return;
-            Bitmap image = Bitmap.createBitmap(pixels, WIDTH, HEIGHT, Bitmap.Config.ARGB_8888);
+            Bitmap image = Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888);
             try {
                 zip.putNextEntry(new ZipEntry(stage + "-" + time + ".png"));
                 if (!image.compress(Bitmap.CompressFormat.PNG, 100, zip)) throw new IOException("Aim crop");
@@ -91,7 +99,11 @@ final class PatrolTrace implements AutoCloseable {
     }
 
     private static final class Ring {
-        final Detail opening = new Detail(), release = new Detail();
+        final Detail opening = new Detail(384, 448), release = new Detail(384, 448);
+        // Four small patches straddling the native float acquisition window.
+        final Detail[] water = new Detail[4];
+        final int[] anchor = new int[2];
+        int nextWater, left, top;
         boolean sawReticle, slow;
         long pressed;
         final Frame[] frames = new Frame[FRAMES];
@@ -103,6 +115,8 @@ final class PatrolTrace implements AutoCloseable {
         void resetAim(long ms) {
             aim.clear();
             opening.time = release.time = -1;
+            nextWater = water.length;
+            for (Detail patch : water) patch.time = -1;
             sawReticle = slow = false;
             pressed = ms;
         }
@@ -112,7 +126,11 @@ final class PatrolTrace implements AutoCloseable {
             aim.addLast(step);
         }
 
-        Ring() { Arrays.setAll(frames, i -> new Frame()); }
+        Ring() {
+            Arrays.setAll(frames, i -> new Frame());
+            Arrays.setAll(water, i -> new Detail(160, 160));
+            nextWater = water.length;
+        }
 
         Frame take() {
             Frame frame = frames[cursor];
@@ -142,6 +160,9 @@ final class PatrolTrace implements AutoCloseable {
                     opening.encode(zip, "opening");
                     release.encode(zip, "release");
                 }
+                for (Detail patch : water) {
+                    if (patch.time >= 0) patch.encode(zip, "water-" + left + "-" + top);
+                }
                 if (!aim.isEmpty()) {
                     zip.putNextEntry(new ZipEntry("aim.txt"));
                     for (String step : aim) zip.write((step + "\n").getBytes(StandardCharsets.UTF_8));
@@ -161,11 +182,11 @@ final class PatrolTrace implements AutoCloseable {
                     + " heldMs=" + held + " ageMs=" + age + " proposals=" + proposals + detections);
             active.sawReticle |= (flags & CoastalCore.RETICLE) != 0;
             if (!active.sawReticle && held - age >= 280 && input != NativeRun.Input.RELEASE) {
-                active.opening.set(ms, pixels);
+                active.opening.set(ms, pixels, 448, 80);
                 active.slow |= held - age >= 500;
             }
             if (input == NativeRun.Input.RELEASE) {
-                active.release.set(ms, pixels);
+                active.release.set(ms, pixels, 448, 80);
                 active.slow |= ms - active.pressed >= 1250;
             }
         }
@@ -203,12 +224,33 @@ final class PatrolTrace implements AutoCloseable {
         }
     }
 
-    void afterBite(NativeRun.Request nextPhase) {
+    void released(NativeRun task) {
+        if (task.bobberAnchor(active.anchor)) {
+            active.left = Math.max(0, Math.min(1280 - 160, active.anchor[0] - 80));
+            active.top = Math.max(0, Math.min(576 - 160, active.anchor[1] - 80));
+            active.nextWater = 0;
+        }
+    }
+
+    void water(long waitMs, int[] pixels) {
+        if (active.nextWater >= active.water.length || waitMs < 1700 + active.nextWater * 230
+                || waitMs > 2600) return;
+        long start = SystemClock.elapsedRealtimeNanos();
+        int index = (int) ((waitMs - 1700) / 230);
+        if (index >= active.water.length) return;
+        active.water[index].set(waitMs, pixels, active.left, active.top);
+        active.nextWater = index + 1;
+        measure(start);
+    }
+
+    void afterBite(NativeRun.Request nextPhase, boolean missingDip) {
         if (nextPhase == NativeRun.Request.SCAN || nextPhase == NativeRun.Request.DONE) {
             save(Kind.MISS, "missed", null);
         } else if (active.slow) {
             // Archive before a long fight can overwrite the opening.
             save(Kind.OTHER, "slow aim", null);
+        } else if (missingDip && active.water[0].time >= 0) {
+            save(Kind.OTHER, "missing dip", null);
         }
     }
 
