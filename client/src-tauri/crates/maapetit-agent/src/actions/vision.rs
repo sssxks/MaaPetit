@@ -125,8 +125,8 @@ impl<'a> Frame<'a> {
             .context
             .run_recognition("MaaPetit_MainDetected", "{}", &self.image)
             .ok()?;
-        let detail = self.session.tasker.get_recognition_detail(id).ok()??;
-        Some(detail.hit)
+        let detail = self.session.tasker.get_recognition_detail(id).ok()?;
+        Some(detail.is_some_and(|result| result.hit))
     }
 
     /// Coordinates are in the captured frame, including the ROI offset.

@@ -136,14 +136,18 @@ impl Template {
     }
 }
 
+fn doors(frame: &impl Screen) -> impl Iterator<Item = Hit> + '_ {
+    HOME.iter()
+        .filter_map(move |icon| icon.find(frame, [710, 0, 220, 88], false, 0.82))
+        .filter(|hit| hit.mean >= 125.)
+}
+
 pub(super) fn home(frame: &impl Screen) -> bool {
-    home_point(frame).is_some()
+    doors(frame).next().is_some()
 }
 
 pub(in crate::actions) fn home_point(frame: &impl Screen) -> Option<Point> {
-    HOME.iter()
-        .filter_map(|icon| icon.find(frame, [710, 0, 220, 88], false, 0.82))
-        .filter(|hit| hit.mean >= 125.)
+    doors(frame)
         .max_by(|a, b| a.score.total_cmp(&b.score))
         .map(|hit| hit.at)
 }

@@ -199,10 +199,12 @@ fn ignores_dimmed_door_behind_dialogs() {
     let mut shot = canvas();
     place(&mut shot, "return_home", 825, 22, false);
     assert!(panel::home(&shot));
+    assert_eq!(panel::home_point(&shot), Some((850, 45)));
     for v in &mut shot.bgr {
         *v /= 2;
     }
     assert!(!panel::home(&shot));
+    assert_eq!(panel::home_point(&shot), None);
 }
 
 #[test]

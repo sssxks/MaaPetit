@@ -101,8 +101,11 @@ impl<H: Host> Task<'_, H> {
                 return Ok(());
             }
         }
-        self.log(&format!("未识别到唯一的「{label}」，停止本次操作。"));
-        Err("未能确认拜访入口。")
+        Err(match label {
+            "星空好友" => "未识别到唯一的「星空好友」，停止本次操作。",
+            "互动" => "未识别到唯一的「互动」，停止本次操作。",
+            _ => "未识别到唯一的「拜访星球」，停止本次操作。",
+        })
     }
 
     fn response(&self) -> Result<Option<&'static str>> {
