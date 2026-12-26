@@ -1,5 +1,8 @@
+mod claim;
 #[cfg(windows)]
 mod close_game;
+#[cfg(windows)]
+mod flower;
 mod input;
 mod key;
 mod message;
@@ -23,6 +26,8 @@ pub(super) fn register_recognition() -> maa_framework::MaaResult<()> {
 pub(super) const ACTIONS: &[(&str, Action)] = &[
     #[cfg(windows)]
     ("maapetit.close_game", close_game::run),
+    ("maapetit.claim_mail", claim::mail),
+    ("maapetit.claim_events", claim::events),
     ("LogMessageAction", |_, args| message::log(args)),
     ("maapetit.custom_movement", movement::run),
     ("maapetit.game_key", key::run),
