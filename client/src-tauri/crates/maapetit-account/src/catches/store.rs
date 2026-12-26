@@ -54,6 +54,9 @@ pub(super) fn save(
     if !ledger["days"].is_object() {
         return Err(DAMAGED.into());
     }
+    if entry["revision"] == 1 {
+        restore_summaries(ledger, kind)?;
+    }
     let data = object(&mut ledger["days"][day])?;
     if !data.as_object().unwrap().contains_key("sessions") {
         data["sessions"] = json!([]);
@@ -146,6 +149,47 @@ fn promote(v: &mut Value, rarity: &Value) {
     }
 }
 
+// Older exports can have session rows but no materialized day or lifetime
+// totals. Never replace an existing count: archived rows may no longer be here.
+fn restore_summaries(ledger: &mut Value, kind: CatchKind) -> Result<(), String> {
+    fn fill(destination: &mut Value, source: Value) {
+        if destination.is_null() {
+            *destination = source;
+        } else if let (Some(fields), Value::Object(rebuilt)) = (destination.as_object_mut(), source)
+        {
+            for (key, value) in rebuilt {
+                fill(fields.entry(key).or_insert(Value::Null), value);
+            }
+        }
+    }
+    let days = ledger["days"].as_object().ok_or(DAMAGED)?;
+    let missing_totals = ledger["totals"]["total_sessions"].is_null()
+        || ledger["totals"]["total_catches"].is_null()
+        || ledger["totals"][kind.names()].is_null();
+    let mut rebuilt = json!({});
+    for (day, data) in days {
+        if !missing_totals
+            && !data["summary"]["sessions"].is_null()
+            && !data["summary"]["catches"].is_null()
+            && !data[kind.names()].is_null()
+        {
+            continue;
+        }
+        for row in data["sessions"].as_array().into_iter().flatten() {
+            if !row.is_object() {
+                return Err(DAMAGED.into());
+            }
+            update(&mut rebuilt, kind, day, &Value::Null, row)?;
+        }
+    }
+    if !missing_totals {
+        // We only projected incomplete days, so their sum is not a lifetime total.
+        rebuilt.as_object_mut().unwrap().remove("totals");
+    }
+    fill(ledger, rebuilt);
+    Ok(())
+}
+
 // A snapshot replaces only its previous contribution. This also preserves
 // aggregates from old ledgers that no longer contain every original session.
 fn update(
@@ -159,7 +203,7 @@ fn update(
     let total = object(&mut ledger["totals"])?;
     let summary = object(&mut daily["summary"])?;
     let first = u64::from(old.is_null());
-    let completed = u64::from(new["status"] == "completed");
+    let completed = u64::from(new["status"].is_null() || new["status"] == "completed");
     if first == 1 && count(&summary["sessions"])? == 0 {
         add(&mut total["active_days"], 1)?;
     }
@@ -167,8 +211,9 @@ fn update(
     add(&mut summary["completed_sessions"], completed)?;
     add(&mut total["total_sessions"], first)?;
     add(&mut total["completed_sessions"], completed)?;
-    if total["first_recorded_at"].is_null()
-        || total["first_recorded_at"].as_str() > new["started_at"].as_str()
+    if new["started_at"].is_string()
+        && (total["first_recorded_at"].is_null()
+            || total["first_recorded_at"].as_str() > new["started_at"].as_str())
     {
         total["first_recorded_at"] = new["started_at"].clone();
     }
@@ -178,7 +223,7 @@ fn update(
         add(&mut total[format!("total_{key}")], diff)?;
     }
     if kind == CatchKind::Fishing {
-        let mode = new["mode"].as_str().unwrap();
+        let mode = new["mode"].as_str().unwrap_or("spot");
         for dest in [summary, &mut *total] {
             let bucket = object(&mut object(&mut dest["by_mode"])?[mode])?;
             add(&mut bucket["sessions"], first)?;

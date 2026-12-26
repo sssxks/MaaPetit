@@ -271,3 +271,36 @@ fn day_selection_uses_six_in_the_configured_server_timezone() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn fills_missing_legacy_summaries_without_erasing_archived_counts() {
+    let root = make_temp_root("legacy_stats");
+    let mut s = begin(&root, "default", CatchKind::Fishing);
+    let path = s.kind.store().path(&root, &s.owner).unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let day = s.current.day.clone();
+    let old = json!({"session_id":"legacy","catches":2,"fish":{"草鱼":2},
+        "hourly":{"08":{"active_secs":18,"catches":2}},"unknown":"preserved"});
+    let partial = json!({
+        "schema_version":1,"scope":"fishing_stats","account_key":"default",
+        "totals":{"total_catches":11,"fish":{"草鱼":{"count":11}}},
+        "days":{&day:{"sessions":[old]}}
+    });
+    fs::write(path, partial.to_string()).unwrap();
+    s.note(caught("草鱼"));
+    s.persist(None, "").unwrap();
+    s.persist(Some(SessionEnd::Completed), "").unwrap();
+    let saved = journal(&s);
+    assert_eq!(saved["totals"]["total_catches"], 12);
+    assert_eq!(saved["totals"]["fish"]["草鱼"]["count"], 12);
+    assert_eq!(saved["totals"]["total_sessions"], 2);
+    assert_eq!(saved["days"][&day]["sessions"][0], old);
+    assert_eq!(saved["days"][&day]["fish"]["草鱼"], 3);
+    assert_eq!(saved["days"][&day]["summary"]["catches"], 3);
+    assert_eq!(saved["days"][&day]["summary"]["completed_sessions"], 2);
+    assert_eq!(
+        saved["days"][&day]["summary"]["by_mode"]["spot"]["catches"],
+        2
+    );
+    fs::remove_dir_all(root).unwrap();
+}
