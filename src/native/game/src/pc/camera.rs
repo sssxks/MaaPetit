@@ -393,7 +393,7 @@ fn estimate(
                     }
                 }
             }
-            if scores[best] as f64 >= 0.62 {
+            if scores[best] as f64 >= 0.62 && isolated_peak(scores, best) {
                 votes[count] = Vote {
                     shift: refine(scores, best),
                     score: scores[best],
@@ -403,6 +403,21 @@ fn estimate(
         }
     }
     consensus(&votes[..count])
+}
+
+// On a repeating pattern several copies of the template can tie. The
+// winning index then depends on floating-point reduction order. Reject a
+// rival outside the 18 px consensus radius, not a flat subpixel peak.
+fn isolated_peak(scores: &[f32], best: usize) -> bool {
+    let threshold = scores[best] - 1e-6;
+    !scores.iter().enumerate().any(|(i, &score)| {
+        if score < threshold {
+            return false;
+        }
+        let dx = (i % NX).abs_diff(best % NX);
+        let dy = (i / NX).abs_diff(best / NX);
+        (dx * dx + dy * dy) * 16 > 18 * 18
+    })
 }
 
 fn refine(scores: &[f32], i: usize) -> [f64; 2] {
@@ -459,7 +474,12 @@ fn consensus(votes: &[Vote]) -> [f64; 2] {
     }
     if count >= 2 {
         median(&good[..count])
-    } else if best.score as f64 >= 0.78 {
+    } else if best.score as f64 >= 0.78
+        && !votes.iter().any(|v| {
+            best.score - v.score <= 1e-6
+                && (v.shift[0] - best.shift[0]).hypot(v.shift[1] - best.shift[1]) > 18.
+        })
+    {
         best.shift
     } else {
         [0.; 2]
@@ -526,7 +546,7 @@ fn observe_matches_opencv_on_translated_bgr() {
 }
 
 #[test]
-fn votes_filter_outliers_before_falling_back_to_the_first_best_match() {
+fn votes_filter_outliers_before_falling_back_to_a_unique_best_match() {
     let vote = |x, y, score| Vote {
         shift: [x, y],
         score,
@@ -538,11 +558,27 @@ fn votes_filter_outliers_before_falling_back_to_the_first_best_match() {
     assert_eq!(consensus(&[a, b]), [20., 4.]); // exactly 18 from the median
     assert_eq!(consensus(&[a, vote(38., 5., 0.77)]), [0.; 2]);
     let far = vote(-60., -80., 0.8);
-    assert_eq!(consensus(&[far, vote(90., 50., 0.8)]), far.shift);
+    assert_eq!(consensus(&[far, vote(90., 50., 0.79)]), far.shift);
+    assert_eq!(consensus(&[far, vote(90., 50., 0.8)]), [0.; 2]);
     assert_eq!(
         consensus(&[a, far, vote(4., 0., 0.68), vote(8., 2., 0.73)]),
         [4., 2.]
     );
+}
+
+#[test]
+fn a_periodic_background_does_not_train_an_arbitrary_pan() {
+    let tile = |offset| {
+        (0..W * H)
+            .map(|i| {
+                let col = (i % W + offset) % 17;
+                let row = (i / W) % 13;
+                ((col * row + 107 * col + 53 * row) % 251) as u8
+            })
+            .collect::<Vec<_>>()
+    };
+    let [prev, curr] = [0usize, 2].map(tile);
+    assert_eq!(estimate(&prev, &curr, &mut vec![], &mut vec![]), [0.; 2]);
 }
 
 #[test]
