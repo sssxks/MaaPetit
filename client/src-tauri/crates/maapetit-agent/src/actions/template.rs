@@ -193,17 +193,31 @@ impl Binary {
 
     /// Threshold a zero-mean normalized correlation, including dark background pixels.
     pub(super) fn contains(&self, needle: &Self, threshold: f64) -> bool {
+        self.find(needle, threshold, |_, _| true).is_some()
+    }
+
+    /// Select a matching center in a non-rectangular search area.
+    pub(super) fn find(
+        &self,
+        needle: &Self,
+        threshold: f64,
+        mut inside: impl FnMut(usize, usize) -> bool,
+    ) -> Option<(usize, usize)> {
         if needle.width > self.width || needle.height > self.height {
-            return false;
+            return None;
         }
         let area = (needle.width * needle.height) as f64;
         let on = needle.words.iter().map(|w| w.count_ones()).sum::<u32>() as f64;
         let norm = on * (area - on);
         if norm == 0.0 {
-            return false;
+            return None;
         }
         for y in 0..=self.height - needle.height {
             for x in 0..=self.width - needle.width {
+                let center = (x + needle.width / 2, y + needle.height / 2);
+                if !inside(center.0, center.1) {
+                    continue;
+                }
                 let (mut shared, mut total) = (0, 0);
                 for dy in 0..needle.height {
                     for dx in (0..needle.width).step_by(64) {
@@ -216,11 +230,11 @@ impl Binary {
                 let total = f64::from(total);
                 let dot = area * f64::from(shared) - total * on;
                 if dot > 0.0 && dot * dot >= threshold * threshold * norm * total * (area - total) {
-                    return true;
+                    return Some(center);
                 }
             }
         }
-        false
+        None
     }
 
     fn word(&self, x: usize, y: usize) -> u64 {
