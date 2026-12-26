@@ -6,7 +6,7 @@ publish = false
 
 [dependencies]
 chrono.workspace = true
-log.workspace = true
+image = { version = "=0.25.9", default-features = false, features = ["png"] }
 maa-framework.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

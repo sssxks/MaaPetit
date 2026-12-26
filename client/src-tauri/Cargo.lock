@@ -3084,7 +3084,7 @@ name = "maapetit-agent"
 version = "2.7.1-maapetit.36"
 dependencies = [
  "chrono",
- "log",
+ "image",
  "maa-framework",
  "serde",
  "serde_json",
