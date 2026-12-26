@@ -202,7 +202,7 @@ pub fn boundaries(mask: &[u8]) -> (Option<Coast>, Option<Edge>) {
 /// infer a coast from isolated specks, opposing corners or an old bearing.
 fn distant_coast(mask: &[u8]) -> Option<Coast> {
     let (mut x, mut y, mut count, mut closest) = (0, 0, 0, i32::MAX);
-    for row in (6_i32..186).step_by(2) {
+    for row in (0_i32..186).step_by(2) {
         for col in (22_i32..298).step_by(2) {
             if mask[row as usize * WIDTH + col as usize] == 1 {
                 let (dx, dy) = (col - 160, row - 112);
@@ -322,7 +322,7 @@ mod tests {
         // After a camera turn a distant sea can shrink to a narrow
         // horizontal strip, just 200 samples along the top edge.
         mask.fill(0);
-        for row in &mut mask.as_chunks_mut::<WIDTH>().0[6..14] {
+        for row in &mut mask.as_chunks_mut::<WIDTH>().0[0..8] {
             row[110..210].fill(1);
         }
         let straight = measure(&mask).unwrap();
