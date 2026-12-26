@@ -1,3 +1,5 @@
+#[cfg(windows)]
+mod assist;
 mod claim;
 #[cfg(windows)]
 mod close_game;
@@ -25,6 +27,8 @@ pub(super) fn register_recognition() -> maa_framework::MaaResult<()> {
 }
 
 pub(super) const ACTIONS: &[(&str, Action)] = &[
+    #[cfg(windows)]
+    ("maapetit.exploration", assist::run),
     #[cfg(windows)]
     ("maapetit.flower_placement", flower::run),
     #[cfg(windows)]

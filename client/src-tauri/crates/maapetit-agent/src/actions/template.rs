@@ -161,7 +161,7 @@ pub(super) fn recognize(args: &RecognitionArgs<'_>) -> Option<(Rect, String)> {
 
 // One zero word pads each row, so every bit offset can load two words
 // without reading the next row.
-struct Binary {
+pub(super) struct Binary {
     width: usize,
     height: usize,
     stride: usize,
@@ -169,7 +169,11 @@ struct Binary {
 }
 
 impl Binary {
-    fn new(width: usize, height: usize, mut pixel: impl FnMut(usize, usize) -> bool) -> Self {
+    pub(super) fn new(
+        width: usize,
+        height: usize,
+        mut pixel: impl FnMut(usize, usize) -> bool,
+    ) -> Self {
         let stride = width.div_ceil(64) + 1;
         let mut words = vec![0; height * stride];
         for y in 0..height {
@@ -185,6 +189,38 @@ impl Binary {
             stride,
             words,
         }
+    }
+
+    /// Threshold a zero-mean normalized correlation, including dark background pixels.
+    pub(super) fn contains(&self, needle: &Self, threshold: f64) -> bool {
+        if needle.width > self.width || needle.height > self.height {
+            return false;
+        }
+        let area = (needle.width * needle.height) as f64;
+        let on = needle.words.iter().map(|w| w.count_ones()).sum::<u32>() as f64;
+        let norm = on * (area - on);
+        if norm == 0.0 {
+            return false;
+        }
+        for y in 0..=self.height - needle.height {
+            for x in 0..=self.width - needle.width {
+                let (mut shared, mut total) = (0, 0);
+                for dy in 0..needle.height {
+                    for dx in (0..needle.width).step_by(64) {
+                        let mask = u64::MAX >> (64 - (needle.width - dx).min(64));
+                        let bits = self.word(x + dx, y + dy) & mask;
+                        shared += (bits & needle.word(dx, dy)).count_ones();
+                        total += bits.count_ones();
+                    }
+                }
+                let total = f64::from(total);
+                let dot = area * f64::from(shared) - total * on;
+                if dot > 0.0 && dot * dot >= threshold * threshold * norm * total * (area - total) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     fn word(&self, x: usize, y: usize) -> u64 {

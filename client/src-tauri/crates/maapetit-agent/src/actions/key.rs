@@ -206,27 +206,26 @@ fn configured(context: &Context, action: &str) -> Option<String> {
         "skip" => "MaaPetit_Key_Skip",
         _ => return None,
     };
-    #[derive(Deserialize)]
-    struct Node {
-        action: Action,
-    }
-    #[derive(Deserialize)]
-    struct Action {
-        param: Custom,
-    }
-    #[derive(Deserialize)]
-    struct Custom {
-        custom_action_param: Params,
-    }
-    let data = context.get_node_data(node).ok()??;
-    let node: Node = serde_json::from_str(&data).ok()?;
-    node.action
-        .param
-        .custom_action_param
-        .raw()
-        .map(str::to_owned)
+    settings::<Params>(context, node)?.raw().map(str::to_owned)
 }
 
+pub(super) fn settings<T: serde::de::DeserializeOwned>(context: &Context, node: &str) -> Option<T> {
+    #[derive(Deserialize)]
+    struct Node<T> {
+        action: Action<T>,
+    }
+    #[derive(Deserialize)]
+    struct Action<T> {
+        param: Custom<T>,
+    }
+    #[derive(Deserialize)]
+    struct Custom<T> {
+        custom_action_param: T,
+    }
+    let data = context.get_node_data(node).ok()??;
+    let node: Node<T> = serde_json::from_str(&data).ok()?;
+    Some(node.action.param.custom_action_param)
+}
 pub(super) fn run(context: &Context, args: &ActionArgs<'_>) -> bool {
     let parsed = serde_json::from_str::<Params>(args.param)
         .ok()
