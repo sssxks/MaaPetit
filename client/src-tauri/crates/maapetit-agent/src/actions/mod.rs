@@ -67,6 +67,8 @@ pub(super) const ACTIONS: &[(&str, Action)] = &[
     #[cfg(windows)]
     ("maapetit.shop_item_scan", shop::run),
     #[cfg(windows)]
+    ("maapetit.shop_bulk_buy", shop::bulk_buy),
+    #[cfg(windows)]
     ("maapetit.star_visit", claim::star_visit),
     #[cfg(windows)]
     ("maapetit.auto_recovery", recovery::run),

@@ -1,4 +1,5 @@
 mod bulk;
+pub(super) use bulk::run as bulk_buy;
 mod layout;
 mod publish;
 mod route;

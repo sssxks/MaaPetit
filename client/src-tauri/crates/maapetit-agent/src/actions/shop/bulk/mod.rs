@@ -1,4 +1,6 @@
 mod cv;
+mod desktop;
+pub(in crate::actions) use desktop::run;
 mod flow;
 mod icons;
 mod network;
