@@ -690,3 +690,6 @@ impl FlickModel {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;
