@@ -4,6 +4,7 @@ mod close_game;
 #[cfg(windows)]
 mod flower;
 mod input;
+mod inspect;
 mod key;
 mod message;
 mod movement;
@@ -28,6 +29,7 @@ pub(super) const ACTIONS: &[(&str, Action)] = &[
     ("maapetit.close_game", close_game::run),
     ("maapetit.claim_mail", claim::mail),
     ("maapetit.claim_events", claim::events),
+    ("InspectUIAction", inspect::run),
     ("LogMessageAction", |_, args| message::log(args)),
     ("maapetit.custom_movement", movement::run),
     ("maapetit.game_key", key::run),
