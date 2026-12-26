@@ -133,6 +133,17 @@ pnpm run build:app                                      # release: client/src-ta
 
 打开输出目录 `.build/native/<时间戳>/MaaPetit.exe`。每次构建使用独立目录。`scripts/stage-native.ps1` 会运行打包后的 Agent，通过 `--list-actions` 查询实际注册的动作，并保留直接执行这些动作的单节点任务。该目录供本地验证使用，不含完整任务集、安装器或发布签名。修改 Rust 代码并重新编译三个 release 可执行文件后，可单独运行 `pwsh -File scripts/stage-native.ps1` 重新组装目录。
 
+当前预览版面向 Windows 前台的中文游戏，建议使用 16:9 画面。常驻辅助要求框架提供 1280×720 的识别画面。支持启动与关闭游戏、自定义移动、邮件、活动、足迹、图鉴、集市日常、星球拜访、兑换码和开发者界面检查。还可从工作台使用摆花，从常驻辅助开启对话、拾取、跳跃、冲刺或提竿。钓鱼需要手动抛竿。完整钓鱼路线、烹饪和采集等任务仍需常规版。请将两个版本解压到不同目录，预览版会提示非官方构建，并关闭正式版更新源。
+
+在仓库根目录新开 PowerShell 终端，可用下列命令验证最近一次组装的 Agent 和 DLL。测试使用模拟窗口与回放画面，不需要启动游戏。
+
+```powershell
+$stage = (Get-ChildItem .build/native -Directory | Sort-Object Name | Select-Object -Last 1).FullName
+$env:MAAFW_BINARY_PATH = "$stage/maafw"
+$env:MAAPETIT_TEST_AGENT = "$stage/maapetit-agent.exe"
+cargo test --manifest-path client/src-tauri/Cargo.toml --locked -p maapetit-agent -- --ignored --nocapture
+```
+
 ### 1. 从干净源码完整打包（`-Action Package`）
 
 在仓库根目录运行：

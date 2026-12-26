@@ -142,6 +142,17 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Action Package
 
 The Native build uses PowerShell 7.2+, Node.js, pnpm and Rust. It verifies the MaaFramework distribution against `uv.lock` and extracts native libraries and the license directly. Building and running the desktop requires neither Python nor uv. Each build gets its own folder. The staging script runs the packaged Agent with `--list-actions` and keeps single-node tasks that directly invoke a registered action. This local preview ships without an installer or release signature. After rebuilding the three release binaries, run `pwsh -File scripts/stage-native.ps1` to assemble a new folder.
 
+Use a foreground Windows game window with a Chinese UI and a 16:9 aspect ratio. Resident assists require 1280×720 recognition frames. The preview supports game startup and shutdown, custom movement, mail, events, footprints, encyclopedia, daily bazaar rewards, star visits, code redemption and the developer UI inspector. Flower placement is available in the workbench. Resident assists cover dialogue, pickup, jump, sprint and reeling after a manual cast. Use the regular build for full fishing routes, cooking and gathering. Extract the preview separately. It displays an unofficial build warning and has release update feeds disabled.
+
+To test the latest staged Agent and DLLs, open a fresh PowerShell session at the repository root. These tests use simulated windows and recorded frames and do not require the game.
+
+```powershell
+$stage = (Get-ChildItem .build/native -Directory | Sort-Object Name | Select-Object -Last 1).FullName
+$env:MAAFW_BINARY_PATH = "$stage/maafw"
+$env:MAAPETIT_TEST_AGENT = "$stage/maapetit-agent.exe"
+cargo test --manifest-path client/src-tauri/Cargo.toml --locked -p maapetit-agent -- --ignored --nocapture
+```
+
 Optional parameters on `scripts/build.ps1`:
 
 - `-ClientCache <dir>` and `-SaveClientCache <dir>`: reuse or save prebuilt desktop client outputs (`mxu.exe` + `licenses/dependencies/` + `meta.json`) when `client/`, `.node-version`, `rust-toolchain.toml`, and compile-time embedded inputs have not changed.
