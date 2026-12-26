@@ -51,7 +51,7 @@ struct OcrResults {
     filtered: Vec<TextHit>,
 }
 
-impl Frame<'_> {
+impl<'a> Frame<'a> {
     pub(super) fn width(&self) -> usize {
         self.image.width() as usize
     }
@@ -64,6 +64,28 @@ impl Frame<'_> {
         self.image
             .raw_data()
             .expect("validated immutable BGR capture")
+    }
+
+    /// Redact before passing the image to OCR. Maa can log recognition results
+    /// independently of the diagnostic files the action exports.
+    pub(super) fn masked_uid(&self) -> Option<Frame<'a>> {
+        let (w, h) = (self.width(), self.height());
+        let [left, top, right, bottom] =
+            maapetit_diagnostic_images::uid_mask_bounds(w as u32, h as u32).ok()?;
+        let mut pixels = self.bgr().to_vec();
+        for row in pixels
+            .chunks_exact_mut(w * 3)
+            .take(bottom as usize)
+            .skip(top as usize)
+        {
+            row[left as usize * 3..right as usize * 3].fill(0);
+        }
+        let mut image = MaaImageBuffer::new().ok()?;
+        image.set(&pixels, w as i32, h as i32).ok()?;
+        Some(Frame {
+            session: self.session,
+            image,
+        })
     }
 
     fn recognize(&self, algorithm: &str, params: impl Serialize) -> Option<RecognitionDetail> {
