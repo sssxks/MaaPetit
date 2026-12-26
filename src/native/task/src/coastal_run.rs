@@ -211,8 +211,9 @@ impl Run {
     /// A mouse cast can be withdrawn onto dry land. Hosts with this control
     /// call this before submitting an unconfirmed aim frame, then verify
     /// cancellation and wait for the rod selector to reappear.
-    pub fn withdraw_miss(&mut self, now: u64) -> bool {
-        matches!(&self.phase, Phase::Fishing(cast) if cast.aim_expired(now)) && self.cancel_aim(now)
+    pub fn aim_expired(&self, now: u64) -> bool {
+        self.mode == Mode::Patrol
+            && matches!(&self.phase, Phase::Fishing(cast) if cast.aim_expired(now))
     }
 
     /// A completed sweep or an unreachable target can rule out the cast
@@ -890,7 +891,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(run.frame(20, ready(), false, 0), Some(Command::Aim));
-        assert!(!run.withdraw_miss(100));
+        assert!(!run.aim_expired(100));
         assert!(run.cancel_aim(100));
         assert_eq!(run.request(), Request::Scan);
         assert!(!run.cancel_aim(200));
@@ -924,13 +925,14 @@ mod tests {
             Some(Command::Aim)
         );
         for n in 1..=9 {
-            assert!(!run.withdraw_miss(n * 100));
+            assert!(!run.aim_expired(n * 100));
             assert_eq!(
                 run.frame(n * 100, Observation::default(), true, n * 100),
                 Some(Command::Adjust)
             );
         }
-        assert!(run.withdraw_miss(1000));
+        assert!(run.aim_expired(1000));
+        assert!(run.cancel_aim(1000));
         assert_eq!(run.request(), Request::Scan);
         assert_eq!(
             run.scan(

@@ -5,7 +5,8 @@ mod track;
 
 use feedback::{Feedback, Input, Response, Sample};
 use petit_game::{
-    AimCamera, CenterNudge, CenterTarget, Centering, Correction, FlickObservation, ReticleControl,
+    AimCamera, CenterNudge, CenterTarget, Centering, Correction, FlickObservation, ProbeFrame,
+    ProbePlan, ReticleControl, ReticleProbe,
 };
 use petit_hud::{Fish, ReticleCandidate, ReticleState};
 use sensitivity::{Adaptation, Move, Sensitivity};
@@ -17,6 +18,7 @@ pub(super) struct Aim {
     camera: AimCamera,
     gains: Sensitivity,
     previous: Option<Input>,
+    probe: Option<ReticleProbe>,
     adaptation: Adaptation,
     response: Response,
     flick: bool,
@@ -32,6 +34,7 @@ pub(super) struct Aim {
 pub(super) enum Step {
     Observe(u64),
     Adjust([i32; 2]),
+    Withdraw,
     Release,
 }
 
@@ -49,6 +52,7 @@ impl Aim {
             .lock([f64::from(x) * 1280., f64::from(y) * 720.], gold);
         self.previous = None;
         self.seen_ring = false;
+        self.probe = None;
         self.nudges = 0;
         self.frame = 0;
         self.gains.start(self.adaptation.start(self.flick));
@@ -92,8 +96,11 @@ impl Aim {
         self.frame += 1;
         self.captured_at = now;
         self.camera.observe(pixels);
-        self.target
-            .follow(now, shadows, gold_only, self.camera.consume_fish_shift())
+        let shift = self.camera.consume_fish_shift();
+        if let Some(probe) = &mut self.probe {
+            probe.shift(shift);
+        }
+        self.target.follow(now, shadows, gold_only, shift)
     }
 
     pub fn opening(&self, now: u64) -> bool {
@@ -190,6 +197,37 @@ impl Aim {
         if !visible {
             return Step::Adjust([0, 0]);
         }
+        if self.target.confirmed() {
+            let frame = ProbeFrame {
+                fish: [x, y],
+                large: self.target.large,
+                state: ring.state,
+                distance,
+                following: self.target.swim.moving() && (!reading.red || distance >= 3.),
+                flick: self.flick,
+                bank_distance: None,
+                stale: false,
+            };
+            match ReticleProbe::plan(self.probe, frame) {
+                ProbePlan::Track => self.probe = None,
+                ProbePlan::Keep => {}
+                ProbePlan::Exhausted | ProbePlan::Lost => return Step::Withdraw,
+                ProbePlan::Move(probe) => {
+                    self.probe = Some(probe);
+                    self.first = false;
+                    if probe.step() == 0 {
+                        return self.steer(reading, [x, y], distance, Correction::Center);
+                    }
+                    let motion = Move {
+                        sent: self.gains.control.probe(probe, [u, v]),
+                        aim: probe.point(),
+                        direct: false,
+                        probing: true,
+                    };
+                    return self.record(reading, motion);
+                }
+            }
+        }
         let direct = std::mem::take(&mut self.first) && self.target.confirmed() && distance > 75.;
         let (lx, ly) = if !direct && ring.state == ReticleState::Miss {
             self.target.swim.lead()
@@ -214,13 +252,20 @@ impl Aim {
     ) -> Step {
         let direct = matches!(correction, Correction::Direct { .. });
         let sent = self.gains.approach(&reading, aim, distance, correction);
-        if sent != [0; 2] {
-            let step = Move {
+        self.record(
+            reading,
+            Move {
                 sent,
                 aim,
                 direct,
                 probing: false,
-            };
+            },
+        )
+    }
+
+    fn record(&mut self, reading: FlickObservation, step: Move) -> Step {
+        let sent = step.sent;
+        if sent != [0; 2] {
             self.previous = Some(self.gains.record(reading, step, self.target.swim));
             self.camera.mark_move_origin();
         }
@@ -232,6 +277,71 @@ impl Aim {
 mod tests {
     use super::*;
     use petit_game::GainObservation;
+
+    fn sight(aim: &mut Aim, at: u64, dx: i32, dy: i32, state: ReticleState) -> Step {
+        let fish = Fish {
+            bounds: [630., 350., 20., 20.],
+            score: 0.9,
+            gold: false,
+        };
+        assert!(aim.follow(at as f64 / 1000., &[fish], false, Some(&[])));
+        let ring = ReticleCandidate {
+            cx: 640 + dx,
+            cy: 360 + dy,
+            state,
+            score: 0.95,
+        };
+        aim.guide(ring, true, at, &[])
+    }
+
+    #[test]
+    fn follow_six_absolute_points_then_withdraw_instead_of_repeating_the_center() {
+        let mut aim = Aim::new(true);
+        aim.lock([0.5; 2], false);
+        aim.pressed(100);
+        let mut at = 310;
+        let mut current = [0, 0];
+        let prior = aim.gains.control.gains;
+        for [x, y] in ReticleProbe::OFFSETS {
+            let step = sight(&mut aim, at, current[0], current[1], ReticleState::Miss);
+            let Step::Adjust([dx, dy]) = step else {
+                panic!("unexpected {step:?}")
+            };
+            assert!(aim.previous.as_ref().unwrap().motion.probing);
+            // Each delivered sample is taken at the previous waypoint.
+            assert!((f64::from(dx) / prior[0] - f64::from(x - current[0])).abs() < 1.);
+            assert!((f64::from(dy) / prior[1] - f64::from(y - current[1])).abs() < 1.);
+            current = [x, y];
+            aim.sent(at);
+            at += 110;
+        }
+        assert_eq!(
+            sight(&mut aim, at, current[0], current[1], ReticleState::Miss),
+            Step::Withdraw
+        );
+        aim.finish(false);
+        aim.lock([0.5; 2], false);
+        assert_eq!(aim.gains.control.gains, prior);
+        aim.pressed(at + 1);
+        assert_eq!(
+            sight(&mut aim, at + 215, 0, 0, ReticleState::Hit),
+            Step::Release
+        );
+    }
+
+    #[test]
+    fn center_before_the_sweep_and_respect_a_new_solid_lock() {
+        let mut aim = Aim::new(true);
+        aim.lock([0.5; 2], false);
+        aim.pressed(100);
+        assert!(matches!(
+            sight(&mut aim, 310, -30, 0, ReticleState::Miss),
+            Step::Adjust([1..=128, 0])
+        ));
+        assert!(!aim.previous.as_ref().unwrap().motion.probing);
+        aim.sent(315);
+        assert_eq!(sight(&mut aim, 420, 0, 0, ReticleState::Hit), Step::Release);
+    }
 
     #[test]
     fn verify_stationary_locks_once_and_use_the_flick_threshold() {

@@ -181,13 +181,21 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
                         aim::Step::Adjust([0; 2])
                     };
                     sample.hit = step == aim::Step::Release;
-                    if !sample.hit && run.withdraw_miss(at) {
-                        aim.finish(false);
-                        retreat(session, &window, &mut models, &mut mouse)?;
-                        wait(session, 300)?;
-                        continue;
-                    }
+                    let step = if !sample.hit && run.aim_expired(at) {
+                        aim::Step::Withdraw
+                    } else {
+                        step
+                    };
                     match step {
+                        aim::Step::Withdraw => {
+                            if !run.cancel_aim(at) {
+                                return Err(INVALID);
+                            }
+                            aim.finish(false);
+                            retreat(session, &window, &mut models, &mut mouse)?;
+                            wait(session, 300)?;
+                            continue;
+                        }
                         aim::Step::Observe(ms) => {
                             wait(session, ms)?;
                             continue;
