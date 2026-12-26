@@ -35,7 +35,7 @@ public final class CoastalRun extends Instrumentation {
         CoastalCore core = new CoastalCore();
         try (CoastalModels models = openModels(mode)) {
             String status = switch (mode) {
-                case "probe", "cast", "patrol", "benchmark" -> live(core, models, mode, patrol(mode));
+                case "probe", "cast", "patrol", "survey", "benchmark" -> live(core, models, mode, patrol(mode));
                 case "sequence" -> {
                     File dir = new File(getTargetContext().getFilesDir(), "coastal-sequence");
                     try (var recording = new RecordedCast(dir, this::report)) {
@@ -44,7 +44,7 @@ public final class CoastalRun extends Instrumentation {
                 }
                 case "replay" -> replay(core, models);
                 case "catches" -> replayCatches();
-                default -> throw new IllegalArgumentException("Expected benchmark, probe, cast, patrol, replay, sequence or catches");
+                default -> throw new IllegalArgumentException("Expected benchmark, probe, cast, patrol, survey, replay, sequence or catches");
             };
             result.putString("result", status);
             if (field) remember(status);
@@ -57,7 +57,12 @@ public final class CoastalRun extends Instrumentation {
         finish(code, result);
     }
 
-    private NativeRun.Patrol patrol(String mode) {
+    private NativeRun.Route patrol(String mode) {
+        if ("survey".equals(mode)) {
+            if (args.containsKey("casts") || args.containsKey("meals") || !args.containsKey("seconds"))
+                throw new IllegalArgumentException("Survey requires seconds and forbids casts and meals");
+            return new NativeRun.Survey(limit("seconds"));
+        }
         if ("patrol".equals(mode)) return new NativeRun.Patrol(limit("casts"), limit("seconds"), limit("meals"));
         if (args.containsKey("casts") || args.containsKey("seconds") || args.containsKey("meals"))
             throw new IllegalArgumentException("casts, seconds and meals require patrol mode");
@@ -163,7 +168,7 @@ public final class CoastalRun extends Instrumentation {
     }
 
     private String live(CoastalCore core, CoastalModels models, String mode,
-            NativeRun.Patrol patrol) throws Exception {
+            NativeRun.Route patrol) throws Exception {
         UiAutomation ui = getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
         try (TouchGame game = new TouchGame(ui)) {
             if ("launcher".equals(args.getString("source"))) {
@@ -231,7 +236,7 @@ public final class CoastalRun extends Instrumentation {
 
     /** Execute the native task until it stops. Each request selects only the required sensors. */
     private String drive(CastSession game, CoastalCore core, CoastalModels models, CoastMask mask,
-            NativeRun.Patrol patrol) throws Exception {
+            NativeRun.Route patrol) throws Exception {
         long start = game.now();
         try (var task = new NativeRun(patrol, start); var sheet = new CatchSheet();
                 var scans = patrol != null && game instanceof TouchGame live
@@ -250,6 +255,7 @@ public final class CoastalRun extends Instrumentation {
         NativeRun.Input previous = null;
         NativeRun.Request lastRequest = null;
         int lastFlags = -1;
+        boolean timings = "yes".equals(args.getString("timings"));
         while (true) {
             var request = task.request();
             if (request == NativeRun.Request.DONE) return task.result(mask != null);
@@ -283,14 +289,14 @@ public final class CoastalRun extends Instrumentation {
             if (scan != null) {
                 long end = SystemClock.elapsedRealtimeNanos();
                 if (input != NativeRun.Input.MOVE) scans.stopMoving();
-                if ("yes".equals(args.getString("timings"))) {
+                if (timings) {
                     var t = scan.timing();
                     report("captureMs=" + (scan.read()-t.start())/1_000_000 +
                             " processMs=" + (end-begin)/1_000_000 +
                             " resultMs=" + (end-t.start())/1_000_000 +
                             " deliveredMs=" + (end-t.delivered())/1_000_000 +
                             " queuedMs=" + (begin-scan.read())/1_000_000 +
-                            " prefetched=" + scan.prefetched());
+                            " prefetched=" + scan.prefetched() + task.motion(input));
                 }
             }
             if (input != previous || request != lastRequest || flags != lastFlags || scene != null) {
@@ -300,7 +306,12 @@ public final class CoastalRun extends Instrumentation {
             previous = input;
             lastRequest = request;
             lastFlags = flags;
-            task.dispatch(input, game, core, scene);
+            android.os.Trace.beginSection("MaaPetit.dispatch");
+            try {
+                task.dispatch(input, game, core, scene);
+            } finally {
+                android.os.Trace.endSection();
+            }
         }
     }
 

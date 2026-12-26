@@ -14,6 +14,7 @@ final class NativeRun implements AutoCloseable {
         int maapetit_patrol_limits_v1(int[] limits);
         Pointer maapetit_run_new_v1(int patrol, long now);
         int maapetit_run_validate_patrol_v2(int casts, int seconds, int meals);
+        Pointer maapetit_run_survey_v1(long now, int seconds);
         Pointer maapetit_run_patrol_v3(long now, int casts, int seconds, int meals);
         void maapetit_run_interrupt_v1(Pointer p);
         void maapetit_run_free_v1(Pointer p);
@@ -33,16 +34,25 @@ final class NativeRun implements AutoCloseable {
         return limits;
     }
 
-    record Patrol(int casts, int seconds, int meals) {
+    sealed interface Route permits Patrol, Survey {
+        Pointer start(long now);
+    }
+
+    record Survey(int seconds) implements Route {
+        @Override public Pointer start(long now) { return API.maapetit_run_survey_v1(now, seconds); }
+    }
+
+    record Patrol(int casts, int seconds, int meals) implements Route {
+        @Override public Pointer start(long now) { return API.maapetit_run_patrol_v3(now, casts, seconds, meals); }
+
         Patrol {
             if (API.maapetit_run_validate_patrol_v2(casts, seconds, meals) != 0)
                 throw new IllegalArgumentException("Invalid patrol limits: casts=" + casts + ", seconds=" + seconds + ", meals=" + meals);
         }
     }
 
-    NativeRun(Patrol patrol, long now) {
-        handle = patrol == null ? API.maapetit_run_new_v1(0, now)
-                : API.maapetit_run_patrol_v3(now, patrol.casts(), patrol.seconds(), patrol.meals());
+    NativeRun(Route patrol, long now) {
+        handle = patrol == null ? API.maapetit_run_new_v1(0, now) : patrol.start(now);
         if (handle == null) throw new IllegalStateException("无法创建任务");
     }
 
@@ -74,6 +84,12 @@ final class NativeRun implements AutoCloseable {
     private Input input(int status) {
         if (status != 0) throw new IllegalStateException("Invalid coastal observation");
         return Input.values()[out[0]];
+    }
+
+    String motion(Input input) {
+        return input == Input.MOVE || input == Input.SWIPE
+                ? " delta=" + (out[4] - out[2]) + "," + (out[5] - out[3]) + " settleMs=" + out[1]
+                : "";
     }
 
     void dispatch(Input input, CastSession game, CoastalCore core, CoastalModels.Detection scene) {

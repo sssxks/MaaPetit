@@ -12,7 +12,7 @@ record ScanOptions(int fishThreads, int shoreThreads, boolean spin, Shore shore,
 
     static ScanOptions parse(String mode, Bundle args) {
         boolean test = "benchmark".equals(mode) || "replay".equals(mode);
-        boolean patrol = "patrol".equals(mode);
+        boolean patrol = "patrol".equals(mode) || "survey".equals(mode);
         int fish = test || patrol ? count(args, "threads", patrol ? 3 : 0) : 0;
         boolean spin = !test || !"no".equals(args.getString("spin"));
         Shore shore = switch (args.getString("shoreProvider", patrol ? "auto" : "cpu")) {
