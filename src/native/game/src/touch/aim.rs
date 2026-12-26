@@ -1,5 +1,8 @@
 //! Feedback from a rod drag usually reaches the display one observation late.
 //! Use delivery times, not loop counts: changing detector speed changes the lag.
+mod facing;
+
+use self::facing::Facing;
 use super::{Input, Session};
 use petit_hud::{Center, Heading, ROD_BUTTON, aim_offset, drag_offset};
 use petit_task::{CastObservation, Command, Request};
@@ -80,7 +83,7 @@ pub(super) struct Aim {
     last_shadow: Option<(u64, Center)>,
     velocity: Center,
     pending: Option<Drag>,
-    last_heading: Option<(u64, Center, Heading)>,
+    facing: Option<Facing>,
     correction: Option<Correction>,
 }
 
@@ -92,7 +95,7 @@ impl Default for Aim {
             last_shadow: None,
             velocity: [0.; 2],
             pending: None,
-            last_heading: None,
+            facing: None,
             correction: None,
         }
     }
@@ -115,27 +118,6 @@ impl Aim {
             return false;
         };
         at.saturating_sub(seen) >= 500 && (x - rx).hypot(y - ry) >= 180.
-    }
-
-    // Adjacent frames must agree on one nearby target. A school,
-    // occlusion or a turn invalidates the vote immediately.
-    fn direction(&mut self, at: u64, frame: &AimFrame<'_>) -> f64 {
-        let previous = self.last_heading.take();
-        let (&[center], Some(heading)) = (frame.fish, frame.heading) else {
-            return 0.;
-        };
-        self.last_heading = Some((at, center, heading));
-        let Some((t, old, prior)) = previous else {
-            return 0.;
-        };
-        if prior != heading
-            || !(15..=180).contains(&at.saturating_sub(t))
-            || (center[0] - old[0]).abs() > 64.
-            || (center[1] - old[1]).abs() > 64.
-        {
-            return 0.;
-        }
-        heading_x(heading)
     }
 
     fn observe(
@@ -249,8 +231,9 @@ impl Session {
         }
         let at = now.saturating_sub(age);
         let stray = self.aim.lost_before_drag(at, &frame);
-        let first_heading = self.aim.last_heading.is_none();
-        let direction = self.aim.direction(at, &frame);
+        let first_heading = self.aim.facing.is_none();
+        self.aim.facing = Facing::observe(self.aim.facing.take(), at, &frame);
+        let direction = self.aim.facing.as_ref().map_or(0., Facing::direction);
         let AimFrame {
             hit, ring, fish, ..
         } = frame;
@@ -702,6 +685,46 @@ mod tests {
             ..partial
         };
         assert_eq!(s.aim(681, 228, 48, settled), Some(Input::Release));
+    }
+
+    #[test]
+    fn a_glint_can_hide_the_tail_during_the_drag() {
+        let mut s = held();
+        for (now, since, age, x, y, heading) in [
+            (231, 210, 28, 684., 209., None),
+            (280, 259, 30, 678., 217.5, None),
+            (325, 304, 49, 673., 224.5, Some(Heading::Left)),
+        ] {
+            s.aim(
+                now,
+                since,
+                age,
+                AimFrame {
+                    heading,
+                    fish: &[[x, y]],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        let drag = scene(false, Some([703., 241.]), &[[670.5, 222.5]]);
+        assert!(matches!(s.aim(378, 357, 34, drag), Some(Input::Drag(..))));
+        let partial = scene(false, Some([696., 250.]), &[[663.5, 239.5]]);
+        assert_eq!(s.aim(468, 81, 35, partial), Some(Input::Delay(0)));
+        let hit = AimFrame {
+            hit: true,
+            heading: Some(Heading::Left),
+            fish: &[[654.5, 244.5]],
+            ring: Some([681., 257.]),
+        };
+        // The camera has only shown part of the first drag. Check
+        // again before releasing behind the head or dragging twice.
+        assert_eq!(s.aim(513, 126, 46, hit), Some(Input::Delay(0)));
+        let settled = AimFrame {
+            ring: Some([660., 248.]),
+            ..hit
+        };
+        assert_eq!(s.aim(597, 210, 40, settled), Some(Input::Release));
     }
 
     #[test]
