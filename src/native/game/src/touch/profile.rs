@@ -27,11 +27,40 @@ pub(super) struct Search {
     eat_ms: u64,
     hidden_ms: u64,
     observe_ms: u64,
+    edge: Corrections,
+    tail: Corrections,
     #[serde(skip)]
     active: Option<(u64, Phase)>,
 }
 
+#[derive(Default, Serialize)]
+struct Corrections {
+    casts: u64,
+    extra_ms: u64,
+    // Only comparable single-shadow observations contribute to distance.
+    paired: u64,
+    from_px: u64,
+    to_px: u64,
+}
+
 impl Search {
+    pub(super) fn correction(
+        &mut self,
+        tail: bool,
+        extra: u64,
+        before: [f64; 2],
+        after: Option<[f64; 2]>,
+    ) {
+        let counter = if tail { &mut self.tail } else { &mut self.edge };
+        counter.casts += 1;
+        counter.extra_ms += extra;
+        if let Some([x, y]) = after {
+            counter.paired += 1;
+            counter.from_px += before[0].hypot(before[1]).round() as u64;
+            counter.to_px += x.hypot(y).round() as u64;
+        }
+    }
+
     pub(super) fn pause(&mut self, now: u64) {
         let Some((since, phase)) = self.active.take() else {
             return;
@@ -83,6 +112,24 @@ impl Session {
 mod tests {
     use super::*;
     use petit_task::Run;
+
+    #[test]
+    fn a_recenter_records_extra_time_and_only_compares_visible_shadows() {
+        let mut profile = Search::default();
+        profile.correction(false, 184, [8., -41.5], Some([-3., 4.]));
+        profile.correction(false, 223, [30., -20.], None);
+        profile.correction(true, 159, [-16., -2.], Some([0., 1.]));
+        assert_eq!((profile.edge.casts, profile.edge.extra_ms), (2, 407));
+        assert_eq!(
+            (
+                profile.edge.paired,
+                profile.edge.from_px,
+                profile.edge.to_px
+            ),
+            (1, 42, 5)
+        );
+        assert_eq!((profile.tail.casts, profile.tail.extra_ms), (1, 159));
+    }
 
     #[test]
     fn count_only_scan_intervals_and_keep_the_same_clock_across_snapshots() {

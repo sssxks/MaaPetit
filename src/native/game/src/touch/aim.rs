@@ -35,13 +35,37 @@ impl Drag {
     }
 }
 
+// A solid ring can still be behind the head or just touch the near
+// edge of a shadow. Spend at most one extra movement on either case.
+struct Correction {
+    at: u64,
+    error: Center,
+    trailing: bool,
+}
+
+impl Correction {
+    fn for_hit(at: u64, error: Center, direction: f64) -> Option<Self> {
+        let [x, y] = error;
+        let trailing = direction * x >= 16.;
+        // During the opening zoom the shadow moves down. Do not chase
+        // a fish already below the ring or steer against a known heading.
+        let near_edge =
+            direction == 0. && (y <= -40. || (y <= -16. && x.abs() >= 16. && x.hypot(y) >= 32.));
+        (trailing || near_edge).then_some(Self {
+            at,
+            error,
+            trailing,
+        })
+    }
+}
+
 pub(super) struct Aim {
     point: [i32; 2],
     opening: Option<(u64, f64)>,
     velocity: Center,
     pending: Option<Drag>,
     last_heading: Option<(u64, Center, Heading)>,
-    corrected_tail: bool,
+    correction: Option<Correction>,
 }
 
 impl Default for Aim {
@@ -52,7 +76,7 @@ impl Default for Aim {
             velocity: [0.; 2],
             pending: None,
             last_heading: None,
-            corrected_tail: false,
+            correction: None,
         }
     }
 }
@@ -197,30 +221,42 @@ impl Session {
             hit, ring, fish, ..
         } = frame;
         let error = ring.and_then(|r| aim_offset(r, fish));
-        // A solid ring can be behind a swimming fish. Allow one more
-        // correction in that case, without hunting on every solid frame.
-        let trailing =
-            hit && !self.aim.corrected_tail && error.is_some_and(|[x, _]| direction * x >= 16.);
+        let correct = if hit && self.aim.correction.is_none() && fish.len() == 1 {
+            error.and_then(|e| Correction::for_hit(now, e, direction))
+        } else {
+            None
+        };
+        let release = hit && correct.is_none();
         // Early acceptance of a projected hit can release the rod, but
         // never use that partial motion to compute a second correction.
         if !self
             .aim
-            .observe(at, since.saturating_sub(age), fish, error, hit && !trailing)
+            .observe(at, since.saturating_sub(age), fish, error, release)
         {
             return Some(Input::Delay(0));
         }
         let obs = CastObservation {
-            hit: hit && !trailing,
+            hit: release,
             fish: !fish.is_empty(),
             ..Default::default()
         };
         let command = self.frame(now, obs, true, since, ring.is_some())?;
         if command == Command::Release {
             self.bobber = ring.and_then(petit_hud::Bobber::new);
+            if let (Some(profile), Some(correction)) = (&mut self.profile, &self.aim.correction) {
+                profile.correction(
+                    correction.trailing,
+                    now.saturating_sub(correction.at),
+                    correction.error,
+                    error.filter(|_| fish.len() == 1),
+                );
+            }
         }
         match (command, error) {
             (Command::Adjust, Some(error)) => {
-                self.aim.corrected_tail |= trailing;
+                if let Some(correction) = correct {
+                    self.aim.correction = Some(correction);
+                }
                 Some(self.aim.adjust(at, age, error, direction))
             }
             (Command::Adjust, None) => Some(Input::Delay(60)),
@@ -490,6 +526,27 @@ mod tests {
                 hit: true,
             };
             assert_eq!(s.aim(t, t, 30, hit), Some(Input::Release));
+        }
+    }
+
+    #[test]
+    fn recenter_once_on_the_near_edge_of_a_single_shadow() {
+        // The two missed casts at 2156 s and 2244 s both had solid rings.
+        for (ring, shadow) in [([579., 306.], [610., 288.]), ([695., 264.], [687., 222.5])] {
+            let mut s = held();
+            let frame = scene(true, Some(ring), std::slice::from_ref(&shadow));
+            assert!(matches!(s.aim(660, 260, 40, frame), Some(Input::Drag(..))));
+            assert_eq!(s.aim(750, 90, 50, frame), Some(Input::Delay(0)));
+            assert_eq!(s.aim(870, 210, 40, frame), Some(Input::Release));
+        }
+    }
+
+    #[test]
+    fn accept_schools_occlusion_and_incoming_hits_without_retargeting() {
+        let school = [[687., 222.5], [678., 213.]];
+        for fish in [&school[..], &[], &[[687., 306.]]] {
+            let frame = scene(true, Some([695., 264.]), fish);
+            assert_eq!(held().aim(660, 260, 40, frame), Some(Input::Release));
         }
     }
 
