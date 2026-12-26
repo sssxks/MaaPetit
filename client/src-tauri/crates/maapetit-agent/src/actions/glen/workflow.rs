@@ -79,16 +79,44 @@ fn adjust(ui: &impl Ui, slot: Slot, selection: &Selection) -> Result<bool> {
     Ok(false)
 }
 
-fn inspect(ui: &impl Ui, slot: Slot, stock: Option<u32>, plan: &mut Plan) -> Result {
+#[derive(Default)]
+struct Tail {
+    // None until the first aquatic item. Unknown or skipped tiles do not
+    // indicate that we have entered the non-aquatic part of the list.
+    non_aquatic: Option<u8>,
+}
+impl Tail {
+    fn observe(&mut self, aquatic: bool) {
+        if aquatic {
+            self.non_aquatic = Some(0);
+        } else if let Some(count) = &mut self.non_aquatic {
+            *count += 1;
+        }
+    }
+    fn finished(&self) -> bool {
+        self.non_aquatic.is_some_and(|count| count >= 12)
+    }
+}
+
+fn inspect(
+    ui: &impl Ui,
+    slot: Slot,
+    stock: Option<u32>,
+    plan: &mut Plan,
+    tail: &mut Tail,
+) -> Result {
     ui.perform(Control::Inspect(slot))?;
     let screen = ui.inventory()?;
     if !slot.selected(screen.pixels()) {
         return Err("未确认目标格已勾选，已停止。");
     }
-    let Some(draft) = screen
-        .detail(slot)
-        .and_then(|detail| plan.draft(&detail, stock))
-    else {
+    let Some(detail) = screen.detail(slot) else {
+        return cancel(ui, slot);
+    };
+    if !detail.category.is_empty() {
+        tail.observe(detail.aquatic());
+    }
+    let Some(draft) = plan.draft(&detail, stock) else {
         return cancel(ui, slot);
     };
     if !adjust(ui, slot, &draft)? {
@@ -116,6 +144,7 @@ pub(super) fn select(ui: &impl Ui, warning: &Template, plan: &mut Plan) -> Resul
     }
     let mut seen: Vec<Vec<u8>> = Vec::new();
     let mut preselected = false;
+    let mut tail = Tail::default();
     for page in 0..25 {
         let start = ui.inventory()?;
         let rows = grid::rows(start.pixels());
@@ -123,15 +152,18 @@ pub(super) fn select(ui: &impl Ui, warning: &Template, plan: &mut Plan) -> Resul
             return Err("没有识别到可靠的四列背包布局。");
         }
         for row in rows {
-            let signature = row
-                .iter()
-                .flat_map(|s| grid::fingerprint(start.pixels(), [s.x - 18, s.y - 18, 36, 36]))
-                .collect::<Vec<_>>();
-            if seen.iter().any(|old| grid::similar(old, &signature, 5.5)) {
+            let signature = |pixels: &super::Pixels| {
+                row.iter()
+                    .flat_map(|s| grid::fingerprint(pixels, [s.x - 18, s.y - 18, 36, 36]))
+                    .collect::<Vec<_>>()
+            };
+            let original = signature(start.pixels());
+            if seen.iter().any(|old| grid::similar(old, &original, 5.5)) {
                 continue;
             }
-            seen.push(signature);
-            for slot in row {
+            seen.push(original);
+            let prior = plan.slots;
+            for &slot in &row {
                 if !plan.pending() {
                     return Ok(());
                 }
@@ -162,7 +194,14 @@ pub(super) fn select(ui: &impl Ui, warning: &Template, plan: &mut Plan) -> Resul
                 {
                     return Err("背包内容发生变化，已停止勾选。");
                 }
-                inspect(ui, slot, stock, plan)?;
+                inspect(ui, slot, stock, plan, &mut tail)?;
+                if tail.finished() {
+                    ui.log("连续识别到 12 格非水生生物，结束扫描。");
+                    return Ok(());
+                }
+            }
+            if prior != plan.slots && plan.pending() {
+                seen.push(signature(ui.inventory()?.pixels()));
             }
         }
         if page == 24 || !plan.pending() {
@@ -184,4 +223,22 @@ pub(super) fn select(ui: &impl Ui, warning: &Template, plan: &mut Plan) -> Resul
         }
     }
     Ok(())
+}
+
+#[test]
+fn non_aquatic_tail_starts_only_after_fish() {
+    let mut tail = Tail::default();
+    for _ in 0..15 {
+        tail.observe(false);
+    }
+    assert!(!tail.finished());
+    for _ in 0..2 {
+        tail.observe(true);
+        for _ in 0..11 {
+            tail.observe(false);
+        }
+        assert!(!tail.finished());
+    }
+    tail.observe(false);
+    assert!(tail.finished());
 }

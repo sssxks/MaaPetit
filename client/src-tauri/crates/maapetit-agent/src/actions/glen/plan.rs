@@ -110,9 +110,23 @@ enum Mode {
 #[serde(default)]
 pub(super) struct Config {
     quota_mode: Mode,
+    #[serde(deserialize_with = "read_reserve")]
     reserve_count: u32,
     pub exclude_undonated: bool,
     exclude_radiant: bool,
+}
+
+fn read_reserve<'de, D: serde::Deserializer<'de>>(input: D) -> Result<u32, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Count {
+        Number(u32),
+        Text(String),
+    }
+    match Count::deserialize(input)? {
+        Count::Number(n) => Ok(n),
+        Count::Text(s) => s.trim().parse().map_err(serde::de::Error::custom),
+    }
 }
 
 impl Default for Config {
@@ -143,6 +157,16 @@ pub(super) struct Detail {
     pub radiant: bool,
 }
 
+impl Detail {
+    pub fn aquatic(&self) -> bool {
+        let text = &self.category;
+        !["非水生", "non-aquatic", "nonaquatic"]
+            .iter()
+            .any(|s| text.contains(s))
+            && ["水生", "aquatic"].iter().any(|s| text.contains(s))
+    }
+}
+
 pub(super) struct Selection {
     pub species: Species,
     pub stars: u8,
@@ -170,9 +194,7 @@ impl Plan {
     }
     pub fn draft(&self, detail: &Detail, tile: Option<u32>) -> Option<Selection> {
         let stock = detail.quantity;
-        if !["水生", "aquatic"]
-            .iter()
-            .any(|s| detail.category.contains(s))
+        if !detail.aquatic()
             || !(1..=3).contains(&detail.stars)
             || tile.is_some_and(|count| count != stock)
             || (self.config.exclude_undonated && detail.undonated)
@@ -299,6 +321,14 @@ mod tests {
                 None
             )
             .is_none());
+    }
+    #[test]
+    fn option_accepts_typed_and_text_reserves_without_weakening_protection() {
+        for v in [json!("3"), json!(3)] {
+            let config: Config = serde_json::from_value(json!({"reserve_count":v})).unwrap();
+            assert_eq!(config.reserve(), 3);
+        }
+        assert!(serde_json::from_value::<Config>(json!({"reserve_count":"-1"})).is_err());
     }
     #[test]
     fn server_day_resets_at_local_six() {
