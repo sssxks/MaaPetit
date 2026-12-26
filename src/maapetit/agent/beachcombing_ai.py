@@ -9,10 +9,10 @@ import threading
 import cv2
 import numpy as np
 
-from maapetit.agent.coastal_ai import _infer_net, _net_backend_name
+from maapetit.agent.coastal_ai import _OnnxNet, _infer_net, _load_onnx_net, _net_backend_name, _net_ready
 from maapetit.agent.daily.runtime import RESOURCE
 from maapetit.agent.img_types import Frame
-from maapetit.agent.ort_ctypes import OrtCtypesSession, _dml_enabled, create_ort_session
+from maapetit.agent.ort_ctypes import OrtCtypesSession, _dml_enabled
 
 
 BEACH_MODEL_PATH = RESOURCE / "model" / "beachcombing" / "beachcombing_det.onnx"
@@ -107,11 +107,11 @@ def _decode(
 
 
 class BeachDetectorAI:
-    """Thread-safe YOLO detector using ORT (optional DirectML) or OpenCV DNN."""
+    """Thread-safe YOLO detector using the shared vision backend."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._net: OrtCtypesSession | cv2.dnn.Net | None = None
+        self._net: _OnnxNet | None = None
         if not BEACH_MODEL_PATH.is_file():
             return
         data = BEACH_MODEL_PATH.read_bytes()
@@ -119,18 +119,13 @@ class BeachDetectorAI:
             return
         self._in_h, self._in_w = _input_shape(data)
         self._canvas = np.full((self._in_h, self._in_w, 3), 114, dtype=np.uint8)
-        self._net = create_ort_session(
-            data, warmup_shape=(1, 3, self._in_h, self._in_w),
+        self._net = _load_onnx_net(
+            BEACH_MODEL_PATH, warmup_shape=(1, 3, self._in_h, self._in_w), raw=data,
         )
-        if self._net is None:
-            # Loading from bytes also supports non-ASCII installation paths on Windows.
-            self._net = cv2.dnn.readNetFromONNX(np.frombuffer(data, dtype=np.uint8))
-            self._net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV)
-            self._net.setPreferableTarget(cv2.dnn.DNN_TARGET_CPU)
 
     @property
     def ready(self) -> bool:
-        return self._net is not None
+        return _net_ready(self._net)
 
     @property
     def backend(self) -> str:
@@ -199,23 +194,13 @@ class BeachSegmenterAI:
         self.input_w = _SEG_INPUT_W
         self.input_h = _SEG_INPUT_H
         self._lock = threading.Lock()
-        self._net: OrtCtypesSession | cv2.dnn.Net | None = None
-        if not BEACH_SEG_MODEL_PATH.is_file():
-            return
-        data = BEACH_SEG_MODEL_PATH.read_bytes()
-        if not data:
-            return
-        self._net = create_ort_session(
-            data, warmup_shape=(1, 3, self.input_h, self.input_w),
+        self._net = _load_onnx_net(
+            BEACH_SEG_MODEL_PATH, warmup_shape=(1, 3, self.input_h, self.input_w),
         )
-        if self._net is None:
-            self._net = cv2.dnn.readNetFromONNX(np.frombuffer(data, dtype=np.uint8))
-            self._net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV)
-            self._net.setPreferableTarget(cv2.dnn.DNN_TARGET_CPU)
 
     @property
     def ready(self) -> bool:
-        return self._net is not None
+        return _net_ready(self._net)
 
     @property
     def backend(self) -> str:

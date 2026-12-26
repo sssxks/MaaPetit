@@ -178,6 +178,7 @@ def _cpu_threads_for_model(model_id: str) -> int:
 
 def _load_onnx_net(
     model_path: Path, *, prefer_ort: bool = True, warmup_shape: tuple[int, ...],
+    raw: bytes | None = None,
 ) -> _OnnxNet | None:
     """Load an ONNX network from bytes so non-ASCII Windows paths never fail.
 
@@ -212,7 +213,8 @@ def _load_onnx_net(
                 session = None
             if session is not None:
                 return session
-    raw = model_path.read_bytes()
+    if raw is None:
+        raw = model_path.read_bytes()
     if not raw:
         return None
     if prefer_ort:

@@ -11,7 +11,8 @@ import cv2
 import numpy as np
 
 from maapetit.agent import beachcombing_ai as ai
-from maapetit.agent import ort_ctypes
+from maapetit.agent import coastal_ai, ort_ctypes
+from maapetit.agent.img_types import F32Array, U8Array
 from maapetit.agent.beachcombing.navigation import path_hits_deep_ocean, plan_sand_edge_route
 from maapetit.agent.beachcombing.reef import ReefOrbiter, compute_reef_avoidance, reef_apf_avoidance_deg
 from maapetit.agent.beachcombing.tracking import (
@@ -43,7 +44,7 @@ from maapetit.agent.game_view import REFERENCE_SIZE
 from maapetit.agent.img_types import Frame
 
 
-def _predictions(*rows: tuple[float, float, float, float, int, float]) -> np.ndarray:
+def _predictions(*rows: tuple[float, float, float, float, int, float]) -> F32Array:
     output = np.zeros((1, 19, len(rows)), dtype=np.float32)
     for i, (cx, cy, w, h, class_id, confidence) in enumerate(rows):
         output[0, :4, i] = cx, cy, w, h
@@ -64,7 +65,7 @@ class TestBeachDetector(unittest.TestCase):
         output[0, 4, 0] = 0.7
         frame = np.full((720, 1280, 3), (0, 51, 255), dtype=np.uint8)
         net = Mock()
-        with patch.object(ai, "create_ort_session", return_value=net):
+        with patch.object(coastal_ai, "create_ort_session", return_value=net):
             detector = ai.BeachDetectorAI()
         for layout in (output, output.transpose(0, 2, 1)):
             with self.subTest(shape=layout.shape):
@@ -86,7 +87,7 @@ class TestBeachDetector(unittest.TestCase):
         net = Mock()
         # The same 960x544 network letterboxes a 512x512 crop with 208 px of padding on each side.
         net.forward.return_value = _predictions((480.0, 272.0, 34.0, 34.0, 1, 0.88))
-        with patch.object(ai, "create_ort_session", return_value=net):
+        with patch.object(coastal_ai, "create_ort_session", return_value=net):
             crop_det = ai.BeachDetectorAI()
         hits = crop_det.detect_crop(frame, (700.0, 360.0), crop_size=512)
         self.assertEqual(len(hits), 1)
@@ -116,11 +117,13 @@ class TestBeachDetector(unittest.TestCase):
         self.assertEqual(hits[0].box, (0, 0, 20, 20))
 
     def test_empty_and_wrong_model_output(self) -> None:
-        kwargs = dict(width=960, height=960, scale=1, pad_x=0, pad_y=0, confidence=0.25)
-        self.assertEqual(ai._decode(_predictions(), **kwargs), [])
+        def decode(output: F32Array) -> list[ai.BeachDetection]:
+            return ai._decode(output, width=960, height=960, scale=1, pad_x=0, pad_y=0, confidence=0.25)
+
+        self.assertEqual(decode(_predictions()), [])
         for shape in ((1, 6, 8400), (2, 19, 12), (19,)):
             with self.subTest(shape=shape), self.assertRaises(ValueError):
-                ai._decode(np.zeros(shape, dtype=np.float32), **kwargs)
+                decode(np.zeros(shape, dtype=np.float32))
 
     def test_bundled_onnx_models_infer_with_default_backend_and_opencv_fallback(self) -> None:
         self.assertTrue(ai.BEACH_MODEL_PATH.is_file())
@@ -129,7 +132,7 @@ class TestBeachDetector(unittest.TestCase):
         with patch.dict(os.environ, {"MAAPETIT_ORT_DML": "0"}):
             detector = ai.BeachDetectorAI()
             segmenter = ai.BeachSegmenterAI()
-        with patch.object(ai, "create_ort_session", return_value=None):
+        with patch.object(coastal_ai, "create_ort_session", return_value=None):
             det_fb = ai.BeachDetectorAI()
             seg_fb = ai.BeachSegmenterAI()
         for m in (detector, det_fb, segmenter, seg_fb):
@@ -166,7 +169,7 @@ class TestBeachDetector(unittest.TestCase):
             patch.object(ai, "_SEGMENTERS", {}),
             patch.object(task_control, "active_session", return_value=session),
             patch.dict(os.environ, {"MAAPETIT_ORT_DML": ""}),
-            patch.object(ai, "create_ort_session", return_value=Mock()) as load,
+            patch.object(coastal_ai, "create_ort_session", return_value=Mock()) as load,
         ):
             for getter in (ai.get_beach_detector, ai.get_beach_segmenter):
                 session.directml_enabled = False
@@ -238,7 +241,7 @@ def estimate_optical_flow(prev_gray: Frame, curr_gray: Frame) -> FlowEstimate:
 
 
 class TestSandEdgeRoute(unittest.TestCase):
-    def _base_mask(self, fill: int = SEG_SHALLOW_SHOAL) -> np.ndarray:
+    def _base_mask(self, fill: int = SEG_SHALLOW_SHOAL) -> U8Array:
         m = np.full((192, 320), fill, dtype=np.uint8)
         m[:36, :] = SEG_OTHER  # sky above horizon
         return m
