@@ -82,7 +82,7 @@ fn hands_free() -> bool {
     })
 }
 
-fn clear(frame: &Frame<'_>) -> bool {
+pub(in crate::actions) fn clear(frame: &Frame<'_>) -> bool {
     let Some(labels) = frame.ocr([930, 0, 350, 112]) else {
         return false;
     };
