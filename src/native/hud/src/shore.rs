@@ -169,7 +169,20 @@ pub fn boundaries(mask: &[u8]) -> (Option<Coast>, Option<Edge>) {
         distance: (gap as f32).sqrt() / HEIGHT as f32,
     });
     let len = nx.hypot(ny);
-    if ocean < 175 || land < 350 || len < 12. * ocean as f32 {
+    if land < 350 {
+        return (None, edge);
+    }
+    if ocean < 175 {
+        // Walking around a long ramp can leave the sea in the upper
+        // corner, entirely outside the local steering disk.
+        let distant = if edge.is_none() && closest > 64 * 64 {
+            distant_coast(mask)
+        } else {
+            None
+        };
+        return (distant, edge);
+    }
+    if len < 12. * ocean as f32 {
         return (None, edge);
     }
     (
@@ -183,6 +196,29 @@ pub fn boundaries(mask: &[u8]) -> (Option<Coast>, Option<Edge>) {
         }),
         edge,
     )
+}
+
+/// Only accept a substantial, one-sided stretch of distant water. Do not
+/// infer a coast from isolated specks, opposing corners or an old bearing.
+fn distant_coast(mask: &[u8]) -> Option<Coast> {
+    let (mut x, mut y, mut count, mut closest) = (0, 0, 0, i32::MAX);
+    for row in (6_i32..186).step_by(2) {
+        for col in (22_i32..298).step_by(2) {
+            if mask[row as usize * WIDTH + col as usize] == 1 {
+                let (dx, dy) = (col - 160, row - 112);
+                x += dx;
+                y += dy;
+                count += 1;
+                closest = closest.min(dx * dx + dy * dy);
+            }
+        }
+    }
+    let len = (x as f32).hypot(y as f32);
+    (count >= 350 && len > 86. * count as f32).then(|| Coast {
+        normal: [x as f32 / len, y as f32 / len],
+        distance: (closest as f32).sqrt() / HEIGHT as f32,
+        pier_offset: None,
+    })
 }
 
 #[cfg(test)]
@@ -272,6 +308,22 @@ mod tests {
         mask[..WIDTH * 82].fill(1);
         mask[WIDTH * 82..WIDTH * 84].fill(2);
         assert!(boundaries(&mask).1.is_none());
+    }
+
+    #[test]
+    fn a_distant_corner_can_guide_us_back_after_passing_a_long_ramp() {
+        let mut mask = vec![0; AREA];
+        for row in &mut mask.as_chunks_mut::<WIDTH>().0[6..40] {
+            row[30..90].fill(1);
+        }
+        let coast = measure(&mask).unwrap();
+        assert!(coast.normal[0] < -0.6 && coast.normal[1] < -0.6);
+        assert!(coast.distance > 0.5);
+        for row in &mut mask.as_chunks_mut::<WIDTH>().0[6..40] {
+            row[30..90].fill(0);
+            row[30..40].fill(1);
+        }
+        assert!(measure(&mask).is_none());
     }
 
     #[test]

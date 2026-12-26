@@ -221,10 +221,14 @@ impl Patrol {
         let side = if self.reverse { -1. } else { 1. };
         // Move along the tangent with a bounded correction towards the water.
         let correction = if self.recovering && self.circle {
-            // At a headland the usual near-water correction can already
-            // point 25 degrees inland. Step clear of the collision first,
-            // retaining a forward component along the same route.
-            -1.8
+            // Step clear of the collision, retaining a forward component.
+            // After rounding a ramp we may already be high on the beach.
+            // Turning even farther inland would lose the coast entirely.
+            if !pier_ahead && shore.distance > 0.23 {
+                1.8
+            } else {
+                -1.8
+            }
         } else if self.recovering || (self.circle && pier_ahead) {
             -0.42
         } else {
@@ -312,6 +316,17 @@ mod tests {
                 matches!(p.next(true, Some(s), None, stalled), Walk { direction:[x,y],.. } if x < 0. && y > 0.)
             );
         }
+        assert_eq!(p.next(true, Some(s), None, true), Blocked);
+    }
+
+    #[test]
+    fn recover_towards_open_water_when_already_high_on_the_beach() {
+        let mut p = Patrol::island();
+        let mut s = coast().unwrap();
+        s.normal = [-0.36, -0.933];
+        s.distance = 79. / 192.;
+        assert!(matches!(p.next(true, Some(s), None, true),
+            Walk { direction:[x,y],short:true } if x<0. && y < -1.));
         assert_eq!(p.next(true, Some(s), None, true), Blocked);
     }
 
