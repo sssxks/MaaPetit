@@ -223,9 +223,6 @@ impl Session {
             distance: s.distance,
             pier_offset: s.pier_offset,
         });
-        let target = self
-            .task
-            .select_target(petit_hud::reachable_fish(mask, fish));
         let gear = if ready {
             self.obscured_since = None;
             if petit_hud::exhausted(pixels) {
@@ -248,6 +245,9 @@ impl Session {
             self.camera.follow(now, None);
             return self.position(now, gear, shore.filter(|_| pier.is_none()), mask, fish);
         }
+        let target = self
+            .task
+            .select_target(petit_hud::reachable_fish(mask, fish));
         let command = self.task.scan_with_pier(
             now,
             Scan {
@@ -258,6 +258,14 @@ impl Session {
             },
             pier,
         )?;
+        if let Some(stats) = &mut self.profile {
+            if gear == Gear::Ready {
+                stats.patrol_frame(!fish.is_empty(), target.is_some(), command);
+            }
+            if sample && baseline.is_some() {
+                stats.movement_check(stalled);
+            }
+        }
         if self
             .recovery
             .is_some_and(|(start, _)| now.saturating_sub(start) >= 450)
@@ -310,6 +318,9 @@ impl Session {
                     Command::Walk(dir, false)
                 } else {
                     // The game ignored the press. Re-arm on the next scan.
+                    if let Some(stats) = &mut self.profile {
+                        stats.rearm();
+                    }
                     Command::Wait
                 }
             }
@@ -329,6 +340,9 @@ impl Session {
         {
             let missing = !petit_hud::joystick_active(pixels);
             if missing && self.missing_stick {
+                if let Some(stats) = &mut self.profile {
+                    stats.rearm();
+                }
                 self.walk_start = None;
                 self.camera.follow(now, None);
                 return Some(Command::Wait);
@@ -363,6 +377,9 @@ impl Session {
             return Some(Command::Walk(direction, false));
         }
         self.approach = None;
+        if let Some(stats) = &mut self.profile {
+            stats.positioned(matches!(step, Step::Ready));
+        }
         if matches!(step, Step::Ready) {
             // Release the stick before the fresh, stationary aim frame.
             return Some(Command::Wait);

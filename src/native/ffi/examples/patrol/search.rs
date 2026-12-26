@@ -32,6 +32,8 @@ struct Snapshot {
     with_shadows: u64,
     edge: Corrections,
     tail: Corrections,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    patrol: Option<BTreeMap<String, u64>>,
     #[serde(flatten)]
     stages: BTreeMap<String, u64>,
 }
@@ -43,6 +45,13 @@ impl Snapshot {
             && self.with_shadows - last.with_shadows <= self.frames - last.frames
             && self.edge.consistent(&last.edge)
             && self.tail.consistent(&last.tail)
+            && last.patrol.as_ref().is_none_or(|before| {
+                self.patrol.as_ref().is_some_and(|after| {
+                    before
+                        .iter()
+                        .all(|(k, v)| after.get(k).is_some_and(|a| a >= v))
+                })
+            })
             && self.stages.keys().all(|key| key.ends_with("_ms"))
             && (last.stages.is_empty() || self.stages.keys().eq(last.stages.keys()))
             && last.stages.iter().all(|(k, &v)| self.stages[k] >= v)

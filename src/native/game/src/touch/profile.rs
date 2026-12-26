@@ -11,12 +11,31 @@ enum Phase {
     Recover,
     Turn,
     Eat,
+    Landing,
     Hidden,
     Observe,
 }
 
+// Count the transition from seeing a shadow to getting the rod ready.
+// Frames are not unique fish. A failed approach can see the same fish again.
+#[derive(Default, Serialize)]
+struct Patrol {
+    available_frames: u64,
+    detected_frames: u64,
+    reachable_frames: u64,
+    approaches: u64,
+    positioned: u64,
+    lost: u64,
+    movement_checks: u64,
+    stalled: u64,
+    rearmed: u64,
+    hidden_stops: u64,
+    landing_hidden_ms: u64,
+}
+
 #[derive(Default, Serialize)]
 pub(super) struct Search {
+    patrol: Patrol,
     frames: u64,
     with_shadows: u64,
     walk_ms: u64,
@@ -44,6 +63,29 @@ struct Corrections {
 }
 
 impl Search {
+    pub(super) fn patrol_frame(&mut self, detected: bool, reachable: bool, command: Command) {
+        self.patrol.available_frames += 1;
+        self.patrol.detected_frames += u64::from(detected);
+        self.patrol.reachable_frames += u64::from(reachable);
+        self.patrol.approaches += u64::from(matches!(command, Command::Face(_)));
+    }
+
+    pub(super) fn positioned(&mut self, ready: bool) {
+        if ready {
+            self.patrol.positioned += 1;
+        } else {
+            self.patrol.lost += 1;
+        }
+    }
+
+    pub(super) fn movement_check(&mut self, stalled: bool) {
+        self.patrol.movement_checks += 1;
+        self.patrol.stalled += u64::from(stalled);
+    }
+
+    pub(super) fn rearm(&mut self) {
+        self.patrol.rearmed += 1;
+    }
     pub(super) fn correction(
         &mut self,
         tail: bool,
@@ -72,6 +114,10 @@ impl Search {
             Phase::Recover => &mut self.recover_ms,
             Phase::Turn => &mut self.turn_ms,
             Phase::Eat => &mut self.eat_ms,
+            Phase::Landing => {
+                self.patrol.landing_hidden_ms += now.saturating_sub(since);
+                &mut self.hidden_ms
+            }
             Phase::Hidden => &mut self.hidden_ms,
             Phase::Observe => &mut self.observe_ms,
         };
@@ -91,12 +137,16 @@ impl Session {
             return;
         };
         stats.pause(now);
+        if !ready && self.stick.is_some() {
+            stats.patrol.hidden_stops += 1;
+        }
         stats.frames += 1;
         stats.with_shadows += u64::from(fish);
         let phase = match cmd {
             Command::Stop => return,
             Command::Eat => Phase::Eat,
             Command::Turn(_) => Phase::Turn,
+            _ if !ready && self.task.after_landing() => Phase::Landing,
             _ if !ready => Phase::Hidden,
             _ if self.approach.is_some() || self.task.confirming_target() => Phase::Track,
             Command::Walk(..) if self.recovery.is_some() => Phase::Recover,
@@ -112,6 +162,36 @@ impl Session {
 mod tests {
     use super::*;
     use petit_task::Run;
+
+    #[test]
+    fn distinguish_unreachable_shadows_from_losing_a_confirmed_approach() {
+        let mut session = Session::continuous(Run::island());
+        let _ = session.search_profile();
+        let pixels = vec![0; 1280 * 576 * 4];
+        let mut mask = vec![0; 320 * 192];
+        mask[..320 * 81].fill(1);
+        let mut scan = |at, ready, fish: &[[f32; 2]]| {
+            let command = session.scan(at, ready, &pixels, &mask, fish).unwrap();
+            session.input(command);
+        };
+        scan(0, true, &[[600., 20.]]);
+        scan(50, false, &[]);
+        scan(150, true, &[]);
+        scan(200, true, &[[490., 210.]]);
+        scan(250, true, &[[490., 210.]]);
+        scan(300, true, &[[490., 210.]]);
+        scan(450, true, &[]);
+        let stats = session.profile.unwrap();
+        assert_eq!(stats.hidden_ms, 100);
+        assert_eq!(stats.patrol.hidden_stops, 1);
+        assert_eq!(stats.patrol.landing_hidden_ms, 0);
+        assert_eq!(stats.patrol.available_frames, 4);
+        assert_eq!(stats.patrol.detected_frames, 3);
+        assert_eq!(stats.patrol.reachable_frames, 2);
+        assert_eq!(stats.patrol.approaches, 1);
+        assert_eq!(stats.patrol.lost, 1);
+        assert_eq!(stats.patrol.positioned, 0);
+    }
 
     #[test]
     fn a_recenter_records_extra_time_and_only_compares_visible_shadows() {
