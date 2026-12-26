@@ -56,6 +56,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     if list {
         return Ok(());
     }
+    actions::register_recognition()?;
     AgentServer::start_up(&socket)?;
     if env::var_os("MAAPETIT_NOTIFY_READY").as_deref() == Some("1".as_ref()) {
         let mut stdout = io::stdout().lock();
