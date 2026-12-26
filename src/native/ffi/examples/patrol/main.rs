@@ -68,16 +68,33 @@ struct Patrol {
     casts: Vec<Cast>,
     end: Option<u64>,
     scans: Scans,
+    trace: Option<Value>,
 }
 
 fn parse(text: &str) -> Result<Patrol> {
     let mut scans = Scans::default();
+    let mut trace = None;
     let mut casts: Vec<Cast> = Vec::new();
     let mut end = None;
     for line in text
         .lines()
         .filter_map(|line| line.split_once("coastal=").map(|(_, event)| event))
     {
+        // The trace writer joins and reports its counters after runMs.
+        if line.starts_with("traceSamples=") {
+            ensure!(trace.is_none(), "duplicate trace report");
+            let metric = |key| -> Result<u64> { Ok(field(line, key)?.parse()?) };
+            let samples = metric("traceSamples=")?;
+            let copy = metric("copyUs=")?;
+            trace = Some(json!({
+                "samples": samples, "copy_us": copy, "peak_us": metric("peakUs=")?,
+                "mean_copy_us": (samples > 0).then(|| copy as f64 / samples as f64),
+                "saved": metric("saved=")?, "skipped": metric("skipped=")?,
+                "failed": metric("failed=")?, "bytes_written": metric("bytes=")?,
+                "write_ms": metric("writeMs=")?, "cpu_ms": metric("cpuMs=")?,
+            }));
+            continue;
+        }
         ensure!(end.is_none(), "unexpected event after run end");
         if let Some(search) = line.strip_prefix("search=") {
             scans.record(casts.len(), search)?;
@@ -151,7 +168,12 @@ fn parse(text: &str) -> Result<Patrol> {
             "run ends before the last observation"
         );
     }
-    Ok(Patrol { casts, end, scans })
+    Ok(Patrol {
+        casts,
+        end,
+        scans,
+        trace,
+    })
 }
 
 fn stats(values: impl Iterator<Item = u64>) -> Value {
@@ -198,6 +220,7 @@ fn profile(patrol: &Patrol) -> Value {
         "blocks": clock::blocks(casts, observed),
         "evidence": Sampling::profile(casts),
         "search": patrol.scans.profile(casts),
+        "trace": patrol.trace,
         "ms": {
             "previous_evidence_to_press": stats(casts.windows(2).filter_map(|p|
                 (p[1].released - p[1].aim).checked_sub(p[0].landed?))),
@@ -242,8 +265,11 @@ coastal=firstDipMs=0 waitMs=600 hooked=false
 coastal=search={"frames":4,"with_shadows":3,"walk_ms":60,"track_ms":120,"edge":{"casts":1,"extra_ms":100,"paired":1,"from_px":38,"to_px":4},"tail":{"casts":1,"extra_ms":150,"paired":0,"from_px":0,"to_px":0}}
 coastal=releaseMs=5200 aimMs=300 {"fish":[]}
 coastal=search={"frames":5,"with_shadows":3,"walk_ms":130,"track_ms":120,"edge":{"casts":1,"extra_ms":100,"paired":1,"from_px":38,"to_px":4},"tail":{"casts":1,"extra_ms":150,"paired":0,"from_px":0,"to_px":0}}
-coastal=runMs=8000"#;
+coastal=runMs=8000
+coastal=traceSamples=4 started=12345678 copyUs=1010 peakUs=310 saved=2 skipped=0 failed=0 bytes=43210 writeMs=50 cpuMs=45"#;
         let summary = profile(&parse(log).unwrap());
+        assert_eq!(summary["trace"]["mean_copy_us"], 252.5);
+        assert_eq!(summary["trace"]["bytes_written"], 43210);
         let searches = &summary["search"];
         assert_eq!(searches["frames_per_second"], 20.);
         assert_eq!(searches["edge"]["press_to_dip_ms"]["sum"], 1000);
