@@ -7,8 +7,14 @@ mod footprints;
 mod local_ocr;
 mod mail;
 mod markers;
+#[cfg(windows)]
+pub(super) mod redeem;
 #[cfg(test)]
 mod replay;
+#[cfg(windows)]
+mod visit;
+#[cfg(windows)]
+pub(super) use visit::run as star_visit;
 
 use maa_framework::{common::Rect, context::Context, custom::ActionArgs};
 use std::time::Duration;
