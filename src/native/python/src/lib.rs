@@ -85,6 +85,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     #[cfg(windows)]
     wasapi::register(m)?;
     m.add_class::<audio::KnockDetector>()?;
+    m.add_class::<audio::KnockStream>()?;
     m.add_class::<audio::KnockTimer>()?;
     m.add_class::<audio::AudioResampler>()?;
     m.add_class::<audio::AudioTimeline>()?;

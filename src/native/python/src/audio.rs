@@ -49,6 +49,38 @@ impl KnockDetector {
 }
 
 #[pyclass(module = "maapetit._native")]
+pub(crate) struct KnockStream {
+    stream: petit_audio::KnockStream,
+    samples: Vec<f64>,
+}
+
+#[pymethods]
+impl KnockStream {
+    #[new]
+    fn new() -> Self {
+        Self {
+            stream: petit_audio::KnockStream::default(),
+            samples: Vec::new(),
+        }
+    }
+
+    fn feed(
+        &mut self,
+        py: Python<'_>,
+        samples: PyBuffer<f64>,
+        at: f64,
+        received: f64,
+    ) -> PyResult<(bool, Vec<f64>)> {
+        self.samples.resize(samples.item_count(), 0.);
+        samples.copy_to_slice(py, &mut self.samples)?;
+        Ok(py.detach(|| {
+            let block = self.stream.feed(&self.samples, at, received);
+            (block.audible, block.times.to_vec())
+        }))
+    }
+}
+
+#[pyclass(module = "maapetit._native")]
 pub(crate) struct KnockTimer(petit_audio::KnockTimer);
 
 #[pymethods]

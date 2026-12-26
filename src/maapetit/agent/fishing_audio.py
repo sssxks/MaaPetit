@@ -29,16 +29,13 @@ import numpy as np
 import numpy.typing as npt
 
 from maapetit import _native
-from maapetit.agent.game_audio import SAMPLE_RATE, AudioReader, GameAudioCapture
+from maapetit.agent.game_audio import SAMPLE_RATE as SAMPLE_RATE, AudioReader, GameAudioCapture
 
 #: A cast with no knock for this many seconds is treated as out of bite range.
 KNOCK_SILENCE_SECONDS: Final = 8.0
 #: The cast flies and splashes for this long after mouse release; the silence
 #: timer starts once the bobber has landed and the splash sound is over.
 KNOCK_IGNORE_AFTER_RELEASE_S: Final = 0.9
-
-#: Loopback RMS above which the system audio counts as audible.
-_SIGNAL_RMS_MIN: Final = 1e-5
 
 
 class KnockGateProtocol(Protocol):
@@ -103,7 +100,7 @@ class KnockMonitor:
         self._thread: Thread | None = None
         self._capture: GameAudioCapture | None = None
         self._reader: AudioReader | None = None
-        self._events: list[float] = []
+        self._events: deque[float] = deque(maxlen=64)
         self._last_signal_at: float | None = None
         self._failure_reason: str | None = None
         self._source: str | None = None
@@ -171,30 +168,20 @@ class KnockMonitor:
             return
         reader = capture.reader()  # start from the next block
         self._reader = reader
-        detector = KnockDetector(SAMPLE_RATE)
-        # (first sample of the block in fed-sample space, sample count, block start time)
-        timeline: deque[tuple[int, int, float]] = deque(maxlen=32)
-        fed = 0
+        stream = _native.KnockStream()
         try:
             while not self._stop.is_set() and capture.running:
                 blocks = reader.read(timeout=0.05)
                 for block in blocks:
                     if self._stop.is_set():
                         break
-                    samples = block.samples
-                    if samples.size == 0:
-                        continue
-                    if float(np.sqrt(np.mean(samples * samples))) >= _SIGNAL_RMS_MIN:
-                        self._last_signal_at = time.perf_counter()
-                    timeline.append((fed, int(samples.size), block.t))
-                    found = detector.feed(samples)
-                    if found:
+                    now = time.perf_counter()
+                    audible, knocks = stream.feed(np.asarray(block.samples, dtype=np.float64), block.t, now)
+                    if audible:
+                        self._last_signal_at = now
+                    if knocks:
                         with self._lock:
-                            for sample_index in found:
-                                self._events.append(self._event_time(sample_index, timeline))
-                            if len(self._events) > 64:
-                                del self._events[: len(self._events) - 64]
-                    fed += int(samples.size)
+                            self._events.extend(knocks)
             if not self._stop.is_set() and capture.error:
                 self._failure_reason = capture.error
         except (OSError, ValueError, IndexError):
@@ -204,13 +191,6 @@ class KnockMonitor:
                 reader.close()
             except (OSError, ValueError):
                 pass
-
-    def _event_time(self, sample_index: int, timeline: deque[tuple[int, int, float]]) -> float:
-        for start, count, block_t in reversed(timeline):
-            if start <= sample_index < start + count:
-                return block_t + (sample_index - start) / SAMPLE_RATE
-        # Should not happen (lookahead keeps events within the retained blocks).
-        return time.perf_counter()
 
 
 class KnockGate:
