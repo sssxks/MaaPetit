@@ -1,5 +1,6 @@
 [
   "AssistDialogue",
+  "AssistPickup",
   "AssistAutoJump",
   "AssistAutoSprint",
   "AssistFishing"

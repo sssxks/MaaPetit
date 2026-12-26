@@ -73,10 +73,45 @@ foreach ($pipeline in Get-ChildItem -LiteralPath "$stage/resource/pipeline" -Fil
     $nodes += Get-Content -LiteralPath $pipeline.FullName -Raw | ConvertFrom-Json -AsHashtable
 }
 New-Item -ItemType Directory -Path "$stage/options", "$stage/tasks" | Out-Null
-$imports = @('options/GameKeys.json', 'options/Runtime.json')
-foreach ($file in $imports) {
-    Copy-Item -LiteralPath "$root/$file" -Destination "$stage/$file"
+# Follow option references from enabled tasks and settings, including nested switch cases.
+function Select-NativeOptions($Group, [string[]]$Names) {
+    $selected = [ordered]@{}
+    $pending = [Collections.Generic.Queue[string]]::new()
+    foreach ($name in $Names) { if ($name) { $pending.Enqueue($name) } }
+    while ($pending.Count) {
+        $name = $pending.Dequeue()
+        if ($selected.Contains($name)) { continue }
+        $item = $Group.option[$name]
+        if (!$item) { throw "Missing option definition: $name" }
+        $selected[$name] = $item
+        foreach ($case in $item.cases) {
+            foreach ($child in $case.option) { $pending.Enqueue($child) }
+        }
+    }
+    $Group.option = $selected
 }
+
+$imports = @('options/GameKeys.json', 'options/Runtime.json')
+Copy-Item -LiteralPath "$root/options/GameKeys.json" -Destination "$stage/options/GameKeys.json"
+$runtime = Get-Content -LiteralPath "$root/options/Runtime.json" -Raw | ConvertFrom-Json -AsHashtable
+$runtime.global_option = @('TaskKeepAwake', 'TaskUidMask', 'NetworkReconnect')
+foreach ($section in $runtime.setting) {
+    $section.option = @($section.option | Where-Object { $_ -in $runtime.global_option })
+}
+$runtime.setting = @($runtime.setting | Where-Object { $_.option.Count })
+Select-NativeOptions $runtime $runtime.global_option
+$runtime | ConvertTo-Json -Depth 64 | Set-Content -LiteralPath "$stage/options/Runtime.json"
+
+if ('maapetit.exploration' -cin $actions) {
+    $features = Get-Content -LiteralPath "$root/client/src-tauri/crates/maapetit-agent/assists.json" -Raw | ConvertFrom-Json
+    $assist = Get-Content -LiteralPath "$root/tasks/Exploration.json" -Raw | ConvertFrom-Json -AsHashtable
+    $assist.setting = @($assist.setting | Where-Object name -EQ 'pickup_assist')
+    $assist.global_option = @($assist.setting | ForEach-Object { $_.option })
+    Select-NativeOptions $assist ($features + $assist.global_option)
+    $assist | ConvertTo-Json -Depth 64 | Set-Content -LiteralPath "$stage/tasks/Exploration.json"
+    $imports += 'tasks/Exploration.json'
+}
+
 # The current desktop tasks each dispatch a single action. Leave multi-node tasks
 # out until their complete graph can be checked.
 foreach ($file in $interface.import -like 'tasks/*') {
@@ -90,11 +125,14 @@ foreach ($file in $interface.import -like 'tasks/*') {
     })
     if (!$group.task) { continue }
     foreach ($task in $group.task) { $task.controller = @('petit_windows') }
+    if ($group.option) {
+        Select-NativeOptions $group @($group.task | ForEach-Object { $_.option })
+    }
     $imports += $file
     $group | ConvertTo-Json -Depth 64 | Set-Content -LiteralPath "$stage/$file"
     Write-Host "Native tasks: $($group.task.name -join ', ')"
 }
-if (!($imports -like 'tasks/*')) { throw 'No native tasks found' }
+if (!($imports -like 'tasks/*' | Where-Object { $_ -ne 'tasks/Exploration.json' })) { throw 'No native tasks found' }
 $interface.import = $imports
 $interface | ConvertTo-Json -Depth 32 | Set-Content -LiteralPath "$stage/interface.json"
 $unexpected = Get-ChildItem -LiteralPath $stage -Recurse -Force -File |
