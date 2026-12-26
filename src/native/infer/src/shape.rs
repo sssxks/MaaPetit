@@ -58,6 +58,13 @@ pub(crate) fn infer(step: &Step, values: &[Shape]) -> Result<Shape> {
         "forward or dangling reference"
     );
     match &step.op {
+        TextLine(width) => {
+            ensure!(
+                values.is_empty() && ids.is_empty() && (8..=4096).contains(width),
+                "invalid text line width"
+            );
+            return Shape::new(Float, vec![1, 3, 48, *width]);
+        }
         Input(dims) => {
             ensure!(
                 values.is_empty() && ids.is_empty(),
@@ -82,7 +89,7 @@ pub(crate) fn infer(step: &Step, values: &[Shape]) -> Result<Shape> {
     let dims = &x.dims;
     let rank = dims.len();
     match &step.op {
-        Input(_) | Constant { .. } => unreachable!(),
+        Input(_) | TextLine(_) | Constant { .. } => unreachable!(),
         Quantize(q) => {
             q.validate()?;
             x.expect(Float)?;
@@ -252,8 +259,13 @@ pub(crate) fn infer(step: &Step, values: &[Shape]) -> Result<Shape> {
             Ok(x.clone())
         }
         Reshape(to) => {
-            ensure!(elements(to)? == x.len(), "reshape changes size");
-            Shape::new(x.kind, to.clone())
+            let mut target = to.clone();
+            if let Some(axis) = target.iter().position(|&n| n == 0) {
+                target[axis] = 1;
+                target[axis] = x.len() / elements(&target)?;
+            }
+            ensure!(elements(&target)? == x.len(), "reshape changes size");
+            Shape::new(x.kind, target)
         }
         Transpose(perm) => {
             let mut axes = perm.clone();
@@ -272,12 +284,20 @@ pub(crate) fn infer(step: &Step, values: &[Shape]) -> Result<Shape> {
         }
         Slice { start, dims: to } => {
             ensure!(
-                start.len() == rank
-                    && to.len() == rank
-                    && (0..rank).all(|d| start[d] <= dims[d] && to[d] <= dims[d] - start[d]),
-                "slice out of range"
+                start.len() == rank && to.len() == rank,
+                "invalid slice axes"
             );
-            Shape::new(x.kind, to.clone())
+            let mut target = to.clone();
+            for (d, n) in target.iter_mut().enumerate() {
+                if *n == 0 {
+                    *n = dims[d];
+                }
+                ensure!(
+                    start[d] <= dims[d] && *n <= dims[d] - start[d],
+                    "slice out of range"
+                );
+            }
+            Shape::new(x.kind, target)
         }
         Sample { rows, cols, quant } => {
             x.expect(Float)?;

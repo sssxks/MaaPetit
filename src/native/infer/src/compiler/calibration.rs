@@ -88,6 +88,15 @@ impl Calibrator {
         )?)?))
     }
 
+    /// The recognizer accepts real, variable-width crops without padding.
+    pub fn recognizer(onnx: &[u8]) -> Result<Self> {
+        Ok(Self::from_model(super::text::recognizer(onnx)?))
+    }
+
+    pub fn set_text_width(&mut self, width: usize) -> Result<()> {
+        self.session.set_text_width(width)
+    }
+
     /// Build the moving-scan variant of the repository's fish detector.
     pub fn fish_search(onnx: &[u8]) -> Result<Self> {
         let reference = super::lower::reference(&super::graph(onnx)?)?;

@@ -14,7 +14,7 @@ struct Artifact {
     offsets: Vec<usize>,
 }
 
-/// A single-input, single-output static graph. No ONNX runtime or parser is
+/// A single-input, single-output graph with a concrete storage plan. No ONNX runtime or parser is
 /// required to load a compiled artifact.
 pub struct Model {
     pub(crate) fused_resize: bool,
@@ -57,16 +57,7 @@ impl Model {
 
     pub(crate) fn prepare(steps: Vec<Step>) -> Result<Self> {
         ensure!(!steps.is_empty(), "empty model");
-        let mut shapes = Vec::with_capacity(steps.len());
-        for step in &steps {
-            let shape = shape::infer(step, &shapes)
-                .with_context(|| format!("{} ({})", step.name, step.op.label()))?;
-            shapes.push(shape);
-        }
-        ensure!(
-            shapes.last().unwrap().kind == Kind::Float,
-            "expected float output"
-        );
+        let shapes = infer_shapes(&steps, None)?;
         let (offsets, words) = layout(&steps, &shapes)?;
         Ok(Self {
             fused_resize: false,
@@ -75,6 +66,27 @@ impl Model {
             offsets,
             words,
         })
+    }
+
+    pub fn is_text_line(&self) -> bool {
+        matches!(self.steps[0].op, Op::TextLine(_))
+    }
+
+    // Compute the complete candidate layout first. A rejected input size
+    // must leave the previous frame's shape, offsets and arena usable.
+    pub(crate) fn replan(&mut self, input: Op) -> Result<()> {
+        let first = Step {
+            name: self.steps[0].name.clone(),
+            inputs: vec![],
+            op: input,
+        };
+        let shapes = infer_shapes(&self.steps, Some(&first))?;
+        let (offsets, words) = layout(&self.steps, &shapes)?;
+        self.steps[0] = first;
+        self.shapes = shapes;
+        self.offsets = offsets;
+        self.words = words;
+        Ok(())
     }
 
     pub fn input_shape(&self) -> &[usize] {
@@ -92,6 +104,20 @@ impl Model {
     pub fn unshared_bytes(&self) -> usize {
         self.shapes.iter().map(|s| s.words() * 4).sum()
     }
+}
+
+fn infer_shapes(steps: &[Step], first: Option<&Step>) -> Result<Vec<Shape>> {
+    let mut shapes = Vec::with_capacity(steps.len());
+    for step in std::iter::once(first.unwrap_or(&steps[0])).chain(&steps[1..]) {
+        let shape = shape::infer(step, &shapes)
+            .with_context(|| format!("{} ({})", step.name, step.op.label()))?;
+        shapes.push(shape);
+    }
+    ensure!(
+        shapes.last().unwrap().kind == Kind::Float,
+        "expected float output"
+    );
+    Ok(shapes)
 }
 
 // Reuse only after the last consumer. Views extend their owner's lifetime,

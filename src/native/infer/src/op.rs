@@ -180,12 +180,14 @@ pub(crate) enum Op {
     MaxPool {
         size: usize,
     },
+    // One zero extent may be inferred from the source volume.
     Reshape(Vec<usize>),
     Transpose(Vec<usize>),
     GatherRows {
         dims: Vec<usize>,
         indices: Vec<usize>,
     },
+    // A zero extent preserves the full source axis, starting at zero.
     Slice {
         start: Vec<usize>,
         dims: Vec<usize>,
@@ -222,6 +224,7 @@ pub(crate) enum Op {
         gain: Vec<f32>,
         bias: Vec<f32>,
     },
+    TextLine(usize),
     #[cfg(feature = "compiler")]
     #[serde(skip)]
     Calibration(Box<crate::compiler::Reference>),
@@ -230,7 +233,7 @@ pub(crate) enum Op {
 impl Op {
     pub fn label(&self) -> &'static str {
         match self {
-            Self::Input(_) => "Input",
+            Self::Input(_) | Self::TextLine(_) => "Input",
             Self::Constant { .. } => "Constant",
             Self::Quantize(_) => "Quantize",
             Self::Dequantize(_) => "Dequantize",

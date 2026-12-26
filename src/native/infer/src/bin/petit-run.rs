@@ -28,11 +28,23 @@ fn main() -> Result<()> {
     let mut count = 0;
     let mut times = vec![];
     loop {
-        let bytes = bytemuck::cast_slice_mut(session.input_mut());
-        if stdin.read(&mut bytes[..1])? == 0 {
+        let mut prefix = [0; 4];
+        if stdin.read(&mut prefix[..1])? == 0 {
             break;
         }
-        stdin.read_exact(&mut bytes[1..]).context("short frame")?;
+        stdin
+            .read_exact(&mut prefix[1..])
+            .context("short frame header")?;
+        let line = session.model().is_text_line();
+        if line {
+            session.set_text_width(u32::from_le_bytes(prefix) as usize)?;
+        }
+        let mut bytes = bytemuck::cast_slice_mut(session.input_mut());
+        if !line {
+            bytes[..4].copy_from_slice(&prefix);
+            bytes = &mut bytes[4..];
+        }
+        stdin.read_exact(bytes).context("short frame")?;
         let now = Instant::now();
         let output = if count == 0
             && let Some(dir) = args.get(1)

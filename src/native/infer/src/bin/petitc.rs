@@ -11,6 +11,21 @@ fn quantize(mut c: Calibrator, file: &Path) -> Result<Model> {
     } else {
         Box::new(std::fs::File::open(file).with_context(|| file.display().to_string())?)
     };
+    if c.model().is_text_line() {
+        let mut width = [0; 4];
+        let mut frame = Vec::<f32>::new();
+        while data.read(&mut width[..1])? != 0 {
+            data.read_exact(&mut width[1..])
+                .context("truncated crop width")?;
+            c.set_text_width(u32::from_le_bytes(width) as usize)?;
+            frame.resize(c.model().input_shape().iter().product(), 0.);
+            data.read_exact(bytemuck::cast_slice_mut(&mut frame))
+                .context("truncated line image")?;
+            c.observe(&frame)?;
+        }
+        println!("{} text crops", c.samples());
+        return c.finish();
+    }
     let mut frame = vec![0f32; c.model().input_shape().iter().product()];
     let bytes = bytemuck::cast_slice_mut(&mut frame);
     while data.read(&mut bytes[..1])? != 0 {
@@ -51,12 +66,16 @@ fn main() -> Result<()> {
             quantize(Calibrator::new(&std::fs::read(input)?)?, data)?,
             out,
         ),
+        ("quantize-rec", [_, input, data, out]) => (
+            quantize(Calibrator::recognizer(&std::fs::read(input)?)?, data)?,
+            out,
+        ),
         ("quantize-search", [_, input, data, out]) => (
             quantize(Calibrator::fish_search(&std::fs::read(input)?)?, data)?,
             out,
         ),
         _ => bail!(
-            "usage: petitc inspect MODEL.onnx ... | petitc build MODEL.onnx OUTPUT.petit [--fused-resize] | petitc quantize[-search] MODEL.onnx <CALIBRATION.f32|-> OUTPUT.petit [--fused-resize]"
+            "usage: petitc inspect MODEL.onnx ... | petitc build MODEL.onnx OUTPUT.petit [--fused-resize] | petitc quantize[-search|-rec] MODEL.onnx <CALIBRATION.f32|-> OUTPUT.petit [--fused-resize]"
         ),
     };
     if fused_resize {

@@ -464,6 +464,7 @@ impl<'a> Builder<'a> {
                         .min(dims[d])
                         .checked_sub(start[d])
                         .context("reversed slice")?;
+                    ensure!(to[d] > 0, "empty slice");
                 }
                 Op::Slice { start, dims: to }
             }

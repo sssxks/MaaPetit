@@ -67,6 +67,19 @@ impl Session {
     pub fn model(&self) -> &Model {
         &self.model
     }
+    /// Change only the spatial layout of a compiled line recognizer. Keep
+    /// packed weights, worker scratch and the largest allocated arena.
+    pub fn set_text_width(&mut self, width: usize) -> Result<()> {
+        ensure!(self.model.is_text_line(), "expected a text recognizer");
+        if self.model.input_shape()[3] != width {
+            self.model.replan(Op::TextLine(width))?;
+            if self.arena.len() < self.model.words {
+                self.arena.resize(self.model.words, 0.);
+            }
+        }
+        Ok(())
+    }
+
     pub fn input_mut(&mut self) -> &mut [f32] {
         &mut self.arena[..self.model.shapes[0].len()]
     }
@@ -192,7 +205,7 @@ fn dispatch(
         }
     }
     match op {
-        Op::Input(_) | Op::Reshape(_) => unreachable!(),
+        Op::Input(_) | Op::TextLine(_) | Op::Reshape(_) => unreachable!(),
         Op::Constant { data, .. } => out.copy_from_slice(data),
         Op::Quantize(q) => {
             let grain = 65536.max(n.div_ceil(frame.threads() * 4));
@@ -388,6 +401,44 @@ fn dispatch(
 mod tests {
     use super::*;
     use crate::op::{Binary, Step};
+
+    #[test]
+    fn changing_line_width_replans_views_and_leaves_the_previous_layout_on_error() {
+        let step = |op, inputs| Step {
+            name: String::new(),
+            op,
+            inputs,
+        };
+        let m = Model::prepare(vec![
+            step(Op::TextLine(8), vec![]),
+            step(
+                Op::Slice {
+                    start: vec![0, 1, 0, 0],
+                    dims: vec![1, 1, 1, 0],
+                },
+                vec![0],
+            ),
+            step(Op::Reshape(vec![1, 0]), vec![1]),
+        ])
+        .unwrap();
+        let mut s = Session::new(m);
+        for width in [8, 120, 832, 15, 8] {
+            s.set_text_width(width).unwrap();
+            assert_eq!(s.model().output_shape(), &[1, width]);
+            s.input_mut()[48 * width..49 * width].fill(width as f32);
+            assert!(s.set_text_width(0).is_err());
+            assert_eq!(s.run(), vec![width as f32; width]);
+        }
+        let m = Model::prepare(vec![
+            step(Op::TextLine(8), vec![]),
+            step(Op::Reshape(vec![3 * 48, 8]), vec![0]),
+        ])
+        .unwrap();
+        let mut s = Session::new(m);
+        assert!(s.set_text_width(56).is_err());
+        assert_eq!(s.model().input_shape(), &[1, 3, 48, 8]);
+        assert_eq!(s.run().len(), 3 * 48 * 8);
+    }
 
     #[test]
     fn shared_views_survive_branch_reuse_and_new_frames() {
