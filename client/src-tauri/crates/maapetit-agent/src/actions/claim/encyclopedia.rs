@@ -6,10 +6,10 @@ use super::{
 
 const TITLES: &[&str] = &["万象收藏", "万象フォリオ"];
 const HEADER: Roi = [20, 15, 220, 75];
-const CAPSULE: Roi = [50, 605, 315, 95];
+pub(super) const CAPSULE: Roi = [50, 605, 315, 95];
 const CONTENT: Roi = [60, 82, 1165, 526];
-const CLAIM: Roi = [100, 90, 1080, 600];
-const REWARDS: &[&str] = &[
+pub(super) const CLAIM: Roi = [100, 90, 1080, 600];
+pub(super) const REWARDS: &[&str] = &[
     "一键领取",
     "领取奖励",
     "全部领取",
@@ -28,7 +28,7 @@ enum Page {
     Category,
 }
 
-fn expanded(frame: &impl Screen) -> bool {
+pub(super) fn expanded(frame: &impl Screen) -> bool {
     // The expanded milestone bar paints a continuous dark brown track.
     colors(frame, [500, 640, 520, 48])
         .filter(|&[_, _, v]| v < 95)
@@ -130,6 +130,12 @@ fn wait_for<U: Ui>(ui: &U, expected: Page) -> Result<U::Screen<'_>> {
     Err("未能确认万象收藏页面")
 }
 
+pub(super) fn value_targets(frame: &impl Screen) -> impl Iterator<Item = Point> {
+    badges(frame, [80, 90, 1120, 600], 0.76)
+        .into_iter()
+        .map(|(x, y)| (x - 24, (y + 20).min(685)))
+}
+
 fn value(ui: &impl Ui) -> Result {
     let mut quiet = 0;
     let mut last = None;
@@ -157,11 +163,9 @@ fn value(ui: &impl Ui) -> Result {
                 continue;
             }
         }
-        let target = frame.find(CLAIM, REWARDS)?.or_else(|| {
-            badges(&frame, [80, 90, 1120, 600], 0.76)
-                .first()
-                .map(|&(x, y)| (x - 24, (y + 20).min(685)))
-        });
+        let target = frame
+            .find(CLAIM, REWARDS)?
+            .or_else(|| value_targets(&frame).next());
         if let Some(point) = target {
             if last == Some(point) {
                 return Err("收藏值奖励未响应");
@@ -194,20 +198,36 @@ struct Tab {
     scrolls: usize,
 }
 
+pub(super) fn milestones(frame: &impl Screen) -> Vec<Point> {
+    badges(frame, [280, 608, 940, 98], 0.76)
+        .into_iter()
+        .map(|(x, y)| (x - 24, (y + 20).min(690)))
+        .collect()
+}
+
+pub(super) fn groups(frame: &impl Screen) -> Vec<Point> {
+    badges(frame, CONTENT, 0.76)
+        .into_iter()
+        .map(|(x, y)| ((x - 16).max(70), (y + 16).min(605)))
+        .collect()
+}
+
+pub(super) fn group_chests(frame: &impl Screen) -> Vec<Point> {
+    chests(frame, [1100, 82, 130, 540])
+}
+
 impl Tab {
     fn target(&mut self, frame: &impl Screen) -> Option<Point> {
         if expanded(frame) {
-            if let Some((x, y)) = self.untried(badges(frame, [280, 608, 940, 98], 0.76)) {
-                return Some((x - 24, (y + 20).min(690)));
+            if let Some(point) = self.untried(milestones(frame)) {
+                return Some(point);
             }
         } else if !self.opened_bar && !badges(frame, CAPSULE, 0.76).is_empty() {
             self.opened_bar = true;
             return Some((180, 656));
         }
-        if let Some((x, y)) = self.untried(badges(frame, CONTENT, 0.76)) {
-            return Some(((x - 16).max(70), (y + 16).min(605)));
-        }
-        self.untried(chests(frame, [1100, 82, 130, 540]))
+        self.untried(groups(frame))
+            .or_else(|| self.untried(group_chests(frame)))
     }
 
     fn untried(&mut self, points: Vec<Point>) -> Option<Point> {

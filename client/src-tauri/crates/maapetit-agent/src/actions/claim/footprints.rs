@@ -15,8 +15,13 @@ const BOOK: Page = Page {
     ],
 };
 const TABS: Roi = [25, 10, 425, 68];
-const CARDS: Roi = [140, 100, 1030, 610];
-const DAILY_REWARD: Roi = [860, 400, 400, 240];
+pub(super) const CARDS: Roi = [140, 100, 1030, 610];
+pub(super) const CARD_LABELS: &[&str] = &["领取", "受け取る", "受取"];
+pub(super) const DAILY_REWARD: Roi = [860, 400, 400, 240];
+
+pub(super) fn orbit_target((x, y): Point) -> Point {
+    ((x - 44).max(860), (y + 36).min(680))
+}
 
 pub(super) fn claim(ui: &impl Ui) -> Result {
     open(ui)?;
@@ -82,7 +87,7 @@ fn permanent(ui: &impl Ui) -> Result {
         if !BOOK.visible(&page)? {
             return Err("足迹手册已关闭");
         }
-        if let Some(reward) = page.find(CARDS, &["领取", "受け取る", "受取"])? {
+        if let Some(reward) = page.find(CARDS, CARD_LABELS)? {
             ui.click(reward, 750)?;
             BOOK.dismiss(ui)?;
             tried.clear();
@@ -155,7 +160,7 @@ fn daily(ui: &impl Ui) -> Result {
                 if !BOOK.visible(&frame)? {
                     return Err("每日足迹已关闭");
                 }
-                ui.click(((x - 44).max(860), (y + 36).min(680)), 800)?;
+                ui.click(orbit_target((x, y)), 800)?;
                 BOOK.dismiss(ui)?;
                 let after = ui.capture()?;
                 if changed(&frame, &after, DAILY_REWARD) {
