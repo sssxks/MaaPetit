@@ -28,7 +28,19 @@ pub(crate) fn coordinate(i: usize, from: usize, to: usize) -> (usize, usize, f32
     (a, (a + 1).min(from - 1), p - a as f32)
 }
 
-pub(crate) fn resize(x: &[f32], dims: &[usize], h: usize, w: usize, y: &mut [f32]) {
+// Rounding of the four products matters at half-integers before Quantize.
+// Freeze the evaluation order chosen for the reference backend in the model.
+#[inline]
+fn interpolate([tl, tr, bl, br]: [f32; 4], [a, b, c, d]: [f32; 4], fused: bool) -> f32 {
+    if fused {
+        let top = tl.mul_add(a, tr * b);
+        br.mul_add(d, bl.mul_add(c, top))
+    } else {
+        tl * a + tr * b + bl * c + br * d
+    }
+}
+
+pub(crate) fn resize(x: &[f32], dims: &[usize], h: usize, w: usize, fused: bool, y: &mut [f32]) {
     let (from_h, from_w) = (dims[2], dims[3]);
     for (src, dst) in x
         .chunks_exact(from_h * from_w)
@@ -38,10 +50,21 @@ pub(crate) fn resize(x: &[f32], dims: &[usize], h: usize, w: usize, y: &mut [f32
             let (top, bottom, dy) = coordinate(i, from_h, h);
             for (j, v) in row.iter_mut().enumerate() {
                 let (left, right, dx) = coordinate(j, from_w, w);
-                *v = src[top * from_w + left] * ((1. - dy) * (1. - dx))
-                    + src[top * from_w + right] * ((1. - dy) * dx)
-                    + src[bottom * from_w + left] * (dy * (1. - dx))
-                    + src[bottom * from_w + right] * (dy * dx);
+                *v = interpolate(
+                    [
+                        src[top * from_w + left],
+                        src[top * from_w + right],
+                        src[bottom * from_w + left],
+                        src[bottom * from_w + right],
+                    ],
+                    [
+                        (1. - dy) * (1. - dx),
+                        (1. - dy) * dx,
+                        dy * (1. - dx),
+                        dy * dx,
+                    ],
+                    fused,
+                );
             }
         }
     }
@@ -85,6 +108,7 @@ pub(crate) fn sample(
     rows: &[crate::op::Linear],
     cols: &[crate::op::Linear],
     q: crate::op::Quant,
+    fused: bool,
     out: &mut [u8],
 ) {
     let w = dims[3];
@@ -100,12 +124,26 @@ pub(crate) fn sample(
             for (channel, v) in pixel.iter_mut().enumerate() {
                 let top = channel * plane + row.lo * w;
                 let bottom = channel * plane + row.hi * w;
-                let value = x[top + col.lo] * a
-                    + x[top + col.hi] * b
-                    + x[bottom + col.lo] * c
-                    + x[bottom + col.hi] * d;
+                let value = interpolate(
+                    [
+                        x[top + col.lo],
+                        x[top + col.hi],
+                        x[bottom + col.lo],
+                        x[bottom + col.hi],
+                    ],
+                    [a, b, c, d],
+                    fused,
+                );
                 *v = ((value / q.scale).round_ties_even() + q.zero as f32) as u8;
             }
         }
     }
+}
+
+#[test]
+fn half_integer_resize_matches_both_reference_paths() {
+    let values = [0x3d50d0d2, 0x3d30b0b1, 0x3d30b0b1, 0x3d109091].map(f32::from_bits);
+    let weights = [0.125, 0.125, 0.375, 0.375];
+    assert_eq!(interpolate(values, weights, false).to_bits(), 0x3d28a8aa);
+    assert_eq!(interpolate(values, weights, true).to_bits(), 0x3d28a8a9);
 }

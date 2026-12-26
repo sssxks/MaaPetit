@@ -241,14 +241,20 @@ fn dispatch(
                         &rows[offset / stride..],
                         cols,
                         *quant,
+                        x.model.fused_resize,
                         dst,
                     );
                 },
             );
         }
-        Op::Resize { height, width } => {
-            kernels::resize(x.words(0), x.dims(0), *height, *width, out)
-        }
+        Op::Resize { height, width } => kernels::resize(
+            x.words(0),
+            x.dims(0),
+            *height,
+            *width,
+            x.model.fused_resize,
+            out,
+        ),
         Op::Softmax(axis) => kernels::softmax(x.words(0), dims, *axis, out),
         Op::Sigmoid => {
             for (&v, y) in x.words(0).iter().zip(out) {

@@ -4,11 +4,12 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-const MAGIC: &[u8] = b"PETIT\x01";
+const MAGIC: &[u8] = b"PETIT\x02";
 const MAX_ARENA_WORDS: usize = 128 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 struct Artifact {
+    fused_resize: bool,
     steps: Vec<Step>,
     offsets: Vec<usize>,
 }
@@ -16,6 +17,7 @@ struct Artifact {
 /// A single-input, single-output static graph. No ONNX runtime or parser is
 /// required to load a compiled artifact.
 pub struct Model {
+    pub(crate) fused_resize: bool,
     pub(crate) steps: Vec<Step>,
     pub(crate) shapes: Vec<Shape>,
     pub(crate) offsets: Vec<usize>,
@@ -29,16 +31,24 @@ impl Model {
             .context("unknown petit model format")?;
         let (artifact, rest): (Artifact, _) = postcard::take_from_bytes(data)?;
         ensure!(rest.is_empty(), "trailing model data");
-        let model = Self::prepare(artifact.steps)?;
+        let mut model = Self::prepare(artifact.steps)?;
+        model.fused_resize = artifact.fused_resize;
         // Do not accept overlapping buffers or stale layout metadata.
         ensure!(artifact.offsets == model.offsets, "invalid tensor offsets");
         Ok(model)
     }
 
     #[cfg(feature = "compiler")]
+    pub fn with_fused_resize(mut self) -> Self {
+        self.fused_resize = true;
+        self
+    }
+
+    #[cfg(feature = "compiler")]
     pub fn encode(self) -> Result<Vec<u8>> {
         let mut bytes = MAGIC.to_vec();
         bytes.extend(postcard::to_stdvec(&Artifact {
+            fused_resize: self.fused_resize,
             steps: self.steps,
             offsets: self.offsets,
         })?);
@@ -59,6 +69,7 @@ impl Model {
         );
         let (offsets, words) = layout(&steps, &shapes)?;
         Ok(Self {
+            fused_resize: false,
             steps,
             shapes,
             offsets,
@@ -183,6 +194,7 @@ mod tests {
             postcard::to_stdvec(&Artifact {
                 steps: vec![step(Op::Input(vec![16]), &[]), step(Op::Sigmoid, &[0])],
                 offsets: vec![0, 0],
+                fused_resize: false,
             })
             .unwrap(),
         );
