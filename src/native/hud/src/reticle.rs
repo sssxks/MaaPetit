@@ -2,6 +2,7 @@
 
 use std::f64::consts::PI;
 
+mod red;
 mod scale;
 
 #[cfg(target_arch = "aarch64")]
@@ -131,6 +132,7 @@ impl Template {
 pub struct Detector {
     templates: Vec<Template>,
     desktop: bool,
+    opened: Vec<u8>,
     gaussian: [f32; 21],
     directions: [(f64, f64); 72],
     highpass: Vec<u8>,
@@ -231,6 +233,7 @@ impl Detector {
         Self {
             templates,
             desktop,
+            opened: Vec::new(),
             gaussian: gaussian.map(|v| v / sum),
             directions: std::array::from_fn(|i| {
                 let angle = i as f64 * PI / 36.0;
@@ -256,7 +259,13 @@ impl Detector {
         if let Some(white) = self.white_candidate(pixels) {
             out.push(white);
         }
-        self.red_candidates(&mut out);
+        if self.desktop {
+            if self.desktop_red(&mut out) {
+                self.warm_red(pixels, &mut out);
+            }
+        } else {
+            self.red_candidates(&mut out);
+        }
         out
     }
 
@@ -557,7 +566,9 @@ impl Detector {
             }
             let x = left as f64 - 4.0 + w * 0.5;
             let y = top as f64 - 4.0 + h * 0.5;
-            if let Some(candidate) = red_candidate(&self.ring, &self.directions, x, y, w, h) {
+            if let Some(candidate) =
+                red_candidate(|i| self.ring[i] != 0., &self.directions, x, y, w, h)
+            {
                 out.push(candidate);
             }
         }
@@ -565,23 +576,28 @@ impl Detector {
 }
 
 // Flood fill clears neighbors, so resume on the live mask after each component.
-fn next_red(red: &[bool]) -> Option<usize> {
+fn next_red<T: Copy + Default + Eq>(red: &[T]) -> Option<usize> {
     #[cfg(target_arch = "x86_64")]
     {
         let (blocks, tail) = red.as_chunks::<64>();
         for (i, block) in blocks.iter().enumerate() {
-            if block != &[false; 64] {
-                return block.iter().position(|&v| v).map(|x| i * 64 + x);
+            if block != &[T::default(); 64] {
+                return block
+                    .iter()
+                    .position(|&v| v != T::default())
+                    .map(|x| i * 64 + x);
             }
         }
-        tail.iter().position(|&v| v).map(|x| blocks.len() * 64 + x)
+        tail.iter()
+            .position(|&v| v != T::default())
+            .map(|x| blocks.len() * 64 + x)
     }
     #[cfg(not(target_arch = "x86_64"))]
-    red.iter().position(|&v| v)
+    red.iter().position(|&v| v != T::default())
 }
 
 fn red_candidate(
-    mask: &[f32],
+    mask: impl Fn(usize) -> bool,
     directions: &[(f64, f64); 72],
     x: f64,
     y: f64,
@@ -590,7 +606,7 @@ fn red_candidate(
 ) -> Option<Candidate> {
     let cx = x.round_ties_even();
     let cy = y.round_ties_even();
-    let red = |x, y| mask[point(x, y)] != 0.0;
+    let red = |x, y| mask(point(x, y));
     let mut center = 0;
     for dy in -10..=10 {
         for dx in -12..=12 {
@@ -648,6 +664,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn desktop_recovers_a_detached_center_against_sand_and_rejects_fill() {
+        let mut d = Detector::desktop(&[0; 1080], &[0; 1080]).unwrap();
+        let mut frame = vec![0; W * H * 4];
+        red_ring(&mut frame, 440, 240, true);
+        let check = |d: &mut Detector, frame: &[u8]| {
+            let markers = d.candidates(frame);
+            assert_eq!(markers.len(), 1);
+            assert_eq!(
+                (markers[0].state, markers[0].cx, markers[0].cy),
+                (State::Red, 440, 240)
+            );
+        };
+        check(&mut d, &frame);
+        for y in 160..320 {
+            for p in &mut frame.as_chunks_mut::<4>().0[y * W + 280..y * W + 600] {
+                *p = [60, 85, 165, 255];
+            }
+        }
+        // The same ordinary red threshold now includes the whole beach.
+        assert!(d.candidates(&frame).is_empty());
+        red_ring(&mut frame, 440, 240, true);
+        check(&mut d, &frame);
+        frame.fill(0);
+        red_ring(&mut frame, 440, 240, false);
+        assert!(d.candidates(&frame).is_empty());
     }
 
     #[test]
