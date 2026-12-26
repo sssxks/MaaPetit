@@ -149,6 +149,7 @@ To test the latest staged Agent and DLLs, open a fresh PowerShell session at the
 ```powershell
 $stage = (Get-ChildItem .build/native -Directory | Sort-Object Name | Select-Object -Last 1).FullName
 $env:MAAFW_BINARY_PATH = "$stage/maafw"
+$env:MAAPETIT_TEST_RESOURCE = "$stage/resource"
 $env:MAAPETIT_TEST_AGENT = "$stage/maapetit-agent.exe"
 cargo test --manifest-path client/src-tauri/Cargo.toml --locked -p maapetit-agent -- --ignored --nocapture
 ```

@@ -140,6 +140,7 @@ pnpm run build:app                                      # release: client/src-ta
 ```powershell
 $stage = (Get-ChildItem .build/native -Directory | Sort-Object Name | Select-Object -Last 1).FullName
 $env:MAAFW_BINARY_PATH = "$stage/maafw"
+$env:MAAPETIT_TEST_RESOURCE = "$stage/resource"
 $env:MAAPETIT_TEST_AGENT = "$stage/maapetit-agent.exe"
 cargo test --manifest-path client/src-tauri/Cargo.toml --locked -p maapetit-agent -- --ignored --nocapture
 ```

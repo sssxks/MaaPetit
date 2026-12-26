@@ -14,6 +14,13 @@ struct Screen {
     png: Vec<u8>,
 }
 
+fn resources() -> PathBuf {
+    env::var_os("MAAPETIT_TEST_RESOURCE").map_or_else(
+        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../resource"),
+        PathBuf::from,
+    )
+}
+
 impl Screen {
     fn fixture(dir: &std::path::Path) -> image::ImageResult<Self> {
         let mut frame = image::RgbImage::new(1280, 720);
@@ -22,7 +29,7 @@ impl Screen {
                 frame.put_pixel(x, y, image::Rgb([255; 3]));
             }
         }
-        let images = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../resource/image");
+        let images = resources().join("image");
         for folder in ["dialogue", "exploration", "fishing"] {
             let dest = dir.join("resource/image").join(folder);
             fs::create_dir_all(&dest)?;
@@ -151,9 +158,7 @@ fn runs_desktop_actions() -> Result<(), Box<dyn std::error::Error>> {
         "exploration.json",
         "game_keys.json",
     ] {
-        let pipeline = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../../resource/pipeline")
-            .join(file);
+        let pipeline = resources().join("pipeline").join(file);
         assert!(resource
             .post_pipeline(&pipeline.to_string_lossy())?
             .wait()
@@ -264,11 +269,11 @@ fn check_replay(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..");
     assert!(resource
-        .post_ocr_model(&root.join("resource/model/ocr").to_string_lossy())?
+        .post_ocr_model(&resources().join("model/ocr").to_string_lossy())?
         .wait()
         .succeeded());
     assert!(resource
-        .post_image(&root.join("resource/image").to_string_lossy())?
+        .post_image(&resources().join("image").to_string_lossy())?
         .wait()
         .succeeded());
     let png = fs::read(root.join("tests/fixtures/glenn_sell/glenn_sell_3_qty14_1star.png"))?;
