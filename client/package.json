@@ -12,7 +12,8 @@
     "tauri": "tauri",
     "build:app": "tauri build --no-bundle -- --locked",
     "dev:daemon": "node devDaemon.mjs",
-    "dev:app": "tauri dev"
+    "dev:app": "tauri dev",
+    "dev:native": "pwsh -NoProfile -File ../scripts/stage-native.ps1 -Dev"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",

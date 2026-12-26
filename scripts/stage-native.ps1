@@ -1,5 +1,7 @@
 #Requires -Version 7.2
-# Assemble the local Windows x64 desktop after compiling the three release binaries.
+# Prepare a persistent Tauri dev home or assemble a fresh Windows x64 release.
+param([switch]$Dev)
+
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 
@@ -16,16 +18,16 @@ function Copy-MaaFramework([string]$OutputDir) {
         if ((Get-FileHash -LiteralPath $wheel).Hash -ne $digest) { throw "SHA-256 mismatch for $wheel" }
     }
 
-    $libraries = New-Item -ItemType Directory -Path "$OutputDir/maafw"
+    $libraries = New-Item -ItemType Directory -Force -Path "$OutputDir/maafw"
     # MaaFramework scans this directory at startup. Leave out the demo plugin.
-    New-Item -ItemType Directory -Path "$OutputDir/maafw/plugins" | Out-Null
+    New-Item -ItemType Directory -Force -Path "$OutputDir/maafw/plugins" | Out-Null
     $files = [ordered]@{}
     $archive = [IO.Compression.ZipFile]::OpenRead($wheel)
     try {
         foreach ($entry in $archive.Entries) {
             if ($entry.FullName -notmatch '^maa/bin/[\w.-]+\.dll$') { continue }
             $path = Join-Path $libraries.FullName $entry.Name
-            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $path)
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $path, $true)
             $files[$entry.Name] = [ordered]@{ size = $entry.Length; sha256 = (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant() }
         }
         $license = $archive.GetEntry("maafw-$version.dist-info/licenses/LICENSE.md")
@@ -40,11 +42,27 @@ function Copy-MaaFramework([string]$OutputDir) {
         ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "$OutputDir/maafw/integrity.json"
 }
 
-$release = Join-Path $root 'client/src-tauri/target/release'
-$stage = (New-Item -ItemType Directory -Path "$root/.build/native/$(Get-Date -Format yyyyMMdd-HHmmss-fff)").FullName
-Copy-Item -LiteralPath "$release/mxu.exe" -Destination "$stage/MaaPetit.exe"
-Copy-Item -LiteralPath "$release/maapetitd.exe", "$release/maapetit-agent.exe" -Destination $stage
-Copy-Item -LiteralPath "$root/LICENSE", "$root/THIRD_PARTY_NOTICES.md", "$root/licenses", "$root/resource" -Destination $stage -Recurse
+if ($Dev) {
+    if (!$IsWindows) { throw 'dev:native requires Windows x64' }
+    Set-Location "$root/client"
+    cargo build --locked --manifest-path src-tauri/Cargo.toml -p maapetit-agent
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    $stage = (New-Item -ItemType Directory -Force -Path "$root/.build/native-dev").FullName
+    $target = cargo metadata --no-deps --format-version 1 --manifest-path src-tauri/Cargo.toml |
+        ConvertFrom-Json | Select-Object -ExpandProperty target_directory
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    Copy-Item -LiteralPath "$target/debug/maapetit-agent.exe" -Destination $stage
+    New-Item -ItemType Directory -Force -Path "$stage/licenses" | Out-Null
+    if (!(Test-Path -LiteralPath "$stage/resource")) {
+        New-Item -ItemType Junction -Path "$stage/resource" -Target "$root/resource" | Out-Null
+    }
+} else {
+    $release = Join-Path $root 'client/src-tauri/target/release'
+    $stage = (New-Item -ItemType Directory -Path "$root/.build/native/$(Get-Date -Format yyyyMMdd-HHmmss-fff)").FullName
+    Copy-Item -LiteralPath "$release/mxu.exe" -Destination "$stage/MaaPetit.exe"
+    Copy-Item -LiteralPath "$release/maapetitd.exe", "$release/maapetit-agent.exe" -Destination $stage
+    Copy-Item -LiteralPath "$root/LICENSE", "$root/THIRD_PARTY_NOTICES.md", "$root/licenses", "$root/resource" -Destination $stage -Recurse
+}
 Copy-MaaFramework $stage
 
 $interface = Get-Content -LiteralPath "$root/interface.json" -Raw | ConvertFrom-Json -AsHashtable
@@ -72,7 +90,7 @@ $nodes = @{}
 foreach ($pipeline in Get-ChildItem -LiteralPath "$stage/resource/pipeline" -Filter '*.json') {
     $nodes += Get-Content -LiteralPath $pipeline.FullName -Raw | ConvertFrom-Json -AsHashtable
 }
-New-Item -ItemType Directory -Path "$stage/options", "$stage/tasks" | Out-Null
+New-Item -ItemType Directory -Force -Path "$stage/options", "$stage/tasks" | Out-Null
 # Follow option references from enabled tasks and settings, including nested switch cases.
 function Select-NativeOptions($Group, [string[]]$Names) {
     $selected = [ordered]@{}
@@ -135,6 +153,14 @@ foreach ($file in $interface.import -like 'tasks/*') {
 if (!($imports -like 'tasks/*' | Where-Object { $_ -ne 'tasks/Exploration.json' })) { throw 'No native tasks found' }
 $interface.import = $imports
 $interface | ConvertTo-Json -Depth 32 | Set-Content -LiteralPath "$stage/interface.json"
+if ($Dev) {
+    $env:MAAPETIT_DEV_HOME = $stage
+    $env:VITE_MAAPETIT_NATIVE = '1'
+    Write-Host "Native dev home: $stage"
+    pnpm exec tauri dev
+    exit $LASTEXITCODE
+}
+
 $unexpected = Get-ChildItem -LiteralPath $stage -Recurse -Force -File |
     Where-Object Name -Match '\.(py[wcdo]?|whl)$|^python[\d.]*\.(exe|dll)$'
 if ($unexpected) { throw "Unexpected Python files in native desktop: $unexpected" }
