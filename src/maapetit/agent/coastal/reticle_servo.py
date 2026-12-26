@@ -8,7 +8,12 @@ from typing import TYPE_CHECKING
 
 import cv2
 
-from maapetit._native import ReticleCalibration, ReticleControl, split_reticle_move as _split_reticle_move
+from maapetit._native import (
+    ReticleCalibration,
+    ReticleControl,
+    bank_probe_move,
+    split_reticle_move as _split_reticle_move,
+)
 from maapetit.agent.adaptive_flick import (
     AdaptiveProfile,
     AxisResponse,
@@ -22,7 +27,6 @@ from maapetit.agent.flick_calibration import ADAPTIVE_GAIN_MAX, FlickTrial, plan
 
 from .models import FishShadow, CastReticle
 from .cast_settings import (
-    _MICRO_SWEEP_OFFSETS,
     _CAST_DIRECT_SETTLE_S,
     _CAST_CHUNK_GAP_S,
     _CAST_MAX_CHUNKS,
@@ -326,13 +330,7 @@ class _ReticleServo:
         )
 
     def probe_move(self, ret: CastReticle, phase: _MicroProbing) -> tuple[int, int]:
-        off_x, off_y = _MICRO_SWEEP_OFFSETS[phase.step - 1]
-        probe_x = phase.anchor[0] + off_x * phase.scale
-        probe_y = phase.anchor[1] + off_y * phase.scale
-        max_dx, max_dy = self.limits(320, 220)
-        dx = max(-max_dx, min(max_dx, round((probe_x - ret.cx) * self.gain_x)))
-        dy = max(-max_dy, min(max_dy, round((probe_y - ret.cy) * self.gain_y)))
-        return (dx, dy)
+        return self._control().probe((phase.anchor, phase.scale, phase.step), (ret.cx, ret.cy))
 
     def try_nudge_with_rollback(
         self,
@@ -476,17 +474,15 @@ class _AdaptiveReticleServo(_ReticleServo):
         return math.hypot(dx, dy) >= 90 and math.hypot(rx, ry) < min(6.0, expected * 0.25)
 
     def probe_move(self, ret: CastReticle, phase: _MicroProbing) -> tuple[int, int]:
-        if self.bank is None:
-            return super().probe_move(ret, phase)
-        nx, ny = self.bank
-        length = math.hypot(nx, ny)
-        if not length:
-            return super().probe_move(ret, phase)
-        side = (14, -14, 24, -24, 9, -9)[phase.step - 1]
-        x = phase.target.x + nx - side * ny / length
-        y = phase.target.y + ny + side * nx / length
-        return (max(-320, min(320, round((x - ret.cx) * self.gain_x))),
-                max(-220, min(220, round((y - ret.cy) * self.gain_y))))
+        if self.bank is not None:
+            move = bank_probe_move(
+                (phase.anchor, phase.scale, phase.step),
+                (phase.target.x, phase.target.y), self.bank,
+                (ret.cx, ret.cy), (self.gain_x, self.gain_y),
+            )
+            if move is not None:
+                return move
+        return super().probe_move(ret, phase)
 
     def center_step(
         self, offset: tuple[float, float], *, drift: float, isolated: bool, ordinary: bool, confidence: float,

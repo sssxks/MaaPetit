@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from maapetit._native import MICRO_SWEEP_OFFSETS as _MICRO_SWEEP_OFFSETS
+
 
 # A single cast may refine a stable gain by at most 3% per axis.  This applies
 # symmetrically: both suspicious increases and decreases are rejected.
@@ -19,16 +21,6 @@ CAST_AIM_GUARDED_SPREAD_TOLERANCE = (0.002106, 0.002543)
 # When a followable fish finally slows into the predictive band, use half the
 # calculated lead briefly so the reticle settles before taking the full lead.
 CAST_AIM_LEAD_TRANSITION_S = 0.35
-
-
-_MICRO_SWEEP_OFFSETS: tuple[tuple[int, int], ...] = (
-    (42, 0),
-    (28, -32),
-    (-28, -32),
-    (-42, 0),
-    (-28, 32),
-    (28, 32),
-)
 
 
 _CAST_TARGET_SNAP_RADIUS = 210.0

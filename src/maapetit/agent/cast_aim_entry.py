@@ -25,6 +25,7 @@ from typing import Callable, Literal
 
 import numpy as np
 
+from maapetit._native import fixed_probe_move, probe_point
 from maapetit.agent import debug_hud
 from maapetit.agent.cast_aim_calibration import (
     CAST_AIM_GAIN_MAX,
@@ -87,7 +88,6 @@ from maapetit.agent.coastal_vision import (
     _ExitStaminaExhausted,
     _ExitUserStopped,
     _LoopExit,
-    _MICRO_SWEEP_OFFSETS,
     _MicroProbing,
     _NudgeHit,
     _NudgeOutcome,
@@ -500,17 +500,13 @@ class _CastAimReticleServo:
     def probe_move(self, ret: CastReticle, phase: _MicroProbing) -> tuple[int, int]:
         self._used_local = False
         self._last_route_detoured = False
-        off_x, off_y = _MICRO_SWEEP_OFFSETS[phase.step - 1]
-        probe_x = phase.anchor[0] + off_x * phase.scale
-        probe_y = phase.anchor[1] + off_y * phase.scale
+        goal = probe_point((phase.anchor, phase.scale, phase.step))
         if self._planner is not None:
-            waypoint, detoured = self._planner.route((ret.cx, ret.cy), (probe_x, probe_y))
+            waypoint, detoured = self._planner.route((ret.cx, ret.cy), goal)
             self._last_route_detoured = detoured
             if detoured:
-                probe_x, probe_y = waypoint
-        dx = int(max(-320, min(320, round((probe_x - ret.cx) * self.gain_x))))
-        dy = int(max(-220, min(220, round((probe_y - ret.cy) * self.gain_y))))
-        return (dx, dy)
+                goal = waypoint
+        return fixed_probe_move(goal, (ret.cx, ret.cy), (self.gain_x, self.gain_y))
 
     def try_nudge_with_rollback(
         self,
