@@ -146,11 +146,18 @@ final class NativeRun implements AutoCloseable {
         if (out[1] > 0) game.delay(out[1]);
     }
 
-    String searchProfile() {
-        byte[] buffer = new byte[512];
-        int size = API.maapetit_run_search_profile_v1(handle, buffer, buffer.length);
-        if (size < 0) throw new IllegalStateException("Cannot read search profile");
-        return new String(buffer, 0, size, StandardCharsets.UTF_8);
+    // JSON counters gain digits during a long patrol. Keep the high-water
+    // capacity and never let a failed diagnostic abort an active cast.
+    private byte[] profile;
+
+    String searchReport() {
+        if (profile == null) profile = new byte[1024];
+        while (true) {
+            int size = API.maapetit_run_search_profile_v1(handle, profile, profile.length);
+            if (size >= 0) return "search=" + new String(profile, 0, size, StandardCharsets.UTF_8);
+            if (profile.length >= 16384) return "searchUnavailable=true";
+            profile = new byte[profile.length * 2];
+        }
     }
 
     void interrupt() { API.maapetit_run_interrupt_v1(handle); }

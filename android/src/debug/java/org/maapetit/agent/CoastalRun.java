@@ -314,7 +314,7 @@ public final class CoastalRun extends Instrumentation {
                 return task.result(patrol != null);
             } finally {
                 if ("yes".equals(args.getString("contacts"))) {
-                    report("search=" + task.searchProfile());
+                    report(task.searchReport());
                     report("runMs=" + (game.now() - start));
                 }
                 if (trace != null) report(trace.stats());
@@ -334,7 +334,7 @@ public final class CoastalRun extends Instrumentation {
         boolean traceShore = "yes".equals(args.getString("traceShore"));
         boolean verbose = !"launcher".equals(args.getString("source"));
         long nextMask = 0;
-        if (contacts) task.searchProfile();
+        if (contacts) task.searchReport();
         long releasedAt = 0, waitMs = 0;
         int samples = 0;
         while (true) {
@@ -474,7 +474,7 @@ public final class CoastalRun extends Instrumentation {
                 if (contacts && request == NativeRun.Request.AIM && input == NativeRun.Input.RELEASE) {
                     releasedAt = game.changedAt();
                     sampleSplash = splash;
-                    report("search=" + task.searchProfile());
+                    report(task.searchReport());
                     report("releaseMs=" + (releasedAt - start) + " aimMs=" + (releasedAt - game.downAt())
                             + " flags=" + flags + " " + scene.json());
                 }
