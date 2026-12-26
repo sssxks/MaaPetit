@@ -122,6 +122,13 @@ fn decode(labels: &[String], scores: &[f32]) -> Option<String> {
 }
 
 #[cfg(test)]
+pub(in crate::actions) fn test_reader() -> Reader {
+    let sdk = PathBuf::from(env::var_os("MAAFW_BINARY_PATH").unwrap());
+    Reader::from_dir(&sdk, &crate::test_support::resources().join("model/ocr"))
+        .expect("load recognition model")
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -138,13 +145,11 @@ mod tests {
     #[test]
     #[ignore = "requires MAAFW_BINARY_PATH containing the packaged runtime"]
     fn reads_bundled_visit_label_locally() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../resource");
-        let sdk = PathBuf::from(env::var_os("MAAFW_BINARY_PATH").unwrap());
-        let mut reader =
-            Reader::from_dir(&sdk, &root.join("model/ocr")).expect("load recognition model");
-        let label = image::open(root.join("image/ui/star_code_visit.png"))
-            .unwrap()
-            .into_luma8();
+        let mut reader = test_reader();
+        let label =
+            image::open(crate::test_support::resources().join("image/ui/star_code_visit.png"))
+                .unwrap()
+                .into_luma8();
         assert_eq!(reader.line(&label).as_deref(), Some("前往拜访"));
     }
 }

@@ -1,6 +1,8 @@
 mod actions;
 #[cfg(windows)]
 mod start_game;
+#[cfg(all(test, windows))]
+mod test_support;
 
 use maa_framework::{agent_server::AgentServer, custom::FnAction};
 use std::{

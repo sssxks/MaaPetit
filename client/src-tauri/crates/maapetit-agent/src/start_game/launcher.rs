@@ -250,40 +250,19 @@ mod tests {
     #[test]
     #[ignore = "set MAAFW_BINARY_PATH to the directory containing MaaFramework"]
     fn recognizes_bottom_right_text_in_a_local_tasker() -> Result<()> {
-        use maa_framework::{custom_controller::CustomControllerCallback, resource::Resource};
-        struct Screen;
-        impl CustomControllerCallback for Screen {
-            fn connect(&self) -> bool {
-                true
-            }
-            fn request_uuid(&self) -> Option<String> {
-                Some("test".into())
-            }
-        }
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
-        crate::load_library("MaaFramework")?;
-        let data = tempfile::tempdir()?;
-        maa_framework::configure_logging(&data.path().to_string_lossy())?;
-        let resource = Resource::new()?;
-        resource.use_cpu()?;
-        assert!(resource
-            .post_bundle(&root.join("resource").to_string_lossy())?
-            .wait()
-            .succeeded());
-        let controller = Controller::new_custom(Screen)?;
-        assert!(controller.wait(controller.post_connection()?).succeeded());
-        let tasker = Tasker::new()?;
-        tasker.bind(&resource, &controller)?;
-        let mut image = MaaImageBuffer::new()?;
-        image.set_encoded(&std::fs::read(
-            root.join("tests/fixtures/glenn_sell/glenn_sell_3_qty14_1star.png"),
-        )?)?;
-        let hits = Launcher::labels(&tasker, &image).ok_or("launcher OCR failed")?;
-        assert!(hits.iter().any(|hit| hit.text.contains("出售物品")));
-        assert!(hits
-            .iter()
-            .all(|hit| Button::from_text(&hit.text).is_none()));
-        Ok(())
+        crate::test_support::with_tasker(|tasker| {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+            let mut image = MaaImageBuffer::new()?;
+            image.set_encoded(&std::fs::read(
+                root.join("tests/fixtures/glenn_sell/glenn_sell_3_qty14_1star.png"),
+            )?)?;
+            let hits = Launcher::labels(tasker, &image).ok_or("launcher OCR failed")?;
+            assert!(hits.iter().any(|hit| hit.text.contains("出售物品")));
+            assert!(hits
+                .iter()
+                .all(|hit| Button::from_text(&hit.text).is_none()));
+            Ok(())
+        })
     }
     #[test]
     fn launcher_labels_are_whole_buttons() {

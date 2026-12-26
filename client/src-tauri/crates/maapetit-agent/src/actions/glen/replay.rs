@@ -1,8 +1,10 @@
 use super::{super::color_template::Template, grid};
+use crate::actions::claim::local_ocr::test_reader;
 use std::path::Path;
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../");
 fn warning() -> Template {
-    Template::load(&Path::new(ROOT).join("resource/image/glenn_sell_undonated_warn.png")).unwrap()
+    Template::load(&crate::test_support::resources().join("image/glenn_sell_undonated_warn.png"))
+        .unwrap()
 }
 pub(super) fn fixture(i: usize) -> Vec<u8> {
     let name = [
@@ -211,22 +213,10 @@ fn buy_page_blocks_every_control_even_when_sell_text_is_visible() {
 }
 
 #[test]
-#[ignore = "run the test executable from the resource root with MAAFW_BINARY_PATH"]
+#[ignore = "requires MAAFW_BINARY_PATH containing the packaged runtime"]
 fn bundled_ocr_recognizes_shop_and_selected_fish(
 ) -> std::result::Result<(), Box<dyn std::error::Error>> {
-    use maa_framework::{
-        buffer::MaaImageBuffer, controller::Controller,
-        custom_controller::CustomControllerCallback, resource::Resource, tasker::Tasker,
-    };
-    struct Offline;
-    impl CustomControllerCallback for Offline {
-        fn connect(&self) -> bool {
-            true
-        }
-        fn request_uuid(&self) -> Option<String> {
-            Some("test".into())
-        }
-    }
+    use maa_framework::{buffer::MaaImageBuffer, tasker::Tasker};
     struct ShopImage<'a> {
         tasker: &'a Tasker,
         reader: &'a std::cell::RefCell<super::Reader>,
@@ -261,40 +251,29 @@ fn bundled_ocr_recognizes_shop_and_selected_fish(
         }
     }
 
-    crate::load_library("MaaFramework")?;
-    let temp = tempfile::tempdir()?;
-    maa_framework::configure_logging(&temp.path().to_string_lossy())?;
-    let resource = Resource::new()?;
-    resource.use_cpu()?;
-    assert!(resource
-        .post_ocr_model(&Path::new(ROOT).join("resource/model/ocr").to_string_lossy())?
-        .wait()
-        .succeeded());
-    let controller = Controller::new_custom(Offline)?;
-    assert!(controller.wait(controller.post_connection()?).succeeded());
-    let tasker = Tasker::new()?;
-    tasker.bind(&resource, &controller)?;
-    let reader = std::cell::RefCell::new(super::Reader::load().unwrap());
-    for (i, index) in [(0, 0), (1, 11), (2, 6), (3, 21)] {
-        let bytes = fixture(i);
-        let mut image = MaaImageBuffer::new()?;
-        image.set(&bytes, 1280, 720)?;
-        let screen = ShopImage {
-            reader: &reader,
-            tasker: &tasker,
-            image,
-            bytes,
-        };
-        assert!(screen.shop() && screen.creatures());
-        if i == 0 {
-            continue;
+    crate::test_support::with_tasker(|tasker| {
+        let reader = std::cell::RefCell::new(test_reader());
+        for (i, index) in [(0, 0), (1, 11), (2, 6), (3, 21)] {
+            let bytes = fixture(i);
+            let mut image = MaaImageBuffer::new()?;
+            image.set(&bytes, 1280, 720)?;
+            let screen = ShopImage {
+                reader: &reader,
+                tasker,
+                image,
+                bytes,
+            };
+            assert!(screen.shop() && screen.creatures());
+            if i == 0 {
+                continue;
+            }
+            let slot = grid::rows(screen.pixels())[index / 4][index % 4];
+            let detail = screen.detail(slot).expect("selected fish");
+            assert_eq!(detail.name, ["", "黑带软棘鱼", "彩虹鱥", "花鮨"][i]);
+            assert!(detail.category.contains("水生生物"));
+            assert_eq!(detail.undonated, i == 2);
+            assert_eq!(detail.quantity, if i == 3 { 14 } else { 1 });
         }
-        let slot = grid::rows(screen.pixels())[index / 4][index % 4];
-        let detail = screen.detail(slot).expect("selected fish");
-        assert_eq!(detail.name, ["", "黑带软棘鱼", "彩虹鱥", "花鮨"][i]);
-        assert!(detail.category.contains("水生生物"));
-        assert_eq!(detail.undonated, i == 2);
-        assert_eq!(detail.quantity, if i == 3 { 14 } else { 1 });
-    }
-    Ok(())
+        Ok(())
+    })
 }
