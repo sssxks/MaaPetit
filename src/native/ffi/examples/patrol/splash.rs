@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 pub(super) struct Splash {
     pub elapsed: u64,
     detect_us: u64,
+    heading: Option<f64>,
     fish: Vec<Center>,
 }
 
@@ -14,11 +15,22 @@ impl Splash {
     pub fn parse(line: &str) -> Result<Self> {
         let elapsed = field(line, "splashMs=")?.parse()?;
         let detect_us = field(line, "detectUs=")?.parse()?;
+        let heading = if line.contains(" heading=") {
+            match field(line, "heading=")? {
+                "256" => Some(-1.),
+                "512" => Some(1.),
+                "0" => None,
+                _ => anyhow::bail!("invalid splash direction"),
+            }
+        } else {
+            None
+        };
         let scene: Scene =
             serde_json::from_str(&line[line.find('{').context("missing splash scene")?..])?;
         Ok(Self {
             elapsed,
             detect_us,
+            heading,
             fish: scene.fish,
         })
     }
@@ -41,12 +53,15 @@ struct Pair<'a> {
     cast: &'a Cast,
     before: f64,
     after: f64,
+    lead: Option<f64>,
+    dy: f64,
 }
 
 impl<'a> Pair<'a> {
     fn new(cast: &'a Cast) -> Option<Self> {
         let before = cast.distance?;
-        let [fish] = cast.splash.as_ref()?.fish.as_slice() else {
+        let splash = cast.splash.as_ref()?;
+        let [fish] = splash.fish.as_slice() else {
             return None;
         };
         let float = cast.wait.as_ref()?.rest.as_ref()?;
@@ -55,6 +70,8 @@ impl<'a> Pair<'a> {
             cast,
             before,
             after,
+            lead: splash.heading.map(|sign| sign * (float.cx - fish.cx)),
+            dy: float.cy - fish.cy,
         })
     }
 }
@@ -77,6 +94,17 @@ pub(super) fn profile(casts: &[Cast]) -> Option<Value> {
         "elapsed_ms": stats(samples().map(|s| s.elapsed)),
         "detect_us": stats(samples().map(|s| s.detect_us)),
         "paired": pairs.len(),
+        "horizontal": {
+            "behind": outcomes(pairs.iter().filter(|p| p.lead.is_some_and(|d| d < -10.))),
+            "centered": outcomes(pairs.iter().filter(|p| p.lead.is_some_and(|d| d.abs() <= 10.))),
+            "ahead": outcomes(pairs.iter().filter(|p| p.lead.is_some_and(|d| d > 10.))),
+            "unknown": pairs.iter().filter(|p| p.lead.is_none()).count(),
+        },
+        "vertical": {
+            "above": outcomes(pairs.iter().filter(|p| p.dy < -20.)),
+            "level": outcomes(pairs.iter().filter(|p| p.dy.abs() <= 20.)),
+            "below": outcomes(pairs.iter().filter(|p| p.dy > 20.)),
+        },
         "release": {
             "under_20": outcomes(pairs.iter().filter(|p| p.before < 20.)),
             "at_least_20": outcomes(pairs.iter().filter(|p| p.before >= 20.)),
@@ -97,10 +125,10 @@ mod tests {
     #[test]
     fn pairing_excludes_schools_and_keeps_no_bite_separate_from_missing_dips() {
         let log = r#"coastal=releaseMs=500 aimMs=300 {"fish":[{"cx":500,"cy":200}],"reticle":{"cx":505,"cy":200}}
-coastal=splashMs=715 detectUs=11000 {"fish":[{"cx":480,"cy":218}]}
+coastal=splashMs=715 detectUs=11000 heading=256 {"fish":[{"cx":480,"cy":218}]}
 coastal=firstDipMs=0 waitMs=26000 hooked=false floatX=520 floatY=218
 coastal=releaseMs=28000 aimMs=400 {"fish":[{"cx":250,"cy":284}],"reticle":{"cx":230,"cy":280}}
-coastal=splashMs=765 detectUs=14000 {"fish":[{"cx":235,"cy":285}]}
+coastal=splashMs=765 detectUs=14000 heading=512 {"fish":[{"cx":235,"cy":285}]}
 coastal=firstDipMs=2100 waitMs=5200 hooked=true floatX=235 floatY=280
 coastal=36000ms EVIDENCE 银鲳
 coastal=releaseMs=37800 aimMs=500 {"fish":[{"cx":250,"cy":284}],"reticle":{"cx":230,"cy":280}}
@@ -115,6 +143,11 @@ coastal=firstDipMs=2200 waitMs=5000 hooked=true floatX=235 floatY=280"#;
         assert_eq!(p["samples"], 3);
         assert_eq!(p["paired"], 2);
         assert_eq!(p["multiple"], 1);
+        assert_eq!(p["horizontal"]["behind"]["no_bite"], 1);
+        assert_eq!(p["horizontal"]["centered"]["catches"], 1);
+        assert_eq!(p["vertical"]["level"]["releases"], 2);
+        let legacy = parse(&log.replace(" heading=256", "")).unwrap();
+        assert_eq!(profile(&legacy.casts).unwrap()["horizontal"]["unknown"], 1);
         assert_eq!(p["release"]["under_20"]["no_bite"], 1);
         let far = &p["splash"]["at_least_40"];
         assert_eq!(far["no_bite"], 1);

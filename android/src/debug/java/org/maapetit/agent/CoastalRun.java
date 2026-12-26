@@ -390,9 +390,10 @@ public final class CoastalRun extends Instrumentation {
                         sampleSplash = false;
                         if (waitMs <= 950 && (flags & CoastalCore.BITE) == 0) {
                             long started = SystemClock.elapsedRealtimeNanos();
-                            var water = models.detect(core, false);
+                            var water = models.splash(core);
                             long cost = (SystemClock.elapsedRealtimeNanos() - started) / 1000;
-                            report("splashMs=" + waitMs + " detectUs=" + cost + " " + water.json());
+                            report("splashMs=" + waitMs + " detectUs=" + cost
+                                    + " heading=" + water.heading() + " " + water.json());
                         }
                     }
                 } else {

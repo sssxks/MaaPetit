@@ -224,7 +224,16 @@ public final class CoastalModels implements AutoCloseable {
         return detect(core, true);
     }
 
-    synchronized Detection detect(CoastalCore core, boolean reticle) throws OrtException {
+    Detection detect(CoastalCore core, boolean reticle) throws OrtException {
+        return detect(core, reticle, reticle);
+    }
+
+    Detection splash(CoastalCore core) throws OrtException {
+        return detect(core, false, true);
+    }
+
+    private synchronized Detection detect(CoastalCore core, boolean reticle, boolean direction)
+            throws OrtException {
         if (closed) throw new IllegalStateException("CoastalModels closed");
         core.desktopView(pixels);
         finderNs = labelNs = 0;
@@ -254,7 +263,7 @@ public final class CoastalModels implements AutoCloseable {
         }
         if (reticle && pending == null) ring = detectReticle(pixels);
         long headingStart = SystemClock.elapsedRealtimeNanos();
-        int heading = reticle && targets.size() == 1 ? heading(targets.get(0)) : 0;
+        int heading = direction && targets.size() == 1 ? heading(targets.get(0)) : 0;
         headingNs = SystemClock.elapsedRealtimeNanos() - headingStart;
         return new Detection(targets, ring, heading);
     }
