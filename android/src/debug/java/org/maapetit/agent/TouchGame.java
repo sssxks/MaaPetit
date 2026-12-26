@@ -128,7 +128,7 @@ final class TouchGame extends CastSession {
         moving = false;
     }
 
-    @Override synchronized void stopMoving() {
+    synchronized void stopMoving() {
         if (expired) throw new IllegalStateException("移动超时，已松开摇杆");
         if (moving) {
             requireGame();

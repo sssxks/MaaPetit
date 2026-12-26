@@ -20,7 +20,6 @@ abstract class CastSession implements AutoCloseable {
     void move(int x, int y, int endX, int endY, int leaseMs) {
         throw new UnsupportedOperationException("No navigation input");
     }
-    void stopMoving() {}
     void beforeCast(CoastalCore core) {}
     abstract void emit(long down, int action, int x, int y);
 

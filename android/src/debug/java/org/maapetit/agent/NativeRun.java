@@ -77,7 +77,6 @@ final class NativeRun implements AutoCloseable {
     }
 
     void dispatch(Input input, CastSession game, CoastalCore core, CoastalModels.Detection scene) {
-        if (input != Input.MOVE) game.stopMoving();
         switch (input) {
             case MOVE -> game.move(out[2], out[3], out[4], out[5], out[6]);
             case SWIPE -> game.swipe(out[2], out[3], out[4], out[5], out[6], out[7]);

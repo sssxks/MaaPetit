@@ -72,7 +72,9 @@ public final class CoastalRun extends Instrumentation {
     }
 
     private int threads() {
-        if (!"replay".equals(args.getString("mode")) && !"benchmark".equals(args.getString("mode"))) return 0;
+        String mode = args.getString("mode");
+        if ("patrol".equals(mode) && !args.containsKey("threads")) return 3;
+        if (!"patrol".equals(mode) && !"replay".equals(mode) && !"benchmark".equals(mode)) return 0;
         int count = Integer.parseInt(args.getString("threads", "0"));
         if (count < 0 || count > 8) throw new IllegalArgumentException("Expected 0 to 8 threads");
         return count;
@@ -204,9 +206,11 @@ public final class CoastalRun extends Instrumentation {
     private String drive(CastSession game, CoastalCore core, CoastalModels models, CoastMask mask,
             NativeRun.Patrol patrol) throws Exception {
         long start = game.now();
-        try (var task = new NativeRun(patrol, start); var sheet = new CatchSheet()) {
+        try (var task = new NativeRun(patrol, start); var sheet = new CatchSheet();
+                var scans = patrol != null && game instanceof TouchGame live
+                        ? new ScanFrames(live, core, !"no".equals(args.getString("overlap"))) : null) {
             try {
-                return execute(game, core, models, mask, task, sheet, start);
+                return execute(game, core, models, mask, scans, task, sheet, start);
             } catch (TouchGame.LostFocus stopped) {
                 task.interrupt();
                 return task.result(patrol != null);
@@ -215,7 +219,7 @@ public final class CoastalRun extends Instrumentation {
     }
 
     private String execute(CastSession game, CoastalCore core, CoastalModels models, CoastMask mask,
-            NativeRun task, CatchSheet sheet, long start) throws Exception {
+            ScanFrames scans, NativeRun task, CatchSheet sheet, long start) throws Exception {
         NativeRun.Input previous = null;
         NativeRun.Request lastRequest = null;
         int lastFlags = -1;
@@ -229,35 +233,49 @@ public final class CoastalRun extends Instrumentation {
                 task.dispatch(task.evidence(game.now(), name), game, core, null);
                 continue;
             }
-            long captureStart = game.now();
-            boolean scan = request == NativeRun.Request.SCAN;
-            Bitmap frame = game.frame();
-            long captured = game.now();
+            ScanFrames.Frame scan = request == NativeRun.Request.SCAN
+                    ? scans.next(previous == NativeRun.Input.MOVE) : null;
             int flags;
             CoastalModels.Detection scene;
-            byte[] map;
-            try {
-                if (request == NativeRun.Request.REEL) sheet.early(frame, game.now());
-                flags = core.observe(frame);
-                var observation = scan ? models.scan(core, mask) : null;
-                map = scan ? observation.mask() : null;
-                scene = scan ? observation.detection() : request == NativeRun.Request.AIM ? models.detect(core) : null;
-            } finally {
-                frame.recycle();
+            byte[] map = null;
+            long begin = SystemClock.elapsedRealtimeNanos();
+            if (scan != null) {
+                flags = scan.core().hud();
+                var observation = models.scan(scan.core(), mask);
+                map = observation.mask();
+                scene = observation.detection();
+            } else {
+                Bitmap frame = game.frame();
+                try {
+                    if (request == NativeRun.Request.REEL) sheet.early(frame, game.now());
+                    flags = core.observe(frame);
+                } finally {
+                    frame.recycle();
+                }
+                scene = request == NativeRun.Request.AIM ? models.detect(core) : null;
             }
             if (scene != null && !scene.fish().isEmpty()) flags |= CoastalCore.FISH;
             if (scene != null && CoastalCore.aligned(scene)) flags |= CoastalCore.HIT;
-            var input = task.frame(game, flags, scan ? core.pixels() : null, map, scene);
-            if (input != previous || request != lastRequest || flags != lastFlags || scene != null) {
-                if (scan && "yes".equals(args.getString("timings"))) {
-                    report("captureMs=" + (captured-captureStart) + " processMs=" + (game.now()-captured));
+            var input = task.frame(game, flags, scan != null ? scan.core().pixels() : null, map, scene);
+            if (scan != null) {
+                long end = SystemClock.elapsedRealtimeNanos();
+                if (input != NativeRun.Input.MOVE) scans.stopMoving();
+                if ("yes".equals(args.getString("timings"))) {
+                    var t = scan.timing();
+                    report("captureMs=" + (scan.read()-t.start())/1_000_000 +
+                            " processMs=" + (end-begin)/1_000_000 +
+                            " resultMs=" + (end-t.start())/1_000_000 +
+                            " queuedMs=" + (begin-scan.read())/1_000_000 +
+                            " prefetched=" + scan.prefetched());
                 }
+            }
+            if (input != previous || request != lastRequest || flags != lastFlags || scene != null) {
                 report((game.now()-start) + "ms " + request + " " + input + " flags=" + flags +
                         (scene == null ? "" : " " + scene.json()));
-                previous = input;
-                lastRequest = request;
-                lastFlags = flags;
             }
+            previous = input;
+            lastRequest = request;
+            lastFlags = flags;
             task.dispatch(input, game, core, scene);
         }
     }

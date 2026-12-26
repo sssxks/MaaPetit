@@ -23,17 +23,17 @@ final class ScanFrames implements AutoCloseable {
         worker = overlap ? Executors.newSingleThreadExecutor() : null;
     }
 
-    record Frame(CoastalCore core, TouchGame.Capture timing, long read) {}
+    record Frame(CoastalCore core, TouchGame.Capture timing, long read, boolean prefetched) {}
 
     private static long now() { return SystemClock.elapsedRealtimeNanos(); }
 
-    private Frame capture(CoastalCore core) {
+    private Frame capture(CoastalCore core, boolean prefetched) {
         Trace.beginSection("MaaPetit.capture");
         try {
             Bitmap bitmap = game.frame();
             try {
                 core.read(bitmap);
-                return new Frame(core, game.timing(), now());
+                return new Frame(core, game.timing(), now(), prefetched);
             } finally {
                 bitmap.recycle();
             }
@@ -43,16 +43,20 @@ final class ScanFrames implements AutoCloseable {
     }
 
     Frame next(boolean prefetch) throws InterruptedException {
-        Frame frame = pending == null ? capture(first) : receive();
+        Frame frame = pending == null ? capture(first, false) : receive();
+        // A paused consumer must not steer from a frame that sat in the queue.
+        if (frame.prefetched() && now() - frame.read() > TimeUnit.MILLISECONDS.toNanos(150))
+            frame = capture(first, false);
         if (prefetch && worker != null) {
             var other = frame.core() == first ? second : first;
-            pending = worker.submit(() -> capture(other));
+            pending = worker.submit(() -> capture(other, true));
         }
         return frame;
     }
 
-    /** Join before reusing either buffer or taking a post-gesture screenshot. */
-    void discard() throws InterruptedException {
+    /** Brake immediately, then discard any pre-brake frame before the next gesture. */
+    void stopMoving() throws InterruptedException {
+        game.stopMoving();
         if (pending != null) receive();
     }
 
