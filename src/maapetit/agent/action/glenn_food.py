@@ -8,6 +8,7 @@ from typing import Any
 
 from maa.custom_action import CustomAction
 
+from maapetit._native import dish_checks
 from maapetit.agent.client_config import parse_custom_param
 from maapetit.agent.daily.runtime import Runtime
 from maapetit.agent.file_io import read_json, write_json
@@ -40,34 +41,20 @@ def selection(
 ) -> dict[int, tuple[Dish, set[int]]]:
     if not isinstance(plan, dict) or not plan:
         raise ValueError("请先选择待售料理")
-    targets = {}
-    for dish in dishes:
-        if str(dish.slot) not in plan:
-            continue
-        indices = plan[str(dish.slot)]
-        available = set(range(len(dish.prices)))
-        require(
-            isinstance(indices, list)
-            and indices
-            and all(type(i) is int and i in available for i in indices)
-            and len(set(indices)) == len(indices),
-            "逐份选择无效",
-        )
-        targets[dish.slot] = (dish, available.difference(indices))
-    require(len(targets) == len(plan), "方案与扫描记录不符")
-    # Partly sold stacks are checked anyway. Verify only enough other stacks
-    # to prove the reserve, preferring larger contributions to minimize clicks.
+    # PyO3 accepts Python bool as an integer. Reject it before extraction.
+    require(
+        all(isinstance(row, list) and all(type(i) is int for i in row) for row in plan.values()),
+        "逐份选择无效",
+    )
     require(type(reserve) is int and reserve >= 0, "储备力气无效")
-    missing = reserve - sum(dish.stamina * len(keep) for dish, keep in targets.values())
-    if missing > 0:
-        retained = [dish for dish in dishes if dish.slot not in targets]
-        for dish in sorted(retained, key=lambda d: d.stamina * len(d.prices), reverse=True):
-            targets[dish.slot] = (dish, set(range(len(dish.prices))))
-            missing -= dish.stamina * len(dish.prices)
-            if missing <= 0:
-                break
-    require(missing <= 0, "力气储备不足")
-    return targets
+    stock = [(dish.slot, dish.stamina, len(dish.prices)) for dish in dishes]
+    try:
+        checks = dish_checks(stock, plan, reserve)
+    except (TypeError, OverflowError) as error:
+        raise Unreadable("逐份选择无效") from error
+    except ValueError as error:
+        raise Unreadable(str(error)) from error
+    return {dish.slot: (dish, checks[dish.slot]) for dish in dishes if dish.slot in checks}
 
 
 def report(params: dict[str, Any], **details: object) -> None:
