@@ -1,11 +1,13 @@
 //! Translate game views into task observations and commands into physical
 //! input. Platform APIs, model execution and foreign pointers stay in hosts.
 mod food;
+mod motion;
 mod pc;
 mod shop;
 mod touch;
 
 pub use food::{Dish, FoodDevice, FoodInventory, FoodJob, FoodSelection, FoodShop};
+pub use motion::{FishMotion, Swim};
 pub use pc::steering::{
     Bend, Course, LandmarkMatch, Pace, Progress, StraightTicks, Turn, Water, motion_stall,
 };
