@@ -39,6 +39,7 @@ pub(super) const ACTIONS: &[(&str, Action)] = &[
     ("maapetit.close_game", close_game::run),
     ("maapetit.claim_footprints", claim::footprints),
     ("maapetit.claim_encyclopedia", claim::encyclopedia),
+    ("maapetit.claim_bazaar_daily", claim::bazaar),
     ("maapetit.claim_mail", claim::mail),
     ("maapetit.claim_events", claim::events),
     ("InspectUIAction", inspect::run),
