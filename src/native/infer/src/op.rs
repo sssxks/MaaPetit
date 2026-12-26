@@ -199,6 +199,7 @@ pub(crate) enum Op {
     },
     ChannelScale([Quant; 3]),
     Mean3x2([Quant; 2]),
+    MatMul,
     LayerNorm {
         epsilon: f32,
         gain: Vec<f32>,
@@ -232,6 +233,7 @@ impl Op {
             Self::Resize { .. } => "Resize",
             Self::PadLast(_) => "Pad",
             Self::LayerNorm { .. } => "LayerNorm",
+            Self::MatMul => "MatMul",
             Self::Softmax(_) => "Softmax",
             Self::Sigmoid => "Sigmoid",
             Self::Binary(_) => "Binary",

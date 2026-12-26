@@ -11,7 +11,7 @@ pub(crate) use upsample::upsample;
 pub use conv::Cpu;
 #[cfg(feature = "compiler")]
 pub(crate) use float::coordinate;
-pub(crate) use float::{binary, layer_norm, resize, sample, softmax};
+pub(crate) use float::{binary, layer_norm, matmul, resize, sample, softmax};
 pub(crate) use lookup::lookup;
 pub(crate) use movement::{concat, gather, pad, slice, transpose};
 

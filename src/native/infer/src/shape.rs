@@ -72,7 +72,9 @@ pub(crate) fn infer(step: &Step, values: &[Shape]) -> Result<Shape> {
             );
             return Shape::new(Float, dims.clone());
         }
-        QuantAdd(_) | ChannelScale(_) | Binary(_) => ensure!(ids.len() == 2, "expected two inputs"),
+        QuantAdd(_) | ChannelScale(_) | Binary(_) | MatMul => {
+            ensure!(ids.len() == 2, "expected two inputs")
+        }
         Concat { .. } | Distribution(_) => ensure!(!ids.is_empty(), "expected inputs"),
         _ => ensure!(ids.len() == 1, "expected one input"),
     }
@@ -320,6 +322,22 @@ pub(crate) fn infer(step: &Step, values: &[Shape]) -> Result<Shape> {
                 "invalid layer normalization"
             );
             Ok(x.clone())
+        }
+        MatMul => {
+            x.expect(Float)?;
+            let rhs = &values[ids[1]];
+            rhs.expect(Float)?;
+            let d = &rhs.dims;
+            ensure!(
+                rank >= 2
+                    && d.len() >= 2
+                    && dims[rank - 1] == d[d.len() - 2]
+                    && (d.len() == 2 || dims[..rank - 2] == d[..d.len() - 2]),
+                "invalid batched matrix product"
+            );
+            let mut out = dims.clone();
+            out[rank - 1] = d[d.len() - 1];
+            Shape::new(Float, out)
         }
         Softmax(axis) => {
             x.expect(Float)?;

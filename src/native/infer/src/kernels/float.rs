@@ -1,5 +1,65 @@
 use crate::op::Binary;
 
+/// Batched attention products. A shared two-dimensional right operand is
+/// also used by the unquantized calibration graph.
+pub(crate) fn matmul(x: &[f32], dims: &[usize], weights: &[f32], n: usize, y: &mut [f32]) {
+    let k = dims[dims.len() - 1];
+    let m = dims[dims.len() - 2];
+    for ((a, b), out) in x
+        .chunks_exact(k * m)
+        .zip(weights.chunks_exact(k * n).cycle())
+        .zip(y.chunks_exact_mut(m * n))
+    {
+        #[cfg(feature = "compiler")]
+        if n >= 120 {
+            // SAFETY: checked row-major shapes give disjoint m*k, k*n and m*n slices.
+            unsafe {
+                matrixmultiply::sgemm(
+                    m,
+                    k,
+                    n,
+                    1.,
+                    a.as_ptr(),
+                    k as isize,
+                    1,
+                    b.as_ptr(),
+                    n as isize,
+                    1,
+                    0.,
+                    out.as_mut_ptr(),
+                    n as isize,
+                    1,
+                );
+            }
+            continue;
+        }
+        for (src, dst) in a.chunks_exact(k).zip(out.chunks_exact_mut(n)) {
+            dst.fill(0.);
+            for (&v, row) in src.iter().zip(b.chunks_exact(n)) {
+                for (t, &w) in dst.iter_mut().zip(row) {
+                    *t += v * w;
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn attention_heads_use_independent_matrices() {
+    let x = [1., 2., 3., 4.];
+    let mut out = [0.; 4];
+    matmul(
+        &x,
+        &[1, 2, 1, 2],
+        &[0., 1., 1., 0., 2., 0., 0., 3.],
+        2,
+        &mut out,
+    );
+    assert_eq!(out, [2., 1., 6., 12.]);
+    matmul(&x, &[1, 2, 1, 2], &[1., 0., 1., 1.], 2, &mut out);
+    assert_eq!(out, [3., 2., 7., 4.]);
+}
+
 pub(crate) fn layer_norm(x: &[f32], epsilon: f32, gain: &[f32], bias: &[f32], y: &mut [f32]) {
     let k = gain.len();
     for (src, dst) in x.chunks_exact(k).zip(y.chunks_exact_mut(k)) {

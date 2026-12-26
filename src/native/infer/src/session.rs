@@ -341,6 +341,7 @@ fn dispatch(
             gain,
             bias,
         } => kernels::layer_norm(x.words(0), *epsilon, gain, bias, out),
+        Op::MatMul => kernels::matmul(x.words(0), x.dims(0), x.words(1), dims[dims.len() - 1], out),
         Op::Softmax(axis) => kernels::softmax(x.words(0), dims, *axis, out),
         Op::Sigmoid => {
             for (&v, y) in x.words(0).iter().zip(out) {

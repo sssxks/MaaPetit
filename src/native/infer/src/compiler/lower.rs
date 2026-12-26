@@ -201,7 +201,7 @@ impl<'a> Builder<'a> {
         let key = (n.domain, op);
         let input_slots: Vec<usize> = match key {
             ("", "Concat") => (0..n.input.len()).collect(),
-            ("", "Add" | "Sub" | "Mul" | "Div") => vec![0, 1],
+            ("", "Add" | "Sub" | "Mul" | "Div" | "MatMul") => vec![0, 1],
             ("com.microsoft", "QLinearAdd") => vec![0, 3],
             ("com.microsoft", "QLinearConcat") => {
                 ensure!(
@@ -412,6 +412,27 @@ impl<'a> Builder<'a> {
                 axis: axis_of(0)?,
                 tables: vec![],
             },
+            ("", "MatMul") => Op::MatMul,
+            ("", "Squeeze") => {
+                let axes = if n.input.len() == 2 {
+                    p.ints(1)?.into_owned()
+                } else {
+                    n.list("axes").context("expected squeeze axes")?.to_vec()
+                };
+                let mut keep = vec![true; rank];
+                for a in axes {
+                    let index = axis(a, rank)?;
+                    ensure!(dims[index] == 1 && keep[index], "invalid squeeze axis");
+                    keep[index] = false;
+                }
+                Op::Reshape(
+                    dims.iter()
+                        .copied()
+                        .zip(keep)
+                        .filter_map(|(v, k)| k.then_some(v))
+                        .collect(),
+                )
+            }
             ("", "Reshape") => Op::Reshape(reshape(dims, &p.ints(1)?)?),
             ("", "Transpose") => {
                 Op::Transpose(dimensions(n.list("perm").context("missing permutation")?)?)
