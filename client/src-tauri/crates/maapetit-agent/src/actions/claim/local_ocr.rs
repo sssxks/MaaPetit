@@ -88,28 +88,66 @@ impl Reader {
         line: &GrayImage,
         minimum: f32,
     ) -> Option<String> {
-        if line.is_empty() {
+        self.lines(std::slice::from_ref(line), 320, minimum)?.pop()
+    }
+
+    /// Keep one CTC sequence per number. A narrow row avoids expanding
+    /// every price to a 320-pixel text line with 18,710 classes per step.
+    pub(in crate::actions) fn digits(&mut self, lines: &[GrayImage]) -> Option<Vec<u32>> {
+        self.lines(lines, 96, 0.98)?
+            .iter()
+            .map(|s| {
+                let digits = s.trim();
+                if digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                digits.parse().ok()
+            })
+            .collect()
+    }
+
+    fn lines(&mut self, lines: &[GrayImage], floor: usize, minimum: f32) -> Option<Vec<String>> {
+        if lines.is_empty() || lines.iter().any(|v| v.is_empty()) {
             return None;
         }
-        let width = (f64::from(line.width()) * 48. / f64::from(line.height())).round() as usize;
-        let image = resize(line, width as u32, 48, FilterType::Triangle);
-        let stride = width.max(320);
-        let mut blob = vec![0f32; 3 * 48 * stride];
-        for (dst, src) in blob
-            .chunks_exact_mut(stride)
-            .zip(image.as_raw().chunks_exact(width).cycle())
-        {
-            for (v, &pixel) in dst.iter_mut().zip(src) {
-                *v = f32::from(pixel) / 127.5 - 1.;
+        let width = |line: &GrayImage| {
+            ((f64::from(line.width()) * 48. / f64::from(line.height())).round() as usize).max(1)
+        };
+        let stride = lines.iter().map(width).max()?.max(floor);
+        let stride = if floor == 96 {
+            stride.next_multiple_of(8)
+        } else {
+            stride
+        };
+        let mut blob = vec![0f32; lines.len() * 3 * 48 * stride];
+        for (sample, line) in blob.chunks_exact_mut(3 * 48 * stride).zip(lines) {
+            let w = width(line);
+            let image = resize(line, w as u32, 48, FilterType::Triangle);
+            for (dst, src) in sample[..48 * stride]
+                .chunks_exact_mut(stride)
+                .zip(image.as_raw().chunks_exact(w))
+            {
+                for (v, &pixel) in dst.iter_mut().zip(src) {
+                    *v = f32::from(pixel) / 127.5 - 1.;
+                }
             }
+            sample.copy_within(..48 * stride, 48 * stride);
+            sample.copy_within(..48 * stride, 2 * 48 * stride);
         }
-        let input = Tensor::from_array(([1usize, 3, 48, stride], blob)).ok()?;
+        let input = Tensor::from_array(([lines.len(), 3, 48, stride], blob)).ok()?;
         let output = self.session.run(ort::inputs![input]).ok()?;
         let (shape, scores) = output[0].try_extract_tensor::<f32>().ok()?;
-        if shape.len() != 3 || shape[0] != 1 || shape[2] != self.labels.len() as i64 {
+        if shape.len() != 3
+            || shape[0] != lines.len() as i64
+            || shape[1] <= 0
+            || shape[2] != self.labels.len() as i64
+        {
             return None;
         }
-        decode(&self.labels, scores, minimum)
+        scores
+            .chunks_exact(scores.len() / lines.len())
+            .map(|row| decode(&self.labels, row, minimum))
+            .collect()
     }
 }
 

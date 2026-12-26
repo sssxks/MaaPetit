@@ -73,9 +73,15 @@ impl Ui for Shop<'_> {
     where
         Self: 'a;
     fn capture(&self) -> Result<View<'_>> {
-        let frame = self.capture_game()?;
+        let frame = match self.stream_frame(true)? {
+            Some(frame) => frame,
+            None => self
+                .controller_frame()?
+                .masked_uid()
+                .ok_or("未能遮挡账号信息。")?,
+        };
         Ok(View {
-            frame: frame.masked_uid().ok_or("未能遮挡账号信息。")?,
+            frame,
             reader: &self.reader,
         })
     }
@@ -114,9 +120,12 @@ impl Shop<'_> {
         if self.session.stopping() {
             return Err(INTERRUPTED);
         }
-        if let Some(frame) = self.stream_frame()? {
-            return Ok(frame);
+        match self.stream_frame(false)? {
+            Some(frame) => Ok(frame),
+            None => self.controller_frame(),
         }
+    }
+    fn controller_frame(&self) -> Result<Frame<'_>> {
         let frame = self.session.capture().ok_or(INTERRUPTED)?;
         if (frame.width(), frame.height()) != (1280, 720) {
             return Err("格连自动勾选仅支持 16:9 画面。");

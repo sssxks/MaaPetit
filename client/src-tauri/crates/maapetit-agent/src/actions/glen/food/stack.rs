@@ -103,7 +103,7 @@ fn read_bill(pixels: &Pixels, reader: &mut Reader) -> Option<(usize, u64)> {
         digits(detail::quantity_box(pixels)?),
         digits([x + 25, y + 3, w - 27, h - 6]),
     ) {
-        if let Some(pair) = read_numbers(reader, &[q, amount], true) {
+        if let Some(pair) = reader.digits(&[q, amount]) {
             if pair[0] <= 99 {
                 return Some((pair[0] as usize, u64::from(pair[1])));
             }

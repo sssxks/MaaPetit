@@ -236,7 +236,7 @@ impl Shop<'_> {
                 let mut output = Vec::with_capacity(prices.len());
                 for row in prices.chunks(7) {
                     if row.len() > 1 {
-                        if let Some(values) = read_numbers(reader, row, false) {
+                        if let Some(values) = reader.digits(row) {
                             output.extend(values);
                             continue;
                         }
