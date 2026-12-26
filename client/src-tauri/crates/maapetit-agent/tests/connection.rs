@@ -192,6 +192,7 @@ fn runs_desktop_actions() -> Result<(), Box<dyn std::error::Error>> {
         .failed());
     #[cfg(windows)]
     window::check_close(&resource, data.path())?;
+    check_stop(&tasker)?;
     client.disconnect()?;
     process.wait_until(|child| Ok(child.try_wait()?.is_some()))?;
     assert!(process.0.wait()?.success());
@@ -201,6 +202,43 @@ fn runs_desktop_actions() -> Result<(), Box<dyn std::error::Error>> {
     let contents = fs::read_to_string(log.path())?;
     assert!(contents.contains("MaaPetit ready"));
     assert!(contents.contains("MaaPetit_Daily_Message"));
+    Ok(())
+}
+
+fn check_stop(tasker: &Tasker) -> Result<(), Box<dyn std::error::Error>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let sink = tasker.add_context_sink(move |event, _| {
+        if event == "Node.Action.Starting" {
+            let _ = tx.send(());
+        }
+    })?;
+    let marker_before = tasker.get_latest_node("MaaPetit_Daily_Message")?;
+    let route = r#"{"MaaPetit_CustomMovement":{
+        "custom_action_param":{"movements":[["wait",30]]},
+        "next":["MaaPetit_Daily_Message"]
+    }}"#;
+    let job = tasker.post_task("MaaPetit_CustomMovement", route)?;
+    rx.recv_timeout(Duration::from_secs(5))?;
+    tasker.remove_context_sink(sink);
+    // Let the remote callback enter its wait before requesting cancellation.
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!job.status().done());
+    tasker.post_stop()?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !job.status().done() {
+        assert!(Instant::now() < deadline, "movement ignored stop");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // MaaFramework may mark a stopped task successful. The next action must
+    // remain untouched, and the agent must accept a fresh request.
+    assert_eq!(
+        tasker.get_latest_node("MaaPetit_Daily_Message")?,
+        marker_before
+    );
+    assert!(tasker
+        .post_task("MaaPetit_Daily_Message", "{}")?
+        .wait()
+        .succeeded());
     Ok(())
 }
 
