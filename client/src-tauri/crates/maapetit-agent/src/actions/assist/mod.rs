@@ -1,4 +1,5 @@
 mod fishing;
+mod jump;
 
 use maa_framework::{context::Context, custom::ActionArgs};
 use serde::Deserialize;
