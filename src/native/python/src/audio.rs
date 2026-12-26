@@ -75,3 +75,149 @@ impl KnockTimer {
         self.0.silent_seconds(now, last_knock)
     }
 }
+
+use petit_audio::{Resampler, SampleFormat, Timeline};
+use pyo3::{
+    exceptions::{PyOSError, PyRuntimeError},
+    types::PyByteArray,
+};
+use std::num::NonZeroU32;
+
+fn audio_rate(rate: i64) -> PyResult<NonZeroU32> {
+    u32::try_from(rate)
+        .ok()
+        .and_then(NonZeroU32::new)
+        .ok_or_else(|| PyValueError::new_err(format!("invalid sample rate {rate}")))
+}
+
+// NumPy borrows this writable storage. The capture thread clips in place.
+fn sample_bytes<'py>(py: Python<'py>, samples: &[f64]) -> PyResult<Bound<'py, PyByteArray>> {
+    PyByteArray::new_with(py, std::mem::size_of_val(samples), |bytes| {
+        for (dest, sample) in bytes.as_chunks_mut::<8>().0.iter_mut().zip(samples) {
+            *dest = sample.to_ne_bytes();
+        }
+        Ok(())
+    })
+}
+
+#[pyfunction]
+pub(crate) fn audio_mono<'py>(
+    py: Python<'py>,
+    raw: &[u8],
+    frames: usize,
+    channels: usize,
+    bits: i64,
+    is_float: bool,
+) -> PyResult<Bound<'py, PyByteArray>> {
+    let format = match (is_float, bits) {
+        (true, 32) => SampleFormat::Float32,
+        (true, 64) => SampleFormat::Float64,
+        (false, 16) => SampleFormat::Pcm16,
+        (false, 24) => SampleFormat::Pcm24,
+        (false, 32) => SampleFormat::Pcm32,
+        (true, _) => {
+            return Err(PyOSError::new_err(format!(
+                "unsupported float sample size {bits}"
+            )));
+        }
+        _ => {
+            return Err(PyOSError::new_err(format!(
+                "unsupported PCM sample size {bits}"
+            )));
+        }
+    };
+    let mut output = Vec::new();
+    format
+        .decode_mono(raw, channels, frames, &mut output)
+        .map_err(PyValueError::new_err)?;
+    sample_bytes(py, &output)
+}
+
+#[pyclass(module = "maapetit._native")]
+pub(crate) struct AudioResampler {
+    inner: Resampler,
+    input: Vec<f64>,
+}
+
+#[pymethods]
+impl AudioResampler {
+    #[new]
+    fn new(rate: i64) -> PyResult<Self> {
+        Ok(Self {
+            inner: Resampler::new(audio_rate(rate)?),
+            input: Vec::new(),
+        })
+    }
+
+    #[getter]
+    fn step(&self) -> f64 {
+        self.inner.step()
+    }
+    #[getter]
+    fn delay(&self) -> f64 {
+        self.inner.delay()
+    }
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+
+    fn process<'py>(
+        &mut self,
+        py: Python<'py>,
+        samples: PyBuffer<f64>,
+    ) -> PyResult<Bound<'py, PyByteArray>> {
+        self.input.resize(samples.item_count(), 0.0);
+        samples.copy_to_slice(py, &mut self.input)?;
+        sample_bytes(py, self.inner.process(&self.input))
+    }
+}
+
+#[pyclass(module = "maapetit._native")]
+pub(crate) struct AudioTimeline {
+    inner: Option<Timeline>,
+    input: Vec<f64>,
+}
+
+type Block<'py> = (f64, u64, Bound<'py, PyByteArray>, bool);
+
+#[pymethods]
+impl AudioTimeline {
+    #[new]
+    fn new() -> Self {
+        Self {
+            inner: None,
+            input: Vec::new(),
+        }
+    }
+
+    fn begin_stream(&mut self, rate: i64) -> PyResult<()> {
+        let rate = audio_rate(rate)?;
+        match &mut self.inner {
+            Some(timeline) => timeline.begin_stream(rate),
+            None => self.inner = Some(Timeline::new(rate)),
+        }
+        Ok(())
+    }
+
+    fn push<'py>(
+        &mut self,
+        py: Python<'py>,
+        mono: PyBuffer<f64>,
+        qpc: Option<f64>,
+        discontinuity: bool,
+        received: f64,
+    ) -> PyResult<Vec<Block<'py>>> {
+        let timeline = self
+            .inner
+            .as_mut()
+            .ok_or_else(|| PyRuntimeError::new_err("begin_stream() must come first"))?;
+        self.input.resize(mono.item_count(), 0.0);
+        mono.copy_to_slice(py, &mut self.input)?;
+        let mut blocks = Vec::new();
+        timeline.push(&self.input, qpc, discontinuity, received, |b| {
+            blocks
+                .push(sample_bytes(py, b.samples).map(|samples| (b.t, b.position, samples, b.gap)));
+        });
+        blocks.into_iter().collect()
+    }
+}

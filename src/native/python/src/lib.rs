@@ -76,6 +76,9 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     dishes::register(m)?;
     m.add_class::<audio::KnockDetector>()?;
     m.add_class::<audio::KnockTimer>()?;
+    m.add_class::<audio::AudioResampler>()?;
+    m.add_class::<audio::AudioTimeline>()?;
+    m.add_function(wrap_pyfunction!(audio::audio_mono, m)?)?;
     m.add_class::<inference::CompiledModel>()?;
     m.add_class::<fishing::BiteWait>()?;
     m.add_class::<fishing::FishingReel>()?;
