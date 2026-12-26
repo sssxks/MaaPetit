@@ -2,6 +2,9 @@
 //! Times are relative to the run's monotonic clock. Never extrapolate the
 //! last catch of a partial log into an hourly rate.
 mod clock;
+mod landing;
+
+use landing::Sampling;
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -26,7 +29,7 @@ struct Cast {
     wait: Option<Wait>,
     landed: Option<u64>,
     caught: bool,
-    sampling: Option<u64>,
+    sampling: Option<Sampling>,
 }
 
 struct Wait {
@@ -114,7 +117,11 @@ fn parse(text: &str) -> Result<(Vec<Cast>, Option<u64>)> {
                     hooked,
                 });
             } else if line.starts_with("sampleUs=") {
-                cast.sampling = Some(field(line, "sampleUs=")?.parse::<u64>()? / 1000);
+                ensure!(
+                    cast.sampling.is_none() && cast.landed.is_none(),
+                    "duplicate evidence sampling"
+                );
+                cast.sampling = Some(Sampling::parse(line)?);
             } else if let Some((time, name)) = line.split_once("ms EVIDENCE ") {
                 let landed = time.parse()?;
                 ensure!(
@@ -176,6 +183,7 @@ fn profile(casts: &[Cast], end: Option<u64>) -> Value {
         "pending_landing": casts.iter().filter(|c| c.hook().is_some() && c.landed.is_none()).count(),
         "rolling_hour": clock::rolling_hour(casts, observed),
         "blocks": clock::blocks(casts, observed),
+        "evidence": Sampling::profile(casts),
         "ms": {
             "previous_evidence_to_press": stats(casts.windows(2).filter_map(|p|
                 (p[1].released - p[1].aim).checked_sub(p[0].landed?))),
@@ -187,7 +195,7 @@ fn profile(casts: &[Cast], end: Option<u64>) -> Value {
             "dip_to_bite": stats(casts.iter().filter_map(|c| c.hook()?.checked_sub(c.dip()?))),
             "release_to_bite": stats(casts.iter().filter_map(Cast::hook)),
             "bite_to_evidence": stats(casts.iter().filter_map(|c| Some(c.landed? - c.released - c.hook()?))),
-            "sampling_within_landing": stats(casts.iter().filter_map(|c| c.sampling)),
+            "sampling_within_landing": stats(casts.iter().filter_map(|c| Some(c.sampling.as_ref()?.sample_us / 1000))),
         }
     })
 }
@@ -259,6 +267,7 @@ coastal=runMs=644000"#;
     fn a_cast_can_cross_a_block_boundary_and_a_failed_wait_is_not_a_bite() {
         let log = r#"coastal=releaseMs=598000 aimMs=500 flags=176 {"fish":[],"reticle":null}
 coastal=firstDipMs=2000 waitMs=5000 hooked=true
+coastal=sampleUs=631756 saveUs=21 readerUs=55 ocrUs=54023 rows=3
 coastal=607000ms EVIDENCE 鳀鱼
 coastal=releaseMs=609000 aimMs=600 flags=176 {"fish":[],"reticle":null}
 coastal=firstDipMs=-1 waitMs=22000 hooked=false"#;
@@ -274,5 +283,8 @@ coastal=firstDipMs=-1 waitMs=22000 hooked=false"#;
         assert_eq!(result["ms"]["press_to_dip"]["p50"], 2500);
         assert_eq!(result["ms"]["dip_to_bite"]["p90"], 3000);
         assert_eq!(result["ms"]["bite_to_evidence"]["sum"], 4000);
+        assert_eq!(result["evidence"]["sampling_us"]["p50"], 631756);
+        assert_eq!(result["evidence"]["ocr_us"]["sum"], 54023);
+        assert_eq!(result["evidence"]["rows"]["mean"], 3);
     }
 }
