@@ -22,7 +22,7 @@ use super::{
 use maa_framework::{context::Context, custom::ActionArgs};
 use std::time::{Duration, Instant};
 
-const DEFAULT_ROUTE: [Step; 4] = [
+pub(super) const DEFAULT_ROUTE: [Step; 4] = [
     Step::Hold(b'S', Duration::from_secs(2)),
     Step::Hold(b'D', Duration::from_millis(700)),
     Step::Hold(b'S', Duration::from_millis(2500)),
@@ -66,8 +66,8 @@ trait Host: Ui {
     fn now(&self) -> Instant {
         Instant::now()
     }
-    fn main(&self, frame: &Self::Screen<'_>) -> Result<bool>;
-    fn door(&self, frame: &Self::Screen<'_>) -> Option<Point> {
+    fn main<'a>(&'a self, frame: &Self::Screen<'a>) -> Result<bool>;
+    fn door<'a>(&'a self, frame: &Self::Screen<'a>) -> Option<Point> {
         visit::home_point(frame)
     }
     fn drag(&self, from: i32, to: i32, deadline: Option<Instant>) -> Result;
@@ -77,7 +77,7 @@ impl Host for Session<'_> {
     fn stopped(&self) -> bool {
         self.stopping()
     }
-    fn main(&self, frame: &Self::Screen<'_>) -> Result<bool> {
+    fn main<'a>(&'a self, frame: &Self::Screen<'a>) -> Result<bool> {
         frame.main_detected().ok_or("主界面识别失败。")
     }
     fn drag(&self, from: i32, to: i32, deadline: Option<Instant>) -> Result {

@@ -21,6 +21,8 @@ mod key;
 mod message;
 mod movement;
 #[cfg(windows)]
+mod recovery;
+#[cfg(windows)]
 mod shop;
 #[cfg(windows)]
 pub(crate) mod start_game;
@@ -66,6 +68,8 @@ pub(super) const ACTIONS: &[(&str, Action)] = &[
     ("maapetit.shop_item_scan", shop::run),
     #[cfg(windows)]
     ("maapetit.star_visit", claim::star_visit),
+    #[cfg(windows)]
+    ("maapetit.auto_recovery", recovery::run),
     #[cfg(windows)]
     ("maapetit.redeem_codes", claim::redeem::run),
     ("maapetit.open_meteors", claim::open_meteors),
