@@ -1,4 +1,5 @@
 mod cv;
+mod flow;
 mod icons;
 mod network;
 mod pixels;
