@@ -3,7 +3,7 @@
 use crate::{FishRarity as Rarity, FishSpecies};
 use serde::Deserialize;
 use std::{borrow::Cow, collections::HashMap, sync::LazyLock};
-use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -107,7 +107,10 @@ fn english(text: &str) -> String {
         if matches!(c, '\'' | '’' | '‘') {
             continue;
         }
-        if !c.is_alphanumeric() {
+        // Python's OCR word boundaries include letters and numbers, not
+        // alphabetic combining marks. Case folding turns ypogegrammeni into iota.
+        let c = if c == '\u{345}' { 'ι' } else { c };
+        if !c.is_alphanumeric() || is_combining_mark(c) {
             space = !result.is_empty();
             continue;
         }
@@ -180,13 +183,17 @@ impl Catalog {
             let mut rarity = tier(quality);
             if kind == Kind::Fish {
                 // A normal fish returns no rare catch, leaving the material quality intact.
-                let simplified = simplify(&name);
-                let key = if !name.chars().all(is_cjk) && !entries.contains_key(&name) {
-                    Cow::Owned(english(&name))
-                } else {
-                    simplified
-                };
-                rarity = FishSpecies::rare_catch(&key, Some(rarity)).unwrap_or(rarity);
+                let fish = FishSpecies::lookup(&name)
+                    .or_else(|| FishSpecies::lookup(&simplify(&name)))
+                    .or_else(|| {
+                        let key = english(&name);
+                        FishSpecies::lookup(&key).filter(|_| key.is_ascii())
+                    });
+                if let Some(intrinsic) = fish.and_then(|f| f.rarity)
+                    && intrinsic != Rarity::Normal
+                {
+                    rarity = intrinsic;
+                }
             }
             entries.insert(name, (kind, rarity));
         }
@@ -244,18 +251,19 @@ impl Catalog {
             return Some(entry);
         }
         let simplified = simplify(raw);
-        if matches!(simplified, Cow::Owned(_)) {
-            if let Some(entry) = self.chinese(&simplified) {
-                return Some(entry);
-            }
+        if matches!(simplified, Cow::Owned(_))
+            && let Some(entry) = self.chinese(&simplified)
+        {
+            return Some(entry);
         }
-        if !raw.chars().all(is_cjk) {
-            if let Some(entry) = english_target(&english(raw)).and_then(|n| self.get(n)) {
-                return Some(entry);
-            }
+        if !raw.chars().all(is_cjk)
+            && let Some(entry) = english_target(&english(raw)).and_then(|n| self.get(n))
+        {
+            return Some(entry);
         }
         self.get(FishSpecies::lookup(&simplified)?.name)
     }
+
     /// After exact lookup and exclusion of known materials and dishes.
     pub fn clipped(
         &self,
@@ -327,10 +335,8 @@ impl Catalog {
         rightmost: bool,
         allow: impl Fn(Kind) -> bool,
     ) -> Option<Creature<'_>> {
-        if rightmost {
-            if let Some(entry) = self.tail(text, &allow) {
-                return Some(entry);
-            }
+        if rightmost && let Some(entry) = self.tail(text, &allow) {
+            return Some(entry);
         }
         if let Some(entry) = self.lookup(text).filter(|e| allow(e.kind)) {
             return Some(entry);
@@ -444,6 +450,7 @@ fn long_aliases() -> &'static HashMap<&'static str, &'static str> {
     });
     &LONG
 }
+
 fn is_cjk(c: char) -> bool {
     ('一'..='鿿').contains(&c)
 }
@@ -509,5 +516,16 @@ mod tests {
                 .name,
             book.lookup("cod").unwrap().name
         );
+    }
+
+    #[test]
+    fn repeated_material_rows_do_not_change_fish_alias_resolution() {
+        let row = ("COD".to_owned(), "aquatic".to_owned(), 0);
+        let catalog =
+            Catalog::materials([row.clone(), row, ("！鳕鱼！".into(), "aquatic".into(), 0)]);
+        assert_eq!(catalog.lookup("COD").unwrap().rarity, Rarity::Purple);
+        assert_eq!(catalog.lookup("！鳕鱼！").unwrap().rarity, Rarity::Normal);
+        assert_eq!(catalog.lookup("cod\u{5b0}").unwrap().name, "鳕鱼");
+        assert!(catalog.lookup("cod\u{345}").is_none());
     }
 }
