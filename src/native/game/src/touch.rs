@@ -43,7 +43,7 @@ impl Session {
     pub fn continuous(task: Run) -> Self {
         Self {
             continuous: true,
-            ..Self::new(task)
+            ..Self::new(task.with_moving_camera())
         }
     }
 
@@ -194,14 +194,16 @@ impl Session {
         let pan = self.continuous
             && self.recovery.is_none()
             && self.stick.is_some()
-            && matches!(command, Command::Walk(_, false))
+            && matches!(command, Command::Walk(..))
             && pier.is_none()
             && !stalled
             && !self.task.confirming_target();
         self.camera.follow(
             now,
             shore
-                .filter(|s| pan && s.pier_offset.is_none() && s.distance < 0.32)
+                .filter(|s| {
+                    pan && s.distance < 0.32 && (s.pier_offset.is_none() || s.normal[0].abs() > 0.6)
+                })
                 .map(|s| s.normal),
         );
         let command = match command {

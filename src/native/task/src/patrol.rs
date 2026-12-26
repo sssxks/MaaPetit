@@ -93,6 +93,7 @@ pub struct PierEdge {
 pub struct Patrol {
     detour_start: Option<u64>,
     circle: bool,
+    pub(crate) moving_camera: bool,
     reverse: bool,
     recovering: bool,
     misses: u8,
@@ -177,7 +178,10 @@ impl Patrol {
         self.misses = 0;
         let [x, y] = shore.normal;
         let angle = x.atan2(-y).to_degrees();
-        if angle.abs() > 42. {
+        // A host that can steer the camera during a walk can keep following
+        // a visible bank through a bend. Stop for steep or distant views.
+        let bend = angle.abs() > 42.;
+        if bend && (!self.moving_camera || angle.abs() > 60. || shore.distance >= 0.32) {
             self.target.reset();
             self.turns = self.turns.saturating_add(1);
             return if self.turns > 4 {
@@ -187,6 +191,13 @@ impl Patrol {
             };
         }
         self.turns = 0;
+        // Keep the rod idle until the new view is suitable for a cast.
+        let fish = if bend {
+            self.target.reset();
+            None
+        } else {
+            fish
+        };
         if fish.is_none() && !stalled && shore.pier_offset.is_none() && self.target.pending() {
             self.target.miss();
             if self.target.pending() {
@@ -347,6 +358,32 @@ mod tests {
         assert!(
             matches!(p.next(true,coast(),None,false),Walk{direction:[x,_],short:false} if x<0.)
         );
+    }
+
+    #[test]
+    fn continuous_camera_follows_a_visible_pier_exit_and_waits_to_cast() {
+        let mut p = Patrol {
+            moving_camera: true,
+            ..Patrol::island()
+        };
+        let mut shore = Shore {
+            normal: [-0.72, -0.694],
+            distance: 0.18,
+            pier_offset: Some(-0.3),
+        };
+        let step = |p: &mut Patrol, s| p.next(true, Some(s), Some([0.44, 0.35]), false);
+        assert!(matches!(
+            step(&mut Patrol::island(), shore),
+            Intent::FaceSea(_)
+        ));
+        for _ in 0..12 {
+            assert!(matches!(step(&mut p, shore), Intent::Walk { .. }));
+        }
+        shore.distance = 0.4;
+        assert!(matches!(step(&mut p, shore), Intent::FaceSea(_)));
+        shore.distance = 0.18;
+        shore.normal = [-0.91, -0.415];
+        assert!(matches!(step(&mut p, shore), Intent::FaceSea(_)));
     }
 
     #[test]

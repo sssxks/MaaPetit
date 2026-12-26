@@ -214,6 +214,11 @@ impl Run {
         self
     }
 
+    pub fn with_moving_camera(mut self) -> Self {
+        self.patrol.moving_camera = true;
+        self
+    }
+
     pub fn red_pauses(&self) -> Option<u32> {
         if let Phase::Fishing(Cast::Reeling { reel, .. }) = &self.phase {
             Some(reel.tension().events())
