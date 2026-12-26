@@ -1,4 +1,5 @@
 mod cv;
+mod pixels;
 
 type Point = (i32, i32);
 type Roi = [i32; 4];
