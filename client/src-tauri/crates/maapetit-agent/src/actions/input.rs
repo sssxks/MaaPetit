@@ -47,6 +47,15 @@ impl Session<'_> {
         controller.wait(id).succeeded()
     }
 
+    pub(super) fn turn(&self, dx: i32, dy: i32) -> bool {
+        let Some((controller, window)) = self.foreground() else {
+            return false;
+        };
+        // SAFETY: the borrowed controller remains valid until the action returns.
+        let id = unsafe { sys::MaaControllerPostRelativeMove(controller.raw(), dx, dy) };
+        controller.wait(id).succeeded() && window.active() && !self.stopping()
+    }
+
     pub(super) fn swipe(&self, from: (i32, i32), to: (i32, i32), duration: Duration) -> bool {
         let Ok(ms) = i32::try_from(duration.as_millis()) else {
             return false;

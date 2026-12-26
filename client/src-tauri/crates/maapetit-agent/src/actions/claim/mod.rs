@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use super::{
     input::{self, Session},
-    key::Binding,
+    key::{self, Binding},
     message,
     vision::{Frame, TextHit},
     zh,
@@ -165,6 +165,9 @@ impl Screen for Frame<'_> {
 enum Command {
     Click(Point),
     Swipe(Point, Point),
+    Action(&'static str),
+    Hold(u8, u64),
+    Turn(i32, i32),
     Key(u8),
     Wait,
 }
@@ -196,6 +199,12 @@ impl Ui for Session<'_> {
     fn perform(&self, command: Command, delay_ms: u64) -> Result {
         let sent = match command {
             Command::Click((x, y)) => self.click(x, y),
+            Command::Action(name) => {
+                let key = key::resolve(self.context, name).ok_or("无法读取游戏按键")?;
+                self.press(key, Duration::ZERO)
+            }
+            Command::Hold(key, ms) => self.press(Binding::Key(key), Duration::from_millis(ms)),
+            Command::Turn(x, y) => self.turn(x, y),
             Command::Swipe(from, to) => self.swipe(from, to, Duration::from_millis(160)),
             Command::Key(key) => self.press(Binding::Key(key), Duration::ZERO),
             Command::Wait => true,
@@ -290,7 +299,7 @@ fn open_phone(ui: &impl Ui) -> Result {
             back(ui, &frame)?;
             continue;
         }
-        ui.perform(Command::Key(ESC), 800)?;
+        ui.perform(Command::Action("phone"), 800)?;
         // A blank frame during the phone animation must not trigger another Esc.
         for _ in 0..12 {
             ui.perform(Command::Wait, 250)?;

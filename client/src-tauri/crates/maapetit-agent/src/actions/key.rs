@@ -195,6 +195,14 @@ impl Params {
     }
 }
 
+pub(super) fn resolve(context: &Context, action: &str) -> Option<Binding> {
+    physical(
+        configured(context, action)
+            .as_deref()
+            .unwrap_or(default_key(action)?),
+    )
+}
+
 fn configured(context: &Context, action: &str) -> Option<String> {
     let node = match action {
         "phone" => "MaaPetit_Key_Phone",

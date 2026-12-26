@@ -96,7 +96,7 @@ const MAIL: Snapshot = Snapshot::text(&[
 fn delayed_phone_then_both_tabs_without_deletion() {
     let replay = Replay::new(
         &[
-            (HUD, Key(27)),
+            (HUD, Command::Action("phone")),
             (Snapshot::text(&[]), Wait),
             (Snapshot::text(&[]), Wait),
             (PHONE, Click((368, 615))),
