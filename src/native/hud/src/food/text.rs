@@ -155,7 +155,7 @@ impl FoodView<'_> {
         let x = bubble.x + bubble.width / 2;
         let y = bubble.y;
         let count = number(&reader.read(self.line([x - 11, y - 1, x + 12, y + 27])?, 0.83)?)?;
-        let total = number(&reader.read(self.line([815, 322, 886, 346])?, 0.83)?)?;
+        let total = number(&reader.read(self.line([810, 322, 886, 346])?, 0.83)?)?;
         (count <= 99).then_some((count as usize, u64::from(total)))
     }
 }

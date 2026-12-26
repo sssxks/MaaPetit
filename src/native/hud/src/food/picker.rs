@@ -28,6 +28,9 @@ impl FoodView<'_> {
                 }
                 let x = bbox.x + bbox.width / 2;
                 let y = bbox.y + bbox.height / 2;
+                if y < 183 {
+                    return None;
+                }
                 let col = (x + 42 - 375) / 84;
                 let cx = 387 + (col * 842 + 5) / 10;
                 if col >= 7 || !(3..=28).contains(&cx.saturating_sub(x)) {

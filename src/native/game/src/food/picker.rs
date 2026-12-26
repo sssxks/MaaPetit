@@ -7,13 +7,13 @@ fn checkmarks(rows: &[Vec<Serving>]) -> Vec<bool> {
     rows.iter().flatten().map(|item| item.checked).collect()
 }
 
-fn aligned(a: &[Vec<Serving>], b: &[Vec<Serving>]) -> bool {
+fn aligned(a: &[Vec<Serving>], b: &[Vec<Serving>], drift: usize) -> bool {
     a.len() == b.len()
         && a.iter().zip(b).all(|(x, y)| {
             x.len() == y.len()
                 && x.iter()
                     .zip(y)
-                    .all(|(p, q)| p.coin[1].abs_diff(q.coin[1]) <= 1)
+                    .all(|(p, q)| p.coin[1].abs_diff(q.coin[1]) <= drift)
         })
 }
 
@@ -26,7 +26,7 @@ impl FoodShop<'_> {
             if f.picker() {
                 let rows = f.servings();
                 if !rows.is_empty()
-                    && aligned(&last, &rows)
+                    && aligned(&last, &rows, 1)
                     && checkmarks(&last) == checkmarks(&rows)
                 {
                     return Ok(rows);
@@ -46,7 +46,7 @@ impl FoodShop<'_> {
                 if changed {
                     self.capture(52)?;
                     let f = view(&self.frame);
-                    if !f.picker() || !aligned(rows, &f.servings()) {
+                    if !f.picker() || !aligned(rows, &f.servings(), 8) {
                         return Err("勾选期间列表移动".into());
                     }
                 }
@@ -60,7 +60,7 @@ impl FoodShop<'_> {
                     return false;
                 }
                 let current = f.servings();
-                aligned(rows, &current) && checkmarks(&current) == wanted
+                aligned(rows, &current, 8) && checkmarks(&current) == wanted
             })?
         {
             return Err("未能核对逐份勾选状态".into());
@@ -104,6 +104,7 @@ impl FoodShop<'_> {
                 let price = item
                     .unit_price(f, self.reader)
                     .ok_or_else(|| format!("未认出第 {} 份单价", out.len() + 1))?;
+                *checked = true;
                 if let Some(plan) = target {
                     if plan.dish.prices.get(out.len()) != Some(&price) {
                         return Err(format!("第 {} 份单价已变化", out.len() + 1));
@@ -120,7 +121,10 @@ impl FoodShop<'_> {
                 break;
             }
             let distance = rows[1][0].coin[1]
-                .checked_sub(227)
+                // The game virtualizes two rows. With the first price
+                // below y=228, the next row can be entirely absent.
+                // Aim at y=204, allowing ~12px for touch slop.
+                .checked_sub(192)
                 .filter(|d| (46..=148).contains(d))
                 .ok_or("翻页距离异常")?;
             self.send([627, 335], [627, 335 - distance], 240, 250)?;
