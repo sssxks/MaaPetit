@@ -174,28 +174,30 @@ impl Cpu {
             let depth = c.depth();
             let tile = self.tile;
             let step = tile * c.outputs;
-            for out in dst.chunks_exact_mut(step) {
-                let direct = c.kernel == 1 && c.stride == 1 && c.channels == depth;
-                let patch = if direct {
-                    &x[start * depth..(start + tile) * depth]
-                } else {
-                    let block = &mut scratch[..depth * tile];
-                    for (index, row) in block.chunks_exact_mut(depth).enumerate() {
-                        window(c, x, dims, start + index, row);
+            let complete = dst.len() / step * step;
+            let block_size = (16384 / step).max(1) * step;
+            for group in dst[..complete].chunks_mut(block_size) {
+                for out in group.chunks_exact_mut(step) {
+                    let direct = c.kernel == 1 && c.stride == 1 && c.channels == depth;
+                    let patch = if direct {
+                        &x[start * depth..(start + tile) * depth]
+                    } else {
+                        let block = &mut scratch[..depth * tile];
+                        for (index, row) in block.chunks_exact_mut(depth).enumerate() {
+                            window(c, x, dims, start + index, row);
+                        }
+                        block
+                    };
+                    // SAFETY: detect checks ISA support. Validated model geometry
+                    // guarantees exactly tile * depth input bytes and tile * O output bytes.
+                    unsafe {
+                        kernel(c, patch, out);
                     }
-                    block
-                };
-                // SAFETY: detect checks ISA support. Validated model geometry
-                // guarantees exactly tile * depth input bytes and tile * O output bytes.
-                unsafe {
-                    kernel(c, patch, out);
+                    start += tile;
                 }
                 if !c.activation.is_empty() {
-                    for v in out {
-                        *v = c.activation[*v as usize];
-                    }
+                    super::lookup::activate(group, &c.activation);
                 }
-                start += tile;
             }
         }
         scalar(

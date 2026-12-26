@@ -27,6 +27,7 @@ if (lookupModels.present) {
         def src = file('src/debug/rust/lookup.rs')
         def obj = layout.buildDirectory.file('generated/ortKernel/lookup.o').get().asFile
         inputs.file src
+        inputs.file file('../src/native/infer/src/kernels/lookup/arm.rs')
         outputs.file obj
         doFirst {
             obj.parentFile.mkdirs()

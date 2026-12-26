@@ -1,9 +1,11 @@
 mod conv;
 mod float;
+mod lookup;
 mod movement;
 
 pub use conv::Cpu;
 pub(crate) use float::{binary, resize, softmax};
+pub(crate) use lookup::lookup;
 pub(crate) use movement::{concat, gather, pad, slice, transpose};
 
 use crate::op::Quant;
@@ -26,12 +28,6 @@ pub(crate) fn add(lhs: &[u8], rhs: &[u8], [a, b, c]: [Quant; 3], dst: &mut [u8])
     for ((&x, &y), out) in lhs.iter().zip(rhs).zip(dst) {
         let sum = (x as f32 - a.zero as f32) * ka + (y as f32 - b.zero as f32) * kb;
         *out = (sum.round_ties_even() + c.zero as f32) as u8;
-    }
-}
-
-pub(crate) fn lookup(x: &[u8], table: &[u8], dst: &mut [u8]) {
-    for (&v, out) in x.iter().zip(dst) {
-        *out = table[v as usize];
     }
 }
 
