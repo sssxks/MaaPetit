@@ -9,7 +9,9 @@ mod touch;
 pub use food::{Dish, FoodDevice, FoodInventory, FoodJob, FoodSelection, FoodShop};
 pub use motion::{FishMotion, Swim};
 pub use pc::camera::AimCamera;
-pub use pc::servo::{GainObservation, ReticleCalibration, reticle_chunks};
+pub use pc::servo::{
+    Correction, GainObservation, ReticleCalibration, ReticleControl, reticle_chunks,
+};
 pub use pc::steering::{
     Bend, Course, LandmarkMatch, Pace, Progress, StraightTicks, Turn, Water, motion_stall,
 };

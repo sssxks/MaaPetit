@@ -86,9 +86,167 @@ impl ReticleCalibration {
     }
 }
 
+/// The first sweep is one feedback interval, possibly several mouse inputs.
+/// A centering correction should brake less than ordinary tracking near a hit.
+#[derive(Clone, Copy)]
+pub enum Correction {
+    Direct { overran: bool },
+    Track,
+    Center,
+}
+
+pub struct ReticleControl {
+    pub gains: [f64; 2],
+    pub confidence: [u8; 2],
+    pub calibrated: bool,
+    pub flick: bool,
+    pub chunks: u8,
+}
+
+impl ReticleControl {
+    pub const CHUNK: [NonZeroU32; 2] =
+        [NonZeroU32::new(460).unwrap(), NonZeroU32::new(260).unwrap()];
+    pub const MAX_CHUNKS: u8 = 16;
+
+    pub fn limits(&self, base: [i32; 2]) -> [i32; 2] {
+        std::array::from_fn(|axis| {
+            let mut limit = base[axis];
+            if self.flick && self.confidence[axis] > 0 {
+                limit =
+                    (f64::from(limit) * (self.gains[axis] / 3.2).max(1.)).round_ties_even() as i32;
+            }
+            let chunks = self.chunks.clamp(1, Self::MAX_CHUNKS);
+            limit.min(Self::CHUNK[axis].get() as i32 * i32::from(chunks))
+        })
+    }
+
+    /// A small cross-axis error need not throttle a calibrated sweep.
+    pub fn direct_confidence([x, y]: [f64; 2], [sx, sy]: [u8; 2]) -> u8 {
+        let significant = (0.2 * x.abs().max(y.abs())).max(6.);
+        let axis = |d: f64, samples: u8| {
+            if d.abs() >= significant {
+                samples.min(2)
+            } else {
+                2
+            }
+        };
+        axis(x, sx).min(axis(y, sy))
+    }
+
+    /// Distance is measured to the current shadow. The error can also
+    /// include lead, so its length is not necessarily that distance.
+    pub fn approach(
+        &self,
+        error: [f64; 2],
+        distance: f64,
+        red: bool,
+        correction: Correction,
+        passive_x: impl FnOnce(i32) -> f64,
+    ) -> [i32; 2] {
+        let [x, y] = error;
+        let [gx, gy] = self.gains;
+        if let Correction::Direct { overran } = correction
+            && distance > 75.
+        {
+            let rank = usize::from(Self::direct_confidence(error, self.confidence));
+            let mut fraction: f64 = [0.78, 0.84, 1.][rank];
+            if red {
+                fraction = fraction.min(0.82);
+            }
+            if overran {
+                fraction = fraction.min(0.90);
+            }
+            let budget = [4, 7, 10][rank];
+            let [mx, my] = self.limits(Self::CHUNK.map(|v| budget * v.get() as i32));
+            let [dx, dy] = [x * gx, y * gy];
+            let scale = (dx.abs() / f64::from(mx)).max(dy.abs() / f64::from(my));
+            if scale > 1. {
+                fraction = fraction.min(1. / scale);
+            }
+            let send_y = (dy * fraction).round_ties_even() as i32;
+            let send_x = ((x * fraction - passive_x(send_y)) * gx).round_ties_even() as i32;
+            return [send_x.clamp(-mx, mx), send_y];
+        }
+
+        // A red ring cannot lock until it has left the bank.
+        let (mut scale, mut horizontal, vertical): (f64, i32, i32) = match red {
+            true if distance > 150. => (0.92, 460, 250),
+            true if distance > 75. => (0.88, 380, 240),
+            true => (0.85, 260, 200),
+            false if distance > 150. => (0.85, 320, 210),
+            false if distance > 75. => (0.68, 260, 180),
+            false if matches!(correction, Correction::Center) => (0.85, 160, 125),
+            false => (0.55, 160, 125),
+        };
+        if !self.calibrated {
+            scale = scale.min(0.78);
+            horizontal = horizontal.min(360);
+        }
+        let [mx, my] = self.limits([horizontal, vertical]);
+        let minimum = if red { 3. } else { 5. };
+        let bounded = |error: f64, gain: f64, cap: i32| {
+            let delta = (error * gain).round_ties_even() as i32;
+            if delta == 0 && error.abs() >= minimum {
+                error.signum() as i32
+            } else {
+                delta.clamp(-cap, cap)
+            }
+        };
+        let dy = bounded(y * scale, gy, my);
+        [bounded(x * scale - passive_x(dy), gx, mx), dy]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_sweep_respects_observed_axes_bank_margin_and_time() {
+        let mut control = ReticleControl {
+            gains: [3.2; 2],
+            confidence: [0, 0],
+            calibrated: false,
+            flick: true,
+            chunks: ReticleControl::MAX_CHUNKS,
+        };
+        let direct = Correction::Direct { overran: false };
+        let sweep =
+            |c: &ReticleControl, error: [f64; 2], red| c.approach(error, 400., red, direct, |_| 0.);
+        assert_eq!(sweep(&control, [400., 0.], false), [998, 0]);
+        control.confidence = [2, 0];
+        assert_eq!(sweep(&control, [400., -79.], false), [1280, -253]);
+        assert_eq!(sweep(&control, [400., -80.], false), [998, -200]);
+        assert_eq!(sweep(&control, [400., 0.], true), [1050, 0]);
+        control.chunks = 1;
+        assert_eq!(sweep(&control, [400., -400.], false), [260, -260]);
+    }
+
+    #[test]
+    fn perspective_uses_sent_vertical_counts_after_rounding_and_clamping() {
+        let control = ReticleControl {
+            gains: [4., 4.],
+            confidence: [2; 2],
+            calibrated: true,
+            flick: false,
+            chunks: 1,
+        };
+        let shift = |sent| f64::from(sent) / 10.;
+        assert_eq!(
+            control.approach([10., 100.], 100., false, Correction::Track, shift),
+            [-45, 180]
+        );
+        assert_eq!(
+            control.approach(
+                [10., 100.],
+                100.,
+                false,
+                Correction::Direct { overran: false },
+                shift
+            ),
+            [-78, 260]
+        );
+    }
 
     #[test]
     fn a_split_diagonal_hits_the_original_endpoint_without_rounding_drift() {
