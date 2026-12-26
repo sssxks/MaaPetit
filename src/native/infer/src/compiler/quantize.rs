@@ -19,6 +19,21 @@ impl Range {
     }
 }
 
+// A very negative SiLU input maps back to the output zero byte. Use
+// the descending tail to recover codes for the high-slope part near 0.
+fn silu_min(scale: f32) -> f32 {
+    let (mut lo, mut hi) = (2., 40.);
+    for _ in 0..16 {
+        let v = (lo + hi) * 0.5;
+        if -Activation::Silu.apply(-v) <= scale * 0.5 {
+            hi = v;
+        } else {
+            lo = v;
+        }
+    }
+    -hi
+}
+
 impl Filter {
     fn quantize(&self, x: Quant, y: Quant) -> Result<Op> {
         let mut scales = Vec::with_capacity(self.outputs);
@@ -131,7 +146,7 @@ impl Calibrator {
     pub fn finish(self) -> Result<Model> {
         ensure!(self.samples > 0, "expected at least one calibration frame");
         let model = self.session.into_model();
-        let ranges = self.ranges;
+        let mut ranges = self.ranges;
         let mut uses = vec![0; model.steps()];
         for step in &model.steps {
             for &id in &step.inputs {
@@ -140,13 +155,26 @@ impl Calibrator {
         }
         let mut clips = vec![None; model.steps()];
         for (i, s) in model.steps.iter().enumerate() {
-            if matches!(&s.op,Op::Calibration(op) if matches!(**op,Reference::Activate(Activation::Clip(_))))
+            let Op::Calibration(layer) = &s.op else {
+                continue;
+            };
+            let Reference::Activate(activation) = &**layer else {
+                continue;
+            };
+            let src = s.inputs[0];
+            if uses[src] != 1
+                || !matches!(&model.steps[src].op,Op::Calibration(op) if matches!(**op,Reference::Conv(_)))
             {
-                let src = s.inputs[0];
-                if uses[src] == 1
-                    && matches!(&model.steps[src].op,Op::Calibration(op) if matches!(**op,Reference::Conv(_)))
-                {
-                    clips[src] = Some(i);
+                continue;
+            }
+            match activation {
+                Activation::Clip(_) => clips[src] = Some(i),
+                Activation::Silu => {
+                    let hist = self.tails[src].as_ref().context("missing SiLU histogram")?;
+                    let high = hist.upper(ranges[src].max);
+                    ranges[src].max = high;
+                    ranges[i].max = activation.apply(high);
+                    ranges[src].min = ranges[src].min.max(silu_min(ranges[i].quant().scale));
                 }
             }
         }
@@ -273,6 +301,19 @@ impl Calibrator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discarded_silu_tail_rounds_to_zero() {
+        for step in [1e-12, 0.0001, 0.02, 0.15, 0.9] {
+            let min = silu_min(step);
+            for offset in [0., 0.5, 2., 100.] {
+                assert_eq!(
+                    (Activation::Silu.apply(min - offset) / step).round_ties_even(),
+                    0.
+                );
+            }
+        }
+    }
 
     #[test]
     fn constant_and_zero_filters_do_not_overflow_the_bias() -> Result<()> {
