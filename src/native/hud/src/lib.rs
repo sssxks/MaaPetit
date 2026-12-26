@@ -5,6 +5,8 @@ mod fishing;
 mod flower;
 mod inventory;
 mod navigation;
+#[cfg(target_arch = "aarch64")]
+mod planar;
 mod reticle;
 mod shore;
 mod targets;

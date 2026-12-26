@@ -9,6 +9,19 @@ pub fn fish(frame: &[u8], output: &mut [f32]) -> Option<()> {
     }
     let (rows, _) = frame.as_chunks::<{ W * 4 }>();
     let (planes, _) = output.as_chunks_mut::<{ 640 * 384 }>();
+    #[cfg(target_arch = "aarch64")]
+    if std::arch::is_aarch64_feature_detected!("neon") {
+        // SAFETY: checked NEON support and both frame sizes above.
+        unsafe {
+            crate::planar::fish(rows.try_into().ok()?, planes.try_into().ok()?);
+        }
+        return Some(());
+    }
+    scalar_fish(rows, planes);
+    Some(())
+}
+
+pub(super) fn scalar_fish(rows: &[[u8; W * 4]], planes: &mut [[f32; 640 * 384]]) {
     for (channel, plane) in planes.iter_mut().rev().enumerate() {
         let (pad, rest) = plane.split_at_mut(12 * 640);
         let (image, bottom) = rest.split_at_mut(360 * 640);
@@ -25,7 +38,6 @@ pub fn fish(frame: &[u8], output: &mut [f32]) -> Option<()> {
             }
         }
     }
-    Some(())
 }
 
 /// Use a 192×144 source window centered on the float. Each pair of

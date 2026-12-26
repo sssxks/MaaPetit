@@ -5,15 +5,28 @@ pub const AREA: usize = WIDTH * HEIGHT;
 pub const VIEW_BYTES: usize = 1280 * 720 * 4;
 pub type Tensor = [[f32; AREA]; 3];
 
-/// INTER_AREA in byte space, then planar RGB. Each output row spans 15
-/// quarter-rows and each column covers four pixels. Keep Java's f32 order.
-pub fn preprocess(view: &[u8; VIEW_BYTES], [red, green, blue]: &mut Tensor) {
-    const OVERLAP: [&[u8]; 4] = [
-        &[4, 4, 4, 3],
-        &[1, 4, 4, 4, 2],
-        &[2, 4, 4, 4, 1],
-        &[3, 4, 4, 4],
-    ];
+// Each output row spans 15 quarter-rows, and each column spans four pixels.
+pub(super) const OVERLAP: [&[u8]; 4] = [
+    &[4, 4, 4, 3],
+    &[1, 4, 4, 4, 2],
+    &[2, 4, 4, 4, 1],
+    &[3, 4, 4, 4],
+];
+
+/// INTER_AREA in byte space, then planar RGB. Preserve ties-to-even.
+pub fn preprocess(view: &[u8; VIEW_BYTES], out: &mut Tensor) {
+    #[cfg(target_arch = "aarch64")]
+    if std::arch::is_aarch64_feature_detected!("neon") {
+        // SAFETY: checked NEON support above.
+        unsafe {
+            crate::planar::shore(view, out);
+        }
+        return;
+    }
+    scalar_preprocess(view, out);
+}
+
+pub(super) fn scalar_preprocess(view: &[u8; VIEW_BYTES], [red, green, blue]: &mut Tensor) {
     let (rows, _) = view.as_chunks::<{ 1280 * 4 }>();
     for y in 0..HEIGHT {
         let top = y * 15 / 4;
