@@ -1,5 +1,6 @@
 mod desktop_cast;
 mod desktop_navigation;
+mod dishes;
 mod fishing;
 mod grid;
 mod inference;
@@ -9,7 +10,7 @@ mod recast;
 mod vision;
 
 use petit_flower::{Point, Shape};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use petit_flower::Inventory;
 use pyo3::{
@@ -19,22 +20,6 @@ use pyo3::{
 };
 
 pyo3::create_exception!(_native, PlacementError, PyException);
-
-#[pyfunction]
-fn dish_checks(
-    stock: Vec<(usize, u32, usize)>,
-    sell: BTreeMap<String, Vec<usize>>,
-    reserve: u64,
-) -> PyResult<BTreeMap<usize, BTreeSet<usize>>> {
-    let stock = stock
-        .into_iter()
-        .map(|(slot, stamina, count)| petit_task::DishStock {
-            slot,
-            stamina,
-            count,
-        });
-    petit_task::dish_checks(stock, &sell, reserve).map_err(pyo3::exceptions::PyValueError::new_err)
-}
 
 #[pyfunction]
 fn flower_inventory<'py>(
@@ -87,7 +72,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("RED_HOLD_S", petit_task::PULSE_MS as f64 / 1000.)?;
     m.add("RED_RELEASE_S", petit_task::RELEASE_MS as f64 / 1000.)?;
     desktop_cast::register(m)?;
-    m.add_function(wrap_pyfunction!(dish_checks, m)?)?;
+    dishes::register(m)?;
     m.add_class::<inference::CompiledModel>()?;
     m.add_class::<fishing::BiteWait>()?;
     m.add_class::<fishing::FishingReel>()?;

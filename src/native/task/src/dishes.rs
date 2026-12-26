@@ -65,6 +65,29 @@ pub fn dish_checks(
     Ok(checks)
 }
 
+/// Comparing totals alone would accept a swapped price pair and sell the
+/// wrong serving. Compare the physical order before confirming the picker.
+pub fn verify_prices(
+    prices: &[u32],
+    count: usize,
+    total: u64,
+    expected: Option<&[u32]>,
+) -> Result<(), &'static str> {
+    if !(1..=99).contains(&count) || prices.len()!=count || prices.contains(&0)
+        || prices.iter().copied().map(u64::from).sum::<u64>()!=total {
+        return Err("逐份数量或总价不符");
+    }
+    if expected.is_some_and(|old| prices!=old) {
+        return Err("单价已变化");
+    }
+    Ok(())
+}
+
+/// The quantity slider and detail panel must both reflect this subtotal.
+pub fn dish_amount(prices: &[u32], keep:&BTreeSet<usize>) -> (usize,u64) {
+    prices.iter().enumerate().filter(|(i,_)|!keep.contains(i)).fold((0,0),|(n,sum),(_,&price)|(n+1,sum+u64::from(price)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -87,6 +110,18 @@ mod tests {
             BTreeMap::from([(0, BTreeSet::from([0])), (8, BTreeSet::from([0, 1, 2]))])
         );
         assert!(dish_checks(stock, &sell, 251).is_err());
+    }
+
+    #[test]
+    fn price_order_matters_across_page_boundaries() {
+        let mut prices = vec![32; 14];
+        prices.push(30);
+        let mut reordered = prices.clone();
+        reordered.swap(13,14);
+        let total = 14*32 + 30;
+        assert!(verify_prices(&prices,15,total,Some(&prices)).is_ok());
+        assert!(verify_prices(&reordered,15,total,Some(&prices)).is_err());
+        assert_eq!(dish_amount(&prices,&BTreeSet::from([14])),(14,448));
     }
 
     #[test]

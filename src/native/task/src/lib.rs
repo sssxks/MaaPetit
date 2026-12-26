@@ -11,7 +11,7 @@ mod target;
 
 pub use coastal::{Action as CastAction, Cast, CastTiming, Observation as CastObservation};
 pub use coastal_run::{Command, End, Gear, Mode, PatrolLimits, Report, Request, Run, Scan};
-pub use dishes::{DishStock, dish_checks};
+pub use dishes::{DishStock, dish_amount, dish_checks, verify_prices};
 pub use fishing::{BiteAction, BiteWait, PULSE_MS, Pull, RELEASE_MS, Reel, ReelAction, Tension};
 pub use flower::{MAX_SIDE, Plan, prepare as prepare_flowers, stock as flower_stock};
 pub use patrol::{Intent, Patrol, PierEdge, Shore, TargetLock};

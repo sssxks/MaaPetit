@@ -15,6 +15,7 @@ from typing import Self
 import cv2
 import numpy as np
 
+from maapetit._native import dish_amount, verify_prices
 from maapetit.agent.glenn_food_view import ShopView, centered, detail, inventory
 from maapetit.agent.glenn_goods import safe_click
 from maapetit.agent.glenn_sell_vision import (
@@ -273,8 +274,11 @@ def _read_page(cells: list[Cell]) -> list[int]:
     ]
 
 
-def verified_prices(prices: list[int], count: int, total: int) -> list[int]:
-    require(len(prices) == count and sum(prices) == total, "逐份数量或总价不符")
+def verified_prices(prices: list[int], count: int, total: int, expected: list[int] | None = None) -> list[int]:
+    try:
+        verify_prices(prices, count, total, expected)
+    except (ValueError, OverflowError) as error:
+        raise Unreadable(str(error)) from error
     return prices
 
 
@@ -300,6 +304,7 @@ def scan_prices(
     dismiss: Callable[[], None] | None = None,
     *,
     keep: set[int] | None = None,
+    expected: list[int] | None = None,
 ) -> list[int]:
     # The layout is needed for both input and recognition. Only send the
     # immutable price crops to the worker, never the entire picker image.
@@ -326,7 +331,7 @@ def scan_prices(
             # The next iteration reads this frame after the previous binding was deleted.
             frame = next_picker_page(rt, bounds, remaining - 14, read_only=not keep)  # noqa: F841
         prices = [price for page in pages for price in page.result()]
-    return verified_prices(prices, count, total)
+    return verified_prices(prices, count, total, expected)
 
 
 @dataclass(frozen=True)
@@ -339,9 +344,9 @@ class Selection:
 
 def servings(rt: ShopView, open_page: Callable[[], Frame], target: Selection) -> list[int]:
     expected = target.dish.prices
-    prices = scan_prices(rt, open_page(), len(expected), sum(expected), target.worker, keep=target.keep)
-    require(prices == expected, "单价已变化")
-    return prices
+    return scan_prices(
+        rt, open_page(), len(expected), sum(expected), target.worker, keep=target.keep, expected=expected,
+    )
 
 
 def normalize(name: str) -> str:
@@ -1067,11 +1072,12 @@ def preselect(rt: ShopView, slot: GridSlot, names: dict[str, str], target: Selec
                 )
             closed = select_servings(rt, slot, target, reduced=reduced)
 
-        wanted = [p for i, p in enumerate(dish.prices) if i not in keep]
+        quantity, subtotal = dish_amount(dish.prices, keep)
+
         def checked_stack(img: Frame) -> Stack | None:
             return Stack.capture(img, slot) if selected(img, slot) else None
 
-        matches = partial(_matches_selection, count=len(wanted), total=sum(wanted))
+        matches = partial(_matches_selection, count=quantity, total=subtotal)
 
         with pending_read(target.worker, partial(matches, checked_stack(closed))) as verified:
             hovered = wait_for_hover(rt, closed, target.upcoming) if target.upcoming else None
