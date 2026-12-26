@@ -101,7 +101,7 @@ fn runs_desktop_actions() -> Result<(), Box<dyn std::error::Error>> {
     let resource = Resource::new()?;
     let mut client = AgentClient::new(None)?;
     client.bind(resource.clone())?;
-    client.set_timeout(5000)?;
+    client.set_timeout(20000)?;
     let output = data.path().join("stdout.log");
     let agent = env::var_os("MAAPETIT_TEST_AGENT")
         .unwrap_or_else(|| env!("CARGO_BIN_EXE_maapetit-agent").into());
@@ -192,6 +192,13 @@ fn runs_desktop_actions() -> Result<(), Box<dyn std::error::Error>> {
         .failed());
     #[cfg(windows)]
     window::check_close(&resource, data.path())?;
+    check_replay(&resource, data.path())?;
+    // An image with no text is a valid OCR result, not a capture error.
+    let empty = r#"{"MaaPetit_InspectUI":{"custom_action_param":{"save_snapshot":false}}}"#;
+    assert!(tasker
+        .post_task("MaaPetit_InspectUI", empty)?
+        .wait()
+        .succeeded());
     check_stop(&tasker)?;
     client.disconnect()?;
     process.wait_until(|child| Ok(child.try_wait()?.is_some()))?;
@@ -202,6 +209,73 @@ fn runs_desktop_actions() -> Result<(), Box<dyn std::error::Error>> {
     let contents = fs::read_to_string(log.path())?;
     assert!(contents.contains("MaaPetit ready"));
     assert!(contents.contains("MaaPetit_Daily_Message"));
+    Ok(())
+}
+
+fn check_replay(
+    resource: &Resource,
+    data: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+    assert!(resource
+        .post_ocr_model(&root.join("resource/model/ocr").to_string_lossy())?
+        .wait()
+        .succeeded());
+    assert!(resource
+        .post_image(&root.join("resource/image").to_string_lossy())?
+        .wait()
+        .succeeded());
+    let png = fs::read(root.join("tests/fixtures/glenn_sell/glenn_sell_3_qty14_1star.png"))?;
+    let controller = Controller::new_custom(Screen { hwnd: 0, png })?;
+    assert!(controller.wait(controller.post_connection()?).succeeded());
+    let tasker = Tasker::new()?;
+    tasker.bind_resource(resource)?;
+    tasker.bind_controller(&controller)?;
+    assert!(tasker
+        .post_task("MaaPetit_InspectUI", "{}")?
+        .wait()
+        .succeeded());
+    #[derive(serde::Deserialize)]
+    struct Inspection {
+        frame_size: [u32; 2],
+        ocr_count: usize,
+        ocr_hits: Vec<Hit>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Hit {
+        text: String,
+        center: [i32; 2],
+    }
+    let path = fs::read_dir(data.join("debug/calibration"))?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|file| file.to_string_lossy().ends_with("-screen.json"))
+        .ok_or("missing inspection report")?;
+    let inspection: Inspection = serde_json::from_slice(&fs::read(&path)?)?;
+    assert_eq!(inspection.frame_size, [1280, 720]);
+    assert_eq!(inspection.ocr_count, inspection.ocr_hits.len());
+    eprintln!("Detected {} OCR hits", inspection.ocr_count);
+    assert!(inspection
+        .ocr_hits
+        .iter()
+        .any(|hit| hit.text.contains("商店") && hit.center[0] < 180 && hit.center[1] < 70));
+    let output = image::open(path.with_extension("png"))?.to_rgb8();
+    assert!(image::imageops::crop_imm(&output, 1140, 700, 140, 20)
+        .to_image()
+        .as_raw()
+        .iter()
+        .all(|&byte| byte == 0));
+    // A real shop frame is neither the mailbox nor a valid target for input.
+    for entry in ["MaaPetit_ClaimMail", "MaaPetit_ClaimEvents"] {
+        assert!(tasker.post_task(entry, "{}")?.wait().failed());
+    }
+    let log = fs::read_dir(data.join("debug/messages"))?.next().unwrap()?;
+    let contents = fs::read_to_string(log.path())?;
+    for entry in ["MaaPetit_ClaimMail", "MaaPetit_ClaimEvents"] {
+        assert!(contents
+            .lines()
+            .any(|line| line.contains(entry) && line.contains("游戏不在前台")));
+    }
     Ok(())
 }
 
