@@ -28,7 +28,7 @@ final class PatrolTrace implements AutoCloseable {
     private String outcome = "interrupted";
 
     void finished(String status) { outcome = status; }
-    private long next, count, copyNs, peakNs, writeNs, cpuNs, bytes, skipped, saved, failed;
+    private long next, released, count, copyNs, peakNs, writeNs, cpuNs, bytes, skipped, saved, failed;
 
     PatrolTrace(File cache) {
         directory = new File(cache, "coastal-trace");
@@ -91,13 +91,19 @@ final class PatrolTrace implements AutoCloseable {
 
     void sample(long ms, NativeRun.Request request, NativeRun.Input input, int flags, NativeRun task,
                 int[] pixels, byte[] mask, CoastalModels.Detection scene) throws org.json.JSONException {
-        // A 24 s bite wait would evict the entire aim sequence at 4 Hz.
-        // Keep up to twelve observations of the bobber and every phase change.
+        // Preserve the actual corrections and the bobber just after release.
+        // Decimate the long wait so it cannot displace a normal cast.
         if (phase == request && ms < next && input != NativeRun.Input.STOP
-                && input != NativeRun.Input.SWIPE && input != NativeRun.Input.RELEASE) return;
+                && input != NativeRun.Input.SWIPE && input != NativeRun.Input.RELEASE
+                && input != NativeRun.Input.ADJUST) return;
         long start = SystemClock.elapsedRealtimeNanos();
         phase = request;
-        next = ms + (request == NativeRun.Request.BITE ? 2000 : INTERVAL_MS);
+        if (request == NativeRun.Request.AIM && input == NativeRun.Input.RELEASE) released = ms;
+        next = ms + switch (request) {
+            case AIM -> 100;
+            case BITE -> ms - released < 600 ? 150 : 4000;
+            default -> INTERVAL_MS;
+        };
         active.take().set(pixels, mask, ms + " " + request + " " + input + " flags=" + flags
                 + task.motion(input) + (scene == null ? "" : " " + scene.json()));
         long elapsed = SystemClock.elapsedRealtimeNanos() - start;
@@ -113,7 +119,11 @@ final class PatrolTrace implements AutoCloseable {
         }
     }
 
-    void retracted() { save("retracted", null); }
+    void missed(NativeRun.Request nextPhase) {
+        if (nextPhase == NativeRun.Request.SCAN || nextPhase == NativeRun.Request.DONE) {
+            save("missed", null);
+        }
+    }
 
     private void save(String reason, CatchSheet sheet) {
         if (writer != null && writer.isAlive()) {

@@ -304,6 +304,8 @@ public final class CoastalRun extends Instrumentation {
         int samples = 0;
         while (true) {
             var request = task.request();
+            if (trace != null && lastRequest == NativeRun.Request.BITE && request != lastRequest)
+                trace.missed(request);
             if (request == NativeRun.Request.DONE) return task.result(mask != null);
             if (request == NativeRun.Request.EVIDENCE) {
                 String name = readResult(game, sheet, ++samples, timings);
@@ -380,8 +382,6 @@ public final class CoastalRun extends Instrumentation {
             } finally {
                 android.os.Trace.endSection();
             }
-            if (trace != null && request == NativeRun.Request.BITE && input == NativeRun.Input.SWIPE)
-                trace.retracted();
         }
     }
 
