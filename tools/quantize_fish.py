@@ -262,7 +262,35 @@ def benchmark(threads, frames, candidate):
         profile_ops(model, threads, frames, candidate.parent)
 
 
-def decisions(dll, threads, calibration, validation, candidate):
+def compare_boxes(original, candidate):
+    """Greedy one-to-one IoU matching, independent of class and selection order."""
+    matches = []
+    for i, (x, y, w, h, *_) in enumerate(original):
+        for j, (a, b, c, d, *_) in enumerate(candidate):
+            overlap = max(0, min(x + w, a + c) - max(x, a)) * max(
+                0, min(y + h, b + d) - max(y, b)
+            )
+            union = w * h + c * d - overlap
+            if union > 0 and overlap >= 0.5 * union:
+                matches.append((overlap / union, i, j))
+    missing = set(range(len(original)))
+    extra = set(range(len(candidate)))
+    flips = []
+    for _, i, j in sorted(matches, reverse=True):
+        if i not in missing or j not in extra:
+            continue
+        missing.remove(i)
+        extra.remove(j)
+        if original[i][5] != candidate[j][5]:
+            flips.append((i, j))
+    return {
+        "original_only": sorted(missing),
+        "candidate_only": sorted(extra),
+        "class_changes": flips,
+    }
+
+
+def decisions(dll, threads, calibration, validation, candidate, *, verify):
     # Use the same NMS, score gates and nearest-first order as CoastalModels.
     decode = ctypes.CDLL(str(dll.resolve())).maapetit_fish_boxes_v1
     array = np.ctypeslib.ndpointer(dtype=np.float32, flags="C_CONTIGUOUS")
@@ -270,9 +298,12 @@ def decisions(dll, threads, calibration, validation, candidate):
     decode.restype = ctypes.c_int32
     boxes = np.empty((5040, 6), np.float32)
     runtimes = [session(m, threads) for m in (SOURCE, candidate)]
+    plain = session(candidate.parent / "plain.onnx", threads) if verify else None
     report = {}
     for split, images in (("validation", validation), ("calibration", calibration)):
-        for path, frame in images.items():
+        differences = Counter()
+        for path in images:
+            frame = tensor(path)
             rows = []
             for runtime in runtimes:
                 output = runtime.run(None, frame)[0]
@@ -282,8 +313,19 @@ def decisions(dll, threads, calibration, validation, candidate):
                 if not 0 <= count <= len(boxes):
                     raise ValueError(f"Decode failed on {path}")
                 rows.append(boxes[:count].tolist())
-            report[str(path)] = {"split": split, "original": rows[0], "int8": rows[1]}
-            print(split, path.name, *[np.round(row, 3).tolist() for row in rows])
+            if plain is not None:
+                np.testing.assert_array_equal(
+                    plain.run(None, frame)[0], output, err_msg=str(path)
+                )
+            comparison = compare_boxes(*rows)
+            differences.update({key: len(value) for key, value in comparison.items()})
+            report[str(path)] = {
+                "split": split,
+                "original": rows[0],
+                "int8": rows[1],
+                **comparison,
+            }
+        print(split, len(images), "frames", dict(differences))
     (candidate.parent / "decisions.json").write_text(
         json.dumps(report, indent=2), encoding="utf8"
     )
@@ -312,17 +354,21 @@ def main():
     candidate = directory / SOURCE.name
     if not args.reuse:
         quantize(args.calibration, candidate, spatial=args.spatial_gather)
-    validation = {p: tensor(p) for p in args.validation}
-    calibration = {p: tensor(p) for p in args.calibration}
-    if not args.reuse:
-        plain = session(directory / "plain.onnx", args.threads)
-        optimized = session(candidate, args.threads)
-        for frame in (calibration | validation).values():
-            np.testing.assert_array_equal(
-                plain.run(None, frame)[0], optimized.run(None, frame)[0]
-            )
-    decisions(args.dll, args.threads, calibration, validation, candidate)
-    benchmark(args.threads, list(validation.values()), candidate)
+    decisions(
+        args.dll,
+        args.threads,
+        args.calibration,
+        args.validation,
+        candidate,
+        verify=not args.reuse,
+    )
+    # Bound memory and trace size even for long recordings. Check every frame above.
+    sample_indices = np.linspace(
+        0, len(args.validation) - 1, min(12, len(args.validation)), dtype=int
+    )
+    benchmark(
+        args.threads, [tensor(args.validation[i]) for i in sample_indices], candidate
+    )
 
 
 if __name__ == "__main__":
