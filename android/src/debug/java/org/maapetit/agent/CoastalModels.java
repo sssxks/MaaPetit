@@ -20,6 +20,9 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -42,6 +45,8 @@ public final class CoastalModels implements AutoCloseable {
     private final Search policy;
     private long lastFullScan;
     private final CoastalCore.Finder finder;
+    private final ExecutorService aimWorker;
+    private final int[] aimPixels;
     private boolean closed;
 
     interface Fish extends AutoCloseable {
@@ -162,6 +167,8 @@ public final class CoastalModels implements AutoCloseable {
 
     CoastalModels(AssetManager assets, ScanOptions tuning, String profile, Search policy) throws IOException, OrtException {
         this.policy = policy;
+        aimWorker = tuning.parallel() ? Executors.newSingleThreadExecutor(r -> new Thread(r, "CoastalAim")) : null;
+        aimPixels = aimWorker == null ? null : new int[pixels.length];
         boolean fastSearch = policy == Search.FAST || (policy == Search.AUTO
                 && java.util.Arrays.asList(assets.list("")).contains(BuildConfig.PETIT_FISH ? "fish_search.petit" : "fish_search.onnx"));
         byte[] miss = loadPattern(assets, "cast_bobber_miss.png");
@@ -190,6 +197,7 @@ public final class CoastalModels implements AutoCloseable {
     @Override public synchronized void close() throws OrtException {
         if (closed) return;
         closed = true;
+        if (aimWorker != null) aimWorker.shutdown();
         try (fish; reticle; search; finder) {
             // All resources are owned by this instance.
         }
@@ -214,11 +222,32 @@ public final class CoastalModels implements AutoCloseable {
     synchronized Detection detect(CoastalCore core, boolean reticle) throws OrtException {
         if (closed) throw new IllegalStateException("CoastalModels closed");
         core.desktopView(pixels);
-        long start = SystemClock.elapsedRealtimeNanos();
-        var targets = detectFish(fish);
-        fishNs = SystemClock.elapsedRealtimeNanos() - start;
         finderNs = labelNs = 0;
-        return new Detection(targets, reticle ? detectReticle() : null);
+        CompletableFuture<Reticle> pending = null;
+        if (reticle && aimWorker != null) {
+            // JNA may copy primitive arrays back on return. Give each call
+            // its own storage, with both derived from the same captured frame.
+            System.arraycopy(pixels, 0, aimPixels, 0, pixels.length);
+            pending = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return detectReticle(aimPixels);
+                } catch (OrtException e) {
+                    throw new IllegalStateException("Reticle classification failed", e);
+                }
+            }, aimWorker);
+        }
+        long start = SystemClock.elapsedRealtimeNanos();
+        List<Box> targets;
+        Reticle ring = null;
+        try {
+            targets = detectFish(fish);
+        } finally {
+            fishNs = SystemClock.elapsedRealtimeNanos() - start;
+            // Drain even on failure before another frame or close can reuse a model.
+            if (pending != null) ring = pending.join();
+        }
+        if (reticle && pending == null) ring = detectReticle(pixels);
+        return new Detection(targets, ring);
     }
 
     synchronized String aimTimings() {
@@ -334,24 +363,24 @@ public final class CoastalModels implements AutoCloseable {
         };
     }
 
-    private Reticle detectReticle() throws OrtException {
+    private Reticle detectReticle(int[] image) throws OrtException {
         long start = SystemClock.elapsedRealtimeNanos();
-        int count = finder.find(pixels);
+        int count = finder.find(image);
         long classified = SystemClock.elapsedRealtimeNanos();
         finderNs = classified - start;
         labelNs = 0;
         for (int i = 0; i < count; i++) {
             State state = candidateState(finder.state(i));
-            Reticle result = classify(finder.x(i), finder.y(i), finder.score(i), state, state == State.RED);
+            Reticle result = classify(image, finder.x(i), finder.y(i), finder.score(i), state, state == State.RED);
             labelNs = SystemClock.elapsedRealtimeNanos() - classified;
             if (result != null) return result;
         }
         return null;
     }
 
-    private Reticle classify(int cx, int cy, double score, State state, boolean invalid)
+    private Reticle classify(int[] image, int cx, int cy, double score, State state, boolean invalid)
             throws OrtException {
-        FloatBuffer logits = reticle.classify(pixels, cx, cy);
+        FloatBuffer logits = reticle.classify(image, cx, cy);
         if (logits.remaining() != LABELS.length) throw new IllegalStateException("Unexpected reticle_cls output");
         int best = 0;
         for (int i = 1; i < LABELS.length; i++) if (logits.get(i) > logits.get(best)) best = i;
