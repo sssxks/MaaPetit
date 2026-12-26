@@ -39,7 +39,9 @@ final class FoodStore {
                 throw new IllegalStateException("扫描记录已更新，请重新选择");
             save(edit.putString("plan", request.toString()));
         } else {
-            save(edit.remove("inventory"));
+            // Only replace a finished inventory after the next successful
+            // scan. Leaving the store while switching apps can abort startup.
+            save(edit);
         }
     }
 
