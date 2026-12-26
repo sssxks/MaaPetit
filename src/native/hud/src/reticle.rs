@@ -602,8 +602,11 @@ mod tests {
             let dy = (i / 30) as i32 - 18;
             if (81..=121).contains(&(dx * dx + dy * dy)) || (dx.abs() <= 1 && dy < -10) {
                 *v = 165;
-                let p = (400 + dy) as usize * W + (640 + dx) as usize;
-                frame[4 * p..4 * p + 3].fill(255);
+                // Equal scores across two scan windows must favor the later center.
+                for x in [320, 640] {
+                    let p = (400 + dy) as usize * W + (x + dx) as usize;
+                    frame[4 * p..4 * p + 3].fill(255);
+                }
             }
         }
         red_ring(&mut frame, 200, 45, true);
@@ -619,6 +622,20 @@ mod tests {
             (640, 408, State::Unknown)
         );
         assert!(white.score >= 0.72);
+        #[cfg(target_arch = "x86_64")]
+        {
+            let mut scalar = Detector::new(&pattern, &pattern).unwrap();
+            scalar.extract(frame.as_chunks::<4>().0);
+            scalar.filter(|_, _, _, _| false);
+            for x in [320, 640] {
+                let score = scalar
+                    .templates
+                    .iter()
+                    .map(|t| t.correlation(&scalar.highpass, 400 * W + x))
+                    .fold(0.0, f64::max);
+                assert_eq!(white.score.to_bits(), score.to_bits());
+            }
+        }
         assert_eq!(
             candidates[1..],
             [
