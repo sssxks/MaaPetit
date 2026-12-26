@@ -3161,6 +3161,7 @@ name = "maapetit-agent"
 version = "2.7.1-maapetit.36"
 dependencies = [
  "chrono",
+ "hmac",
  "image",
  "imageproc",
  "maa-framework",
@@ -3176,6 +3177,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
  "unicode-normalization",
