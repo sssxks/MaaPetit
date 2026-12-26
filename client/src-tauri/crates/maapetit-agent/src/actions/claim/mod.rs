@@ -1,4 +1,5 @@
 //! Foreground reward tasks, calibrated for the 1280 × 720 game view.
+mod encyclopedia;
 mod events;
 mod footprints;
 mod gifts;
@@ -70,6 +71,34 @@ trait Screen {
                 .iter()
                 .any(|label| hit.text.contains(label) || normalized.contains(label))
         }))
+    }
+
+    fn reward_popup(&self) -> Result<bool> {
+        Ok(self.contains(
+            [420, 560, 440, 150],
+            &[
+                "点击屏幕继续",
+                "点击空白处继续",
+                "点击任意位置继续",
+                "点击继续",
+                "點擊螢幕繼續",
+                "點擊空白處繼續",
+                "點擊繼續",
+                "画面をタップして続行",
+                "画面をクリックして続行",
+                "空白部分をクリック",
+            ],
+        )? || self.contains(
+            [480, 110, 320, 95],
+            &[
+                "获得物品",
+                "恭喜获得",
+                "獲得物品",
+                "恭喜獲得",
+                "獲得アイテム",
+                "アイテム獲得",
+            ],
+        )?)
     }
 
     fn hud(&self) -> Result<bool> {
@@ -228,31 +257,7 @@ impl Page {
     fn dismiss(&self, ui: &impl Ui) -> Result {
         for _ in 0..4 {
             let frame = ui.capture()?;
-            if frame.contains(
-                [420, 560, 440, 150],
-                &[
-                    "点击屏幕继续",
-                    "点击空白处继续",
-                    "点击任意位置继续",
-                    "点击继续",
-                    "點擊螢幕繼續",
-                    "點擊空白處繼續",
-                    "點擊繼續",
-                    "画面をタップして続行",
-                    "画面をクリックして続行",
-                    "空白部分をクリック",
-                ],
-            )? || frame.contains(
-                [480, 110, 320, 95],
-                &[
-                    "获得物品",
-                    "恭喜获得",
-                    "獲得物品",
-                    "恭喜獲得",
-                    "獲得アイテム",
-                    "アイテム獲得",
-                ],
-            )? {
+            if frame.reward_popup()? {
                 ui.click((640, 675), 550)?;
             } else if self.visible(&frame)? {
                 return Ok(());
@@ -351,5 +356,11 @@ pub(super) fn footprints(context: &Context, args: &ActionArgs<'_>) -> bool {
 pub(super) fn events(context: &Context, args: &ActionArgs<'_>) -> bool {
     run(context, args, "活动中心签到与领奖", |ui| {
         events::claim(ui)
+    })
+}
+
+pub(super) fn encyclopedia(context: &Context, args: &ActionArgs<'_>) -> bool {
+    run(context, args, "领取万象收藏", |ui| {
+        encyclopedia::claim(ui)
     })
 }

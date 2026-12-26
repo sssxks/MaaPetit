@@ -256,3 +256,45 @@ fn footprints_visits_permanent_before_daily_orbit() {
     super::footprints::claim(&replay).unwrap();
     replay.complete();
 }
+
+#[test]
+fn encyclopedia_returns_from_value_rewards_to_the_badged_category() {
+    static DESK_ICON: LazyLock<Vec<u8>> = LazyLock::new(|| gifts(&[((615, 200), 20)]));
+    static MILESTONE: LazyLock<Vec<u8>> = LazyLock::new(|| gifts(&[((520, 628), 20)]));
+    const VALUE: Snapshot = Snapshot::text(&[("万象收藏值", 100, 35)]);
+    const DESK: Snapshot = Snapshot::text(&[("万象收藏", 100, 35)]);
+    const PLANTS: Snapshot = Snapshot::text(&[("植物", 145, 42), ("收集度", 142, 654)]);
+    let replay = Replay::new(
+        &[
+            (
+                Snapshot::text(&[("万象收藏值", 100, 35), ("领取", 930, 535)]),
+                Click((930, 535)),
+            ),
+            (REWARD, Click((640, 675))),
+            (VALUE, Wait),
+            (VALUE, Wait),
+            (VALUE, Key(27)),
+            (Snapshot(DESK.0, Some(&DESK_ICON)), Click((584, 238))),
+            (Snapshot(PLANTS.0, Some(&MILESTONE)), Click((506, 658))),
+            (REWARD, Click((640, 675))),
+            (PLANTS, Key(27)),
+            (DESK, Key(27)),
+        ],
+        HUD,
+    );
+    super::encyclopedia::claim(&replay).unwrap();
+    replay.complete();
+}
+
+#[test]
+fn encyclopedia_refuses_unrelated_confirmations_after_transition() {
+    const UNRELATED: Snapshot = Snapshot::text(&[("购买", 640, 340), ("确认", 1020, 640)]);
+    let mut steps = vec![(
+        Snapshot::text(&[("万象收藏值", 100, 35), ("领取", 930, 535)]),
+        Click((930, 535)),
+    )];
+    steps.extend([(UNRELATED, Wait); 27]);
+    let replay = Replay::new(&steps, HUD);
+    assert!(super::encyclopedia::claim(&replay).is_err());
+    replay.complete();
+}
