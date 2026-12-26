@@ -1,21 +1,24 @@
 //! Keep the desktop host on the same preprocessing, box decoder and reticle
 //! classifier as the touch client. ORT owns outputs until the callback returns.
-use super::Result;
 use ort::{session::Session, value::TensorRef};
-use petit_hud::{self as hud, Fish, Label, ReticleCandidate, ReticleState, AREA, VIEW_BYTES};
+use petit_hud::{
+    self as hud, AREA, Fish, Label, ReticleCandidate, ReticleDetector, ReticleState, VIEW_BYTES,
+};
 use std::path::Path;
+
+type Result<T> = std::result::Result<T, &'static str>;
 
 const SHAPE_ERROR: &str = "钓鱼模型输出与预期不符。";
 const INPUT_ERROR: &str = "无法构造钓鱼模型输入。";
 
-pub(super) struct Model {
+struct Model {
     session: Session,
     input: Vec<f32>,
     shape: [usize; 4],
 }
 
 impl Model {
-    pub(super) fn open(path: &Path, width: usize, height: usize, threads: usize) -> Result<Self> {
+    fn open(path: &Path, width: usize, height: usize, threads: usize) -> Result<Self> {
         let session = Session::builder()
             .map_err(|_| "无法创建钓鱼推理环境。")?
             .with_intra_threads(threads)
@@ -51,14 +54,24 @@ impl Model {
         }
         decode(data)
     }
+}
 
-    pub(super) fn fish(
+pub struct FishDetector {
+    model: Model,
+}
+
+impl FishDetector {
+    pub fn load(root: &Path) -> Result<Self> {
+        Model::open(&root.join("model/fish/fish_det.onnx"), 640, 384, 3).map(|model| Self { model })
+    }
+
+    pub fn detect(
         &mut self,
         bgra: &[u8],
         decode: fn(&hud::FishOutput) -> Vec<Fish>,
     ) -> Result<Vec<Fish>> {
-        hud::fish_tensor(bgra, &mut self.input).ok_or(INPUT_ERROR)?;
-        self.infer(&[1, 6, 5040], |v| {
+        hud::fish_tensor(bgra, &mut self.model.input).ok_or(INPUT_ERROR)?;
+        self.model.infer(&[1, 6, 5040], |v| {
             let planes = v
                 .as_chunks::<5040>()
                 .0
@@ -67,21 +80,39 @@ impl Model {
             Ok(decode(planes))
         })
     }
+}
 
-    pub(super) fn segment(
+pub struct Segmenter {
+    model: Model,
+}
+
+impl Segmenter {
+    pub fn three_classes(path: &Path) -> Result<Self> {
+        Model::open(path, 320, 192, 2).map(|model| Self { model })
+    }
+
+    pub fn four_classes(path: &Path) -> Result<Self> {
+        Model::open(path, 480, 288, 2).map(|model| Self { model })
+    }
+
+    pub fn segment(
         &mut self,
         bgra: &[u8],
         decode: impl FnOnce(&hud::Tensor) -> Vec<u8>,
     ) -> Result<Vec<u8>> {
+        if self.model.shape[3] != 320 {
+            return Err(INPUT_ERROR);
+        }
         let view: &[u8; VIEW_BYTES] = bgra.try_into().map_err(|_| INPUT_ERROR)?;
         let planes = self
+            .model
             .input
             .as_chunks_mut::<AREA>()
             .0
             .try_into()
             .map_err(|_| INPUT_ERROR)?;
         hud::preprocess_shore(view, planes);
-        self.infer(&[1, 3, 192, 320], |v| {
+        self.model.infer(&[1, 3, 192, 320], |v| {
             let logits = v
                 .as_chunks::<AREA>()
                 .0
@@ -91,12 +122,15 @@ impl Model {
         })
     }
 
-    pub(super) fn inland(&mut self, bgra: &[u8]) -> Result<Vec<u8>> {
-        if self.shape[3] == 320 {
+    pub fn inland(&mut self, bgra: &[u8]) -> Result<Vec<u8>> {
+        if self.model.shape[3] == 320 {
             return self.segment(bgra, |planes| super::inland::decode(planes, None));
         }
-        super::inland::prepare(bgra, &mut self.input);
-        self.infer(&[1, 4, 288, 480], |data| {
+        if bgra.len() != VIEW_BYTES {
+            return Err(INPUT_ERROR);
+        }
+        super::inland::prepare(bgra, &mut self.model.input);
+        self.model.infer(&[1, 4, 288, 480], |data| {
             let planes = data.as_chunks::<{ 480 * 288 }>().0;
             Ok(super::inland::decode(
                 planes.first_chunk().ok_or(SHAPE_ERROR)?,
@@ -104,14 +138,53 @@ impl Model {
             ))
         })
     }
+}
 
-    pub(super) fn classify(
+pub struct Reticle {
+    rings: ReticleDetector,
+    model: Model,
+}
+
+impl Reticle {
+    pub fn load(root: &Path) -> Result<Self> {
+        const TEMPLATE_ERROR: &str = "无法读取抛竿准星模板。";
+        let pattern = |file: &str| -> Result<Vec<u8>> {
+            let image = image::open(root.join("image/fishing").join(file))
+                .map_err(|_| TEMPLATE_ERROR)?
+                .into_luma8();
+            if image.dimensions() != (30, 36) {
+                return Err(TEMPLATE_ERROR);
+            }
+            Ok(image.into_raw())
+        };
+        let rings = ReticleDetector::new(
+            &pattern("cast_bobber_miss.png")?,
+            &pattern("cast_bobber_hit.png")?,
+        )
+        .ok_or(TEMPLATE_ERROR)?;
+        let model = Model::open(&root.join("model/coastal/reticle_cls.onnx"), 96, 96, 1)?;
+        Ok(Self { rings, model })
+    }
+
+    pub fn locate(&mut self, view: &[u8]) -> Result<Option<ReticleCandidate>> {
+        if view.len() != VIEW_BYTES {
+            return Err(INPUT_ERROR);
+        }
+        for proposal in self.rings.candidates(view) {
+            if let Some(hit) = self.classify(view, proposal)? {
+                return Ok(Some(hit));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn classify(
         &mut self,
         bgra: &[u8],
         mut ring: ReticleCandidate,
     ) -> Result<Option<ReticleCandidate>> {
-        hud::bobber_tensor(bgra, [ring.cx, ring.cy], &mut self.input).ok_or(INPUT_ERROR)?;
-        self.infer(&[1, 4], |logits| {
+        hud::bobber_tensor(bgra, [ring.cx, ring.cy], &mut self.model.input).ok_or(INPUT_ERROR)?;
+        self.model.infer(&[1, 4], |logits| {
             let (label, confidence) = best_label(logits.try_into().map_err(|_| SHAPE_ERROR)?);
             let Some(state) = hud::classify_reticle(ring.state, label, confidence) else {
                 return Ok(None);

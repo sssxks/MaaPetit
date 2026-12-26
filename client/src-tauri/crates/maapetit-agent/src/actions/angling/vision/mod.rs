@@ -1,14 +1,13 @@
 //! Desktop fishing inputs and outputs are 1280×720 reference pixels.
 //! A terrain cell is 4×3.75 pixels. Shore distances are fractions of height.
 mod inland;
-mod model;
 #[cfg(test)]
 mod replay;
 mod water;
 
 use crate::actions::{template::hsv, vision::Frame};
-use model::Model;
-use petit_hud::{self as hud, Fish, ReticleCandidate, ReticleDetector};
+use petit_hud::{self as hud, Fish, ReticleCandidate};
+use petit_onnx::{FishDetector, Reticle, Segmenter};
 use std::{
     env,
     path::{Path, PathBuf},
@@ -19,7 +18,6 @@ pub(super) fn canal(bgr: &[u8]) -> Vec<u8> {
     water::bazaar::<3>(bgr)
 }
 const FRAME_ERROR: &str = "钓鱼识别需要 1280×720 的画面。";
-const TEMPLATE_ERROR: &str = "无法读取抛竿准星模板。";
 
 pub(in crate::actions::angling) struct Scan {
     pub(in crate::actions::angling) fish: Vec<Fish>,
@@ -141,12 +139,11 @@ fn scan(mut fish: Vec<Fish>, mask: Vec<u8>, scene: Scene) -> Scan {
 pub(in crate::actions::angling) struct Vision {
     root: PathBuf,
     view: Vec<u8>,
-    detector: Model,
-    sea: Model,
-    pond: Option<Model>,
+    detector: FishDetector,
+    sea: Segmenter,
+    pond: Option<Segmenter>,
     version: inland::Version,
-    classifier: Model,
-    rings: ReticleDetector,
+    classifier: Reticle,
 }
 
 impl Vision {
@@ -167,27 +164,12 @@ impl Vision {
         ort::init_from(sdk.join("onnxruntime_maa.dll"))
             .map_err(|_| "无法加载钓鱼推理库。")?
             .commit();
-        let pattern = |file: &str| -> Result<Vec<u8>> {
-            let image = image::open(root.join("image/fishing").join(file))
-                .map_err(|_| TEMPLATE_ERROR)?
-                .into_luma8();
-            if image.dimensions() != (30, 36) {
-                return Err(TEMPLATE_ERROR);
-            }
-            Ok(image.into_raw())
-        };
-        let rings = ReticleDetector::new(
-            &pattern("cast_bobber_miss.png")?,
-            &pattern("cast_bobber_hit.png")?,
-        )
-        .ok_or(TEMPLATE_ERROR)?;
         Ok(Self {
             root: root.into(),
             view: vec![0; hud::VIEW_BYTES],
-            rings,
-            detector: Model::open(&root.join("model/fish/fish_det.onnx"), 640, 384, 3)?,
-            sea: Model::open(&root.join("model/coastal/coastal_seg.onnx"), 320, 192, 2)?,
-            classifier: Model::open(&root.join("model/coastal/reticle_cls.onnx"), 96, 96, 1)?,
+            detector: FishDetector::load(root)?,
+            sea: Segmenter::three_classes(&root.join("model/coastal/coastal_seg.onnx"))?,
+            classifier: Reticle::load(root)?,
             pond: None,
             version: inland::Version::V7,
         })
@@ -229,7 +211,7 @@ impl Vision {
     }
 
     fn shadows(&mut self, decode: fn(&hud::FishOutput) -> Vec<Fish>) -> Result<Vec<Fish>> {
-        let mut fish = self.detector.fish(&self.view, decode)?;
+        let mut fish = self.detector.detect(&self.view, decode)?;
         fish.retain(|f| unobstructed(&self.view, f));
         Ok(fish)
     }
@@ -313,11 +295,6 @@ impl Vision {
         self.locate()
     }
     fn locate(&mut self) -> Result<Option<ReticleCandidate>> {
-        for proposal in self.rings.candidates(&self.view) {
-            if let Some(hit) = self.classifier.classify(&self.view, proposal)? {
-                return Ok(Some(hit));
-            }
-        }
-        Ok(None)
+        self.classifier.locate(&self.view)
     }
 }

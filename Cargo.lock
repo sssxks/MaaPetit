@@ -3218,6 +3218,7 @@ dependencies = [
  "petit-flower",
  "petit-game",
  "petit-hud",
+ "petit-onnx",
  "petit-task",
  "regex",
  "serde",
@@ -4594,6 +4595,16 @@ dependencies = [
  "postcard",
  "serde",
  "serde_bytes",
+]
+
+[[package]]
+name = "petit-onnx"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "imageproc",
+ "ort",
+ "petit-hud",
 ]
 
 [[package]]

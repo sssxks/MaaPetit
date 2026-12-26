@@ -20,14 +20,15 @@ serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 tempfile = "3"
 zip = { version = "7.2.0", default-features = false, features = ["deflate"] }
-imageproc = { version = "0.25", default-features = false }
+imageproc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 maapetit-aggregator.workspace = true
 maapetit-hdr.workspace = true
 petit-audio.workspace = true
 # Local verification must use the bundled onnxruntime_maa.dll (1.19).
-ort = { version = "=2.0.0-rc.12", default-features = false, features = ["load-dynamic", "api-19"] }
+ort.workspace = true
+petit-onnx.workspace = true
 unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v4"] }
 hmac = "0.12"
