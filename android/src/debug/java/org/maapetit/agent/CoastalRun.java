@@ -279,7 +279,8 @@ public final class CoastalRun extends Instrumentation {
                 var scans = patrol != null && game instanceof TouchGame live
                         ? new ScanFrames(live, core, !live.streaming() && !"no".equals(args.getString("overlap"))) : null) {
             var trace = scans != null && "yes".equals(args.getString("incidents"))
-                    ? new PatrolTrace(getTargetContext().getCacheDir()) : null;
+                    ? new PatrolTrace(getTargetContext().getCacheDir(),
+                            patrol instanceof NativeRun.Survey survey ? survey.seconds() : 0) : null;
             try (trace) {
                 String result = execute(game, core, models, mask, scans, task, sheet, start, trace);
                 if (trace != null) trace.finished(result);

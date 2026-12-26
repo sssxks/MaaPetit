@@ -22,6 +22,7 @@ final class PatrolTrace implements AutoCloseable {
     private static final int WIDTH = 320, HEIGHT = 144, FRAMES = 24;
     private static final int INTERVAL_MS = 250, SLOTS = 8, LIMIT = 2 * 1024 * 1024;
     private final File directory;
+    private final long scanInterval;
     private Ring active = new Ring(), spare = new Ring();
     private Thread writer;
     private NativeRun.Request phase;
@@ -30,8 +31,11 @@ final class PatrolTrace implements AutoCloseable {
     void finished(String status) { outcome = status; }
     private long next, released, count, copyNs, peakNs, writeNs, cpuNs, bytes, skipped, saved, failed;
 
-    PatrolTrace(File cache) {
+    PatrolTrace(File cache, int surveySeconds) {
         directory = new File(cache, "coastal-trace");
+        // With no casts, use the same terminal ring to show the route,
+        // reserving one frame for the stop and one for an unexpected turn.
+        scanInterval = Math.max(INTERVAL_MS, surveySeconds * 1000L / (FRAMES - 2));
     }
 
     private static final class Frame {
@@ -102,6 +106,7 @@ final class PatrolTrace implements AutoCloseable {
         next = ms + switch (request) {
             case AIM -> 100;
             case BITE -> ms - released < 600 ? 150 : 4000;
+            case SCAN -> scanInterval;
             default -> INTERVAL_MS;
         };
         active.take().set(pixels, mask, ms + " " + request + " " + input + " flags=" + flags
