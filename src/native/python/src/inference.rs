@@ -49,7 +49,7 @@ impl CompiledModel {
             return Err(PyValueError::new_err("OCR keys do not match recognizer"));
         }
         input.copy_to_slice(py, self.session.input_mut())?;
-        Ok(py.detach(|| ctc(self.session.run(), n)))
+        Ok(py.detach(|| petit_hud::ctc(self.session.run(), n)))
     }
 
     fn run(&mut self, py: Python<'_>, input: PyBuffer<f32>, output: PyBuffer<f32>) -> PyResult<()> {
@@ -69,41 +69,5 @@ impl CompiledModel {
         input.copy_to_slice(py, self.session.input_mut())?;
         let result = py.detach(|| self.session.run());
         output.copy_from_slice(py, result)
-    }
-}
-
-fn ctc(scores: &[f32], classes: usize) -> Vec<(usize, f32)> {
-    let mut tokens = Vec::new();
-    let mut last = 0;
-    for row in scores.chunks_exact(classes) {
-        let mut best = 0;
-        for i in 1..row.len() {
-            if row[i] > row[best] {
-                best = i;
-            }
-        }
-        if best != 0 && best != last {
-            tokens.push((best, row[best]));
-        }
-        last = best;
-    }
-    tokens
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn collapse_before_thresholding_and_keep_the_first_of_tied_classes() {
-        let rows = [
-            [0.1, 0.5, 0.4],
-            [0.0, 0.9, 0.1],
-            [0.8, 0.2, 0.0],
-            [0.0, 0.5, 0.5],
-            [0.1, 0.0, 0.9],
-        ];
-        assert_eq!(
-            super::ctc(rows.as_flattened(), 3),
-            [(1, 0.5), (1, 0.5), (2, 0.9)]
-        );
     }
 }
