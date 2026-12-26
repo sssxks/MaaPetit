@@ -249,23 +249,33 @@ impl Detector {
         let mut best = None;
         let mut score = 0.56;
         for y in 90..H - 21 {
-            for x in 18..W - 18 {
-                let i = y * W + x;
-                if hp[i] > 20
-                    || !hp[i - 13..i - 6].iter().any(|&v| v >= 24)
-                    || !hp[i + 6..i + 13].iter().any(|&v| v >= 24)
-                    || !(10..=17).any(|k| hp[i - k * W] >= 24)
-                {
+            // Only centers 7..=13 pixels to the right of a bright sample
+            // can pass the left-edge test. Overlapping windows must still
+            // visit each center exactly once and in the original tie order.
+            let mut next = 18;
+            let line = &hp[y * W..(y + 1) * W];
+            for (edge, &left) in line.iter().enumerate().take(W - 25).skip(5) {
+                if left < 24 {
                     continue;
                 }
-                for template in &self.templates {
-                    let value = template.correlation(hp, i);
-                    // Java keeps the last equal match in scan and template order.
-                    if value >= score {
-                        best = Some((i, template));
-                        score = value;
+                let end = (edge + 14).min(W - 18);
+                for x in next.max(edge + 7)..end {
+                    let i = y * W + x;
+                    if hp[i] > 20
+                        || !hp[i + 6..i + 13].iter().any(|&v| v >= 24)
+                        || !(10..=17).any(|k| hp[i - k * W] >= 24)
+                    {
+                        continue;
+                    }
+                    for template in &self.templates {
+                        let value = template.correlation(hp, i);
+                        if value >= score {
+                            best = Some((i, template));
+                            score = value;
+                        }
                     }
                 }
+                next = end;
             }
         }
         let (i, template) = best?;
