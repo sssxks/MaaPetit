@@ -29,6 +29,7 @@ final class NativeRun implements AutoCloseable {
                 double ry, double[] centers, int count, int[] out);
         int maapetit_run_bite_hud_v1(Pointer p, int[] image, int bytes, long elapsed, int[] dip);
         int maapetit_run_landed_v1(Pointer p, long now, byte[] name, int len, int[] out);
+        int maapetit_run_search_profile_v1(Pointer p, byte[] output, int capacity);
         int maapetit_run_result_v1(Pointer p, byte[] output, int capacity);
     }
     private static final Agent API = Native.load("petit_agent", Agent.class);
@@ -136,6 +137,13 @@ final class NativeRun implements AutoCloseable {
             case DELAY -> {}
         }
         if (out[1] > 0) game.delay(out[1]);
+    }
+
+    String searchProfile() {
+        byte[] buffer = new byte[512];
+        int size = API.maapetit_run_search_profile_v1(handle, buffer, buffer.length);
+        if (size < 0) throw new IllegalStateException("Cannot read search profile");
+        return new String(buffer, 0, size, StandardCharsets.UTF_8);
     }
 
     void interrupt() { API.maapetit_run_interrupt_v1(handle); }

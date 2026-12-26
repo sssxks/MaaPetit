@@ -197,6 +197,8 @@ int32_t maapetit_run_landed_v1(petit_run *run, uint64_t now, const uint8_t *name
 void maapetit_run_interrupt_v1(petit_run *run);
 /* DONE: byte count of UTF-8 JSON without NUL (reason, attempts, bites, catches, meal_requests). */
 int32_t maapetit_run_result_v1(const petit_run *run, uint8_t *out, uint32_t capacity);
+/* Enable search counters and snapshot completed scan intervals as UTF-8 JSON. */
+int32_t maapetit_run_search_profile_v1(petit_run *run, uint8_t *out, uint32_t capacity);
 void maapetit_run_free_v1(petit_run *run);
 
 /* One cast per handle. Use a single owner, monotonic milliseconds and held=0/1.

@@ -415,6 +415,29 @@ pub unsafe extern "C" fn maapetit_run_interrupt_v1(p: *mut Session) {
     }
 }
 
+/// Enable cumulative search counters and write a JSON snapshot. Returns byte
+/// length or -1 on failure. No scene data is retained by the counters.
+///
+/// # Safety
+/// Provide exclusive access to a live session and capacity disjoint writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_run_search_profile_v1(
+    p: *mut Session,
+    out: *mut u8,
+    capacity: u32,
+) -> i32 {
+    if p.is_null() || out.is_null() || capacity as usize > isize::MAX as usize {
+        return -1;
+    }
+    // SAFETY: caller provides exclusive access to both disjoint buffers.
+    let (session, mut bytes) =
+        unsafe { (&mut *p, slice::from_raw_parts_mut(out, capacity as usize)) };
+    if serde_json::to_writer(&mut bytes, session.search_profile()).is_err() {
+        return -1;
+    }
+    (capacity as usize - bytes.len()) as i32
+}
+
 /// # Safety
 /// Live handle and capacity writable bytes not aliasing the handle.
 #[unsafe(no_mangle)]

@@ -2,6 +2,7 @@
 mod aim;
 mod approach;
 mod camera;
+mod profile;
 
 pub use aim::AimFrame;
 use approach::{Approach, Step};
@@ -21,6 +22,7 @@ pub struct Session {
     bobber: Option<petit_hud::Bobber>,
     approach: Option<Approach>,
     camera: camera::Camera,
+    profile: Option<profile::Search>,
     continuous: bool,
 }
 
@@ -41,6 +43,7 @@ impl Session {
             bobber: None,
             approach: None,
             camera: camera::Camera::default(),
+            profile: None,
             continuous: false,
         }
     }
@@ -126,6 +129,9 @@ impl Session {
         since_input: u64,
         reticle: bool,
     ) -> Option<Command> {
+        if let Some(profile) = &mut self.profile {
+            profile.pause(now);
+        }
         if self.continuous
             && self.task.request() == Request::Aim
             && held
@@ -151,6 +157,19 @@ impl Session {
     }
 
     pub fn scan(
+        &mut self,
+        now: u64,
+        ready: bool,
+        pixels: &[u8],
+        mask: &[u8],
+        fish: &[[f32; 2]],
+    ) -> Option<Command> {
+        let command = self.scan_frame(now, ready, pixels, mask, fish)?;
+        self.record_scan(now, ready, !fish.is_empty(), command);
+        Some(command)
+    }
+
+    fn scan_frame(
         &mut self,
         now: u64,
         ready: bool,
