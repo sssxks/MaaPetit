@@ -198,6 +198,7 @@ impl Calibrator {
                 continue;
             }
             match activation {
+                Activation::HardSigmoid { .. } | Activation::Erf | Activation::Gelu => {}
                 Activation::Clip(_) => clips[src] = Some(i),
                 Activation::Silu => {
                     let hist = self.tails[src].as_ref().context("missing SiLU histogram")?;

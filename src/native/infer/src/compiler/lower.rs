@@ -42,6 +42,40 @@ pub(super) fn lower(graph: &Graph<'_>) -> Result<Model> {
     Model::prepare(super::optimize::optimize(b.steps, &b.shapes))
 }
 
+// Paddle exports exact GELU as x * (1 + erf(x / sqrt(2))) * 0.5.
+// Check the full use chain, including the shared x, before making one LUT.
+fn gelu_source(steps: &[Step], end: usize) -> Option<usize> {
+    let scalar = |id: usize, value| matches!(&steps[id].op,Op::Constant{data,..} if *data==[value]);
+    let &[product, half] = steps[end].inputs.as_slice() else {
+        return None;
+    };
+    if !scalar(half, 0.5) || !matches!(steps[product].op, Op::Binary(Binary::Mul)) {
+        return None;
+    }
+    let [x, add] = steps[product].inputs[..] else {
+        return None;
+    };
+    if !matches!(steps[add].op, Op::Binary(Binary::Add)) {
+        return None;
+    }
+    let [erf, one] = steps[add].inputs[..] else {
+        return None;
+    };
+    if !scalar(one, 1.)
+        || !matches!(&steps[erf].op,Op::Calibration(a) if matches!(**a, Reference::Activate(Activation::Erf)))
+    {
+        return None;
+    }
+    let div = steps[erf].inputs[0];
+    if !matches!(steps[div].op, Op::Binary(Binary::Div)) {
+        return None;
+    }
+    let [input, root] = steps[div].inputs[..] else {
+        return None;
+    };
+    (input == x && scalar(root, std::f32::consts::SQRT_2)).then_some(x)
+}
+
 pub(super) fn reference(graph: &Graph<'_>) -> Result<Model> {
     let b = parse(graph, true)?;
     ensure!(
@@ -49,7 +83,7 @@ pub(super) fn reference(graph: &Graph<'_>) -> Result<Model> {
         "calibration expects a floating point network"
     );
     let mut steps = b.steps;
-    // Combine only x * sigmoid(x). Keep a shared sigmoid live for other consumers.
+    // Compact away only intermediates with no other consumers.
     for i in 1..steps.len() {
         if !matches!(steps[i].op, Op::Binary(Binary::Mul)) || b.shapes[i].dims.len() != 4 {
             continue;
@@ -60,6 +94,9 @@ pub(super) fn reference(graph: &Graph<'_>) -> Result<Model> {
         if matches!(steps[gate].op, Op::Sigmoid) && steps[gate].inputs == [src] {
             steps[i].inputs = vec![src];
             steps[i].op = Op::Calibration(Box::new(Reference::Activate(Activation::Silu)));
+        } else if let Some(x) = gelu_source(&steps, i) {
+            steps[i].inputs = vec![x];
+            steps[i].op = Op::Calibration(Box::new(Reference::Activate(Activation::Gelu)));
         }
     }
     Model::prepare(super::optimize::compact(steps))
@@ -248,6 +285,18 @@ impl<'a> Builder<'a> {
             return Ok(());
         }
         let command = match key {
+            ("", "Erf") => Op::Calibration(Box::new(Reference::Activate(Activation::Erf))),
+            ("", "HardSigmoid") => {
+                let (alpha, beta) = (n.float("alpha", 0.2), n.float("beta", 0.5));
+                ensure!(
+                    alpha.is_finite() && beta.is_finite(),
+                    "invalid hard sigmoid"
+                );
+                Op::Calibration(Box::new(Reference::Activate(Activation::HardSigmoid {
+                    alpha,
+                    beta,
+                })))
+            }
             ("", "Conv") => Op::Calibration(Box::new(Reference::Conv(p.filter()?))),
             ("", "Relu") => Op::Calibration(Box::new(Reference::Activate(Activation::Clip(
                 f32::INFINITY,

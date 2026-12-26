@@ -149,6 +149,9 @@ impl Params<'_> {
 }
 
 pub(crate) enum Activation {
+    HardSigmoid { alpha: f32, beta: f32 },
+    Erf,
+    Gelu,
     Clip(f32),
     Silu,
 }
@@ -156,6 +159,9 @@ pub(crate) enum Activation {
 impl Activation {
     pub(super) fn apply(&self, a: f32) -> f32 {
         match self {
+            Self::HardSigmoid { alpha, beta } => (a * alpha + beta).clamp(0., 1.),
+            Self::Erf => libm::erff(a),
+            Self::Gelu => a * (1. + libm::erff(a / std::f32::consts::SQRT_2)) * 0.5,
             Self::Silu => a * (1. / (1. + (-a).exp())),
             Self::Clip(max) => a.clamp(0., *max),
         }
