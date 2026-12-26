@@ -109,6 +109,8 @@ pub(crate) fn infer(step: &Step, values: &[Shape]) -> Result<Shape> {
                 ],
             )
         }
+        #[cfg(feature = "compiler")]
+        Calibration(layer) => layer.shape(x),
         Depthwise(c) => {
             x.expect(Byte)?;
             ensure!(rank == 4 && dims[0] == 1, "expected NHWC");

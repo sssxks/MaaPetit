@@ -204,6 +204,8 @@ fn dispatch(
             x.dims(0),
             &mut bytemuck::cast_slice_mut(out)[..n],
         ),
+        #[cfg(feature = "compiler")]
+        Op::Calibration(layer) => layer.run(x.words(0), x.dims(0), out),
         Op::Depthwise(c) => {
             let channels = dims[3];
             let grain = 8192

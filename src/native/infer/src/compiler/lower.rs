@@ -1,3 +1,4 @@
+use super::Reference;
 use super::node::{Attributes, axis, reshape};
 use super::params::{Params, Weights, dimensions, remap};
 use crate::Model;
@@ -33,6 +34,24 @@ pub(super) struct Builder<'a> {
 }
 
 pub(super) fn lower(graph: &Graph<'_>) -> Result<Model> {
+    let b = parse(graph)?;
+    ensure!(
+        !b.steps.iter().any(|s| matches!(s.op, Op::Calibration(_))),
+        "floating point CNN requires calibration; use petitc quantize"
+    );
+    Model::prepare(super::optimize::optimize(b.steps, &b.shapes))
+}
+
+pub(super) fn reference(graph: &Graph<'_>) -> Result<Model> {
+    let b = parse(graph)?;
+    ensure!(
+        b.shapes.iter().all(|s| s.kind == shape::Kind::Float),
+        "calibration expects a floating point network"
+    );
+    Model::prepare(b.steps)
+}
+
+fn parse<'a>(graph: &'a Graph<'a>) -> Result<Builder<'a>> {
     let ([input], [output]) = (graph.input.as_slice(), graph.output.as_slice()) else {
         bail!("expected one input and one output")
     };
@@ -56,7 +75,7 @@ pub(super) fn lower(graph: &Graph<'_>) -> Result<Model> {
         b.shapes.last().unwrap().dims == float_shape(output)?,
         "model output shape mismatch"
     );
-    Model::prepare(super::optimize::optimize(b.steps, &b.shapes))
+    Ok(b)
 }
 
 impl<'a> Builder<'a> {
@@ -149,6 +168,17 @@ impl<'a> Builder<'a> {
             bail!("expected one output")
         };
         let command = match key {
+            ("", "Conv") => Op::Calibration(Box::new(Reference::Conv(p.filter()?))),
+            ("", "Relu") => Op::Calibration(Box::new(Reference::Clip(f32::INFINITY))),
+            ("", "Clip") => {
+                let a = p.floats(1)?;
+                let b = p.floats(2)?;
+                ensure!(
+                    *a == [0.] && b.len() == 1 && b[0] > 0.,
+                    "expected clipped ReLU"
+                );
+                Op::Calibration(Box::new(Reference::Clip(b[0])))
+            }
             ("", "QuantizeLinear") => Op::Quantize(p.quant(1)?),
             ("", "DequantizeLinear") => Op::Dequantize(p.quant(1)?),
             ("com.microsoft", "QLinearConv") => Op::Conv(Box::new(p.conv()?)),
@@ -218,7 +248,40 @@ impl<'a> Builder<'a> {
                 Op::Slice { start, dims: to }
             }
             ("", "Resize") => {
-                let sizes = dimensions(&p.ints(3)?)?;
+                let sizes = if n.input.get(3).is_some_and(|s| !s.is_empty()) {
+                    dimensions(&p.ints(3)?)?
+                } else {
+                    let scales = p.floats(2)?;
+                    ensure!(
+                        rank == 4
+                            && scales.len() == 4
+                            && scales[..2] == [1., 1.]
+                            && scales[2..]
+                                .iter()
+                                .all(|s| s.fract() == 0. && (1. ..=16.).contains(s)),
+                        "expected integer spatial scaling"
+                    );
+                    dims.iter()
+                        .zip(&*scales)
+                        .map(|(n, s)| n * (*s as usize))
+                        .collect()
+                };
+                if n.string("mode", b"nearest") == b"nearest" {
+                    ensure!(
+                        rank == 4
+                            && sizes == [1, dims[1], dims[2] * 2, dims[3] * 2]
+                            && n.string("coordinate_transformation_mode", b"half_pixel")
+                                == b"asymmetric"
+                            && n.string("nearest_mode", b"round_prefer_floor") == b"floor",
+                        "expected nearest 2x"
+                    );
+                    self.emit(
+                        name,
+                        inputs,
+                        Op::Calibration(Box::new(Reference::Nearest2x)),
+                    )?;
+                    return Ok(());
+                }
                 ensure!(
                     rank == 4
                         && sizes.len() == 4

@@ -5,10 +5,11 @@ edition = "2024"
 publish = false
 
 [features]
-compiler = ["dep:onnx-rs", "dep:half"]
+compiler = ["dep:onnx-rs", "dep:half", "dep:matrixmultiply"]
 
 [dependencies]
 anyhow = "1"
+matrixmultiply = { version = "0.3", optional = true }
 half = { version = "2", optional = true, default-features = false }
 bytemuck = "1"
 postcard = {version = "1", default-features = false, features = ["use-std"]}
@@ -18,4 +19,8 @@ onnx-rs = { version = "0.1.3", optional = true }
 
 [[bin]]
 name = "petitc"
+required-features = ["compiler"]
+
+[[example]]
+name = "calibration"
 required-features = ["compiler"]

@@ -1,8 +1,12 @@
+mod calibration;
+pub use calibration::Calibrator;
 mod fold;
 mod lower;
 mod node;
 mod optimize;
 mod params;
+mod reference;
+pub(crate) use reference::Reference;
 
 /// Compile a static, channels-last INT8 graph into a portable execution plan.
 pub fn compile(blob: &[u8]) -> anyhow::Result<crate::Model> {
