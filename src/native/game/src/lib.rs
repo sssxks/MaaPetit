@@ -20,8 +20,8 @@ pub use pc::pond::{
     PondMotion, PondResponse, PondStep, REST_SECONDS, SWIM_SECONDS, remaining_fraction,
 };
 pub use pc::servo::{
-    CenterNudge, CenterTarget, Centering, Correction, GainObservation, ReticleCalibration,
-    ReticleControl, ReticleResponse, reticle_chunks,
+    CenterNudge, CenterTarget, Centering, Correction, GainObservation, ProbeFrame, ProbePlan,
+    ReticleCalibration, ReticleControl, ReticleProbe, ReticleResponse, reticle_chunks,
 };
 pub use pc::steering::{
     Bend, Course, LandmarkMatch, Pace, Progress, StraightTicks, Turn, Water, motion_stall,
