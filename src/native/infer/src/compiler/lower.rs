@@ -181,6 +181,29 @@ impl<'a> Builder<'a> {
         let &[name] = n.output.as_slice() else {
             bail!("expected one output")
         };
+        if key == ("", "Gemm") {
+            let f = p.dense()?;
+            ensure!(*dims == [1, f.channels], "expected a single feature vector");
+            let (channels, outputs) = (f.channels, f.outputs);
+            // Lower the affine head to a 1x1 convolution. Bypass the
+            // exporter's flatten when pooling already produced 1x1.
+            let src = inputs[0];
+            let image = match self.steps[src].op {
+                Op::Reshape(_)
+                    if self.shapes[self.steps[src].inputs[0]].dims == [1, channels, 1, 1] =>
+                {
+                    self.steps[src].inputs[0]
+                }
+                _ => self.emit(name, inputs, Op::Reshape(vec![1, channels, 1, 1]))?,
+            };
+            let logits = self.emit(
+                name,
+                vec![image],
+                Op::Calibration(Box::new(Reference::Conv(f))),
+            )?;
+            self.emit(name, vec![logits], Op::Reshape(vec![1, outputs]))?;
+            return Ok(());
+        }
         let command = match key {
             ("", "Conv") => Op::Calibration(Box::new(Reference::Conv(p.filter()?))),
             ("", "Relu") => Op::Calibration(Box::new(Reference::Activate(Activation::Clip(

@@ -16,6 +16,40 @@ pub(crate) struct Filter {
 }
 
 impl Params<'_> {
+    pub(super) fn dense(&self) -> Result<Filter> {
+        let node = self.node;
+        let [outputs, channels] = dimensions(self.get(1)?.dims())?[..] else {
+            bail!("expected output-major matrix");
+        };
+        ensure!(
+            node.int("transA", 0) == 0
+                && node.int("transB", 0) == 1
+                && node
+                    .attribute
+                    .iter()
+                    .all(|a| !matches!(a.name, "alpha" | "beta") || a.f == 1.)
+                && (1..=4096).contains(&outputs)
+                && (1..=4096).contains(&channels)
+                && node.input.len() == 3,
+            "expected unscaled affine classifier"
+        );
+        ensure!(
+            matches!(&dimensions(self.get(2)?.dims())?[..], [n] | [1,n] if *n == outputs),
+            "invalid classifier bias"
+        );
+        let bias = self.floats(2)?.into_owned();
+        ensure!(bias.len() == outputs, "invalid classifier bias");
+        Ok(Filter {
+            outputs,
+            channels,
+            size: 1,
+            stride: 1,
+            depthwise: false,
+            weights: self.floats(1)?.into_owned(),
+            bias,
+        })
+    }
+
     pub(super) fn filter(&self) -> Result<Filter> {
         let node = self.node;
         let shape = dimensions(self.get(1)?.dims())?;
