@@ -11,7 +11,7 @@ use super::{
     color_template::{Pixels, Template},
     input::{self, Session},
     message,
-    vision::Frame,
+    vision::{Frame, TextHit},
 };
 use chrono::Utc;
 use detail::Screen;
@@ -33,31 +33,34 @@ struct View<'a> {
     reader: &'a RefCell<Reader>,
 }
 
+fn read_hits(mut hits: Vec<TextHit>, region: Region) -> String {
+    hits.sort_unstable_by_key(|hit| (hit.rect.y, hit.rect.x));
+    let minimum = if region[2] <= 40 { 0.5 } else { 0.25 };
+    hits.iter()
+        .filter(|hit| hit.score >= minimum)
+        .map(|hit| hit.text.trim())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn selected_count(screen: &impl Screen, slot: Slot, reader: &mut Reader) -> Option<u32> {
+    let slider = detail::slider(screen.pixels(), reader)?;
+    // Exclude the orange minus button. OCR can read it as a trailing zero.
+    let badge = screen
+        .text([slot.x - 24, slot.y - 36, 26, 26])
+        .and_then(|s| detail::number(&s));
+    badge.is_none_or(|n| n == slider).then_some(slider)
+}
+
 impl Screen for View<'_> {
     fn pixels(&self) -> &Pixels {
         self.frame.bgr().as_chunks::<3>().0
     }
     fn text(&self, region: Region) -> Option<String> {
-        let mut hits = self.frame.ocr(region.map(|v| v as i32))?;
-        hits.sort_unstable_by_key(|hit| (hit.rect.y, hit.rect.x));
-        let minimum = if region[2] <= 40 { 0.5 } else { 0.25 };
-        Some(
-            hits.iter()
-                .filter(|hit| hit.score >= minimum)
-                .map(|hit| hit.text.trim())
-                .collect::<Vec<_>>()
-                .join(" "),
-        )
+        Some(read_hits(self.frame.ocr(region.map(|v| v as i32))?, region))
     }
     fn counter(&self, slot: Slot) -> Option<u32> {
-        let slider = detail::slider(self.pixels(), &mut self.reader.borrow_mut());
-        let badge = self
-            .text([slot.x - 28, slot.y - 36, 38, 26])
-            .and_then(|s| detail::number(&s));
-        match (slider, badge) {
-            (Some(a), Some(b)) if a != b => None,
-            _ => slider.or(badge),
-        }
+        selected_count(self, slot, &mut self.reader.borrow_mut())
     }
 }
 

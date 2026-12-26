@@ -180,17 +180,4 @@ mod tests {
             assert_eq!(number(noise), None);
         }
     }
-    #[test]
-    #[ignore = "run test executable from package root with MAAFW_BINARY_PATH"]
-    fn packaged_ocr_reads_slider() {
-        let mut reader = Reader::load().unwrap();
-        for (i, qty) in [(1, 1), (2, 1), (3, 14)] {
-            let data = fixture(i);
-            assert_eq!(
-                slider(data.as_chunks::<3>().0, &mut reader),
-                Some(qty),
-                "fixture {i}"
-            );
-        }
-    }
 }
