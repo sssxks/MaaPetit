@@ -52,3 +52,21 @@ cargo run --release --locked --manifest-path $manifest -p petit-infer --example 
 - `quantize-search` 从完整鱼影模型生成移动搜索计划。校准输入仍按完整模型准备。已有兼容的预量化图可用 `build` 导入。
 - `petit-run` 从标准输入逐帧读取，向标准输出写原始结果，统计发往标准错误。设置 `PETIT_THREADS` 控制线程数。第二个参数可指定首帧中间张量的输出目录，注意数据量和画面隐私。
 - `profile` 只读单帧。先独立测预热后的分位数与 Rust 堆分配，再采集算子分布。比较时固定输入、线程、CPU、游戏负载和屏幕状态。终端回放的耗时不包含真实游戏供帧，端到端延迟应在实机上测。
+
+## 用渔获提示校准文字识别
+
+从本机现场 ZIP 单独取出 `toast.png`，按每竿一个文件重命名。将不同场次留作验证，不要把同一竿的相邻行分到两组。工具读取宽 416 或旧版 240 像素、每行高 90 像素、最多 18 行的 PNG。它与 Android 共用裁剪、输入转换、字典和多帧投票。输出中的 `null` 表示没有足够证据确定鱼名。
+
+先构建上面的 `petitc`，再执行以下命令。示例使用 PowerShell 7.4 及以上的二进制重定向，鱼名表由 Android 构建生成。
+
+```powershell
+$manifest = 'src/native/Cargo.toml'
+$bin = 'src/native/target/release'
+$work = '.build/ocr'
+cargo build --release --locked --manifest-path $manifest -p petit-agent --features infer --example catches
+& "$bin/examples/catches" export "$work/train" > "$work/train.lines"
+& "$bin/petitc" quantize-rec resource/model/ocr/rec.onnx "$work/train.lines" "$work/rec.petit"
+& "$bin/examples/catches" read "$work/test" "$work/rec.petit" android/build/generated/coastal/fish_names.txt resource/model/ocr/keys.txt
+```
+
+每行以小端 u32 写入缩放后的宽度 W，紧跟 3 × 48 × W 个小端 float32 数，按 BGR 分平面，范围为 [-1, 1]。只在收线后的渔获确认阶段读取鱼名。移动端回放一致不保证桌面长文本、数字和拜访码正确，切换桌面 OCR 前需单独验证。
