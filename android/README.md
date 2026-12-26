@@ -9,11 +9,11 @@
 3. 点击「开始巡逻」。应用切回游戏后会沿同一方向持续钓鱼，没有时间、竿数或补给次数上限。体力耗尽时会自动消耗已装备的快捷食物，请事先确认快捷栏。不会购买食物。
 4. 切出游戏即可停止后续操作，必要时回到游戏手动收竿。回到 MaaPetit 查看上次结果。
 
-沿岸移动时，程序会停步复核鱼影，朝向目标后抛竿，等咬钩、收线、读鱼名，再去下一处。没有可靠证据的渔获不记入鱼名列表。等咬钩超时后，如果仍能连续看到放线图标，程序会尝试收回鱼线。确认恢复空闲后，附近仍有鱼影时可以原地补抛一次。无法确认鱼竿状态、连续丢失海岸或受阻无法恢复时会停止。巡逻面向已解锁整圈海岸的岛屿，遇到码头会向陆地方向偏移，受阻时尝试向前绕开，再次受阻就停止。
+沿岸移动时，程序会边走边复核鱼影，在岸边靠近目标并转向。遇到可见的弯道会尝试一边推摇杆一边转镜头。抛竿时根据鱼影位置和上一笔拖动的反馈修正准星，等咬钩、收线、读鱼名，再去下一处。没有可靠证据的渔获不记入鱼名列表。等咬钩超时后，如果仍能连续看到放线图标，程序会尝试收回鱼线。确认恢复空闲后，附近仍有鱼影时可以原地补抛一次。无法确认鱼竿状态、连续丢失海岸或受阻无法恢复时会停止。巡逻面向已解锁整圈海岸的岛屿，遇到码头会向陆地方向偏移，受阻时尝试向前绕开，再次受阻就停止。
 
 体力显示为零时，程序会连续确认两次再点击快捷食物，等待鱼竿就绪。没有恢复就停止。一次补给后，至少要再次检测到咬钩才允许下一次补给。结果中的补给次数按点击请求计，实际消耗请以背包为准。
 
-手机通过 Shizuku 启动调试包中的 [CoastalRun](src/debug/java/org/maapetit/agent/CoastalRun.java)。系统启动测试时会重启 MaaPetit 进程，花田演练中未保存的进度会丢失。截图、ONNX 推理、Rust 决策、触控和鱼名识别都在手机内完成。常规运行只在本地保存上次结果文字。获得提示中同一图鉴鱼名至少出现两帧才算确认，多个鱼名同时满足条件时保留待确认状态。英文名称使用桌面端的 `ENGLISH_FISH_ALIASES` 换算为中文图鉴名。小鱼可能没有卷线轮动画。
+手机通过 Shizuku 启动调试包中的 [CoastalRun](src/debug/java/org/maapetit/agent/CoastalRun.java)。系统启动测试时会重启 MaaPetit 进程，花田演练中未保存的进度会丢失。截图、模型推理、Rust 决策、触控和鱼名识别都在手机内完成。常规运行只在本地保存上次结果文字。获得提示中同一图鉴鱼名至少出现两帧才算确认，多个鱼名同时满足条件时保留待确认状态。英文名称使用桌面端的 `ENGLISH_FISH_ALIASES` 换算为中文图鉴名。小鱼可能没有卷线轮动画。
 
 巡逻结果分开统计尝试、咬钩和确认渔获。开始瞄准就计一次尝试，检测到咬钩并开始提竿才计一次咬钩。咬钩后跑鱼或没读到鱼名，都不会增加确认数。切出游戏触发正常中断时，回到 MaaPetit 可以看到已经确认的鱼获。强行结束进程可能来不及写入结果。
 
@@ -46,11 +46,32 @@ adb shell am instrument -w -e mode patrol $runner
 
 命令行的 `-e mode patrol` 默认用于短测，最多 3 竿、180 秒，不补给。加 `-e route island` 走首页的单向环岛路线，默认持续巡逻并自动补给。命令行做环岛计时测试时可以额外传 `-e seconds 3600`，到期后完成已开始的单竿，不再抛新竿。环岛模式不接受 `casts` 或 `meals`。不指定路线的短测可选参数为 `-e casts 12`、`-e seconds 720`、`-e meals 1`，分别设置尝试次数、时间和快捷食物上限。时间按秒传入，范围为 1 到 720。省略 `meals` 关闭补给。显式传入的参数必须是正整数。建议先在游戏前台跑不带参数的巡逻，确认当前布局匹配。
 
-要单独测试路线，可运行 `adb shell am instrument -w -e mode survey -e seconds 30 $runner`。这会实际移动角色和转动镜头，需要装备鱼竿，允许零体力，沿用巡逻的受阻处理。必须指定 1 到 720 秒，不接受 `casts` 和 `meals`，不会抛竿或补给，不覆盖上次钓鱼报告。
+要单独测试路线，可运行 `adb shell am instrument -w -e mode survey -e seconds 30 $runner`。这会实际移动角色和转动镜头，需要装备鱼竿，允许零体力，走与环岛钓鱼相同的路线，绕过码头。必须指定 1 到 720 秒，不接受 `casts` 和 `meals`，不会抛竿或补给，不覆盖上次钓鱼报告。
 
 调试巡逻路径时，`-e traceShore yes` 会把分割结果写到测试日志的 `shoreMs` 行。第一项为启动后的毫秒数，第二项依次做 Base64 解码和 zlib 解压即可得到 320×192 单字节标签，0 为陆地，1 为海水，2 为码头。持续移动时每 250 毫秒最多采一次，转向或停步时保留当帧。默认关闭。
 
 单竿或巡逻命令加 `-e evidence yes` 会在核对渔获时保存获得提示的局部拼图。每次保存会覆盖上一张。输出出现 `cache/coastal.png` 后，可以用 `adb exec-out run-as org.maapetit.flower.preview cat cache/coastal.png > result.png` 取回，Windows 使用 PowerShell 7.4 或更高版本以保留二进制数据。旧缓存可能在下次成功写入前保留。用 `-e evidence series` 可以将这一轮前 12 次的提示分别保存到 `cache/coastal-1.png` 至 `cache/coastal-12.png`。只取本轮日志中实际出现的文件。默认不存图。
+
+### 排查空竿和移动停顿
+
+仅在需要现场时给巡逻或路线测试加 `-e incidents yes`。下面的环岛测试会操作游戏并消耗体力，体力用尽会使用已装备的快捷食物。只测行走可换成 `-e mode survey -e seconds 180`，去掉 `-e route island`。
+
+```powershell
+adb shell am instrument -w -e mode patrol -e route island -e seconds 180 -e incidents yes -e timings yes $runner
+adb shell run-as org.maapetit.flower.preview ls -lt cache/coastal-trace
+adb exec-out run-as org.maapetit.flower.preview cat cache/coastal-trace/event-0.zip > event-0.zip
+tar -xOf event-0.zip outcome.txt
+tar -xOf event-0.zip aim.txt
+```
+
+取回时用 PowerShell 7.4 或更新版本，并把 `event-0.zip` 换成需要的文件。事件跨多次巡逻滚动保留。日志中 `traceSamples` 行的 `started` 对应归档的 `started.txt`，按它区分新旧现场。缓存可能被系统清理。
+
+- 没咬钩就收回、游戏取消了这一竿或未能确认渔获时会留现场。第一份收线结果和每第 20 份结果也留作对照。最后一段存为 `end.zip`。常规启动和未加参数的命令不留图。
+- 每份最多 24 张 320×144 缩略图，遮盖右下角 UID。序号对应 `frames.txt`。带海岸识别的帧有同名 `.mask`，收线事件可能有局部文字拼图 `toast.png`。只测路线时采样分布在整段路上。
+- `aim.txt` 独立保留最近一竿最多 64 次瞄准观测。每行含相对启动的毫秒数、动作、鱼影和准星。框在 1280×720 视口内，缩略图位置为 `(32 + x / 5, y / 5)`。拖动终点 `dragTo` 为 2400×1080 的实际触控坐标。判断上一指令是否生效时，先从 `heldMs` 减掉画面交付后经过的 `ageMs`。
+- 不另行截图。两组预分配的缩略图和标签缓冲合计 11.25 MiB，另有文字拼图、索引与编码临时内存。写盘线程忙时跳过归档，统计见 `skipped` 和 `failed`。8 个事件、1 个结束现场、1 个写入中的文件各限 2 MiB，总计最多 20 MiB。另行开启的提示图和重定向的测试日志不在此限。
+
+`-e timings yes` 在瞄准时输出每帧取图至决策的 `aimUs`，以及找鱼 `fishUs`、找准星 `finderUs` 和分类 `labelUs`。开启并行时，鱼影和准星读取同一帧的两份缓冲，耗时有重叠。比较两条路径可在无损回放中分别传 `-e all yes -e parallel yes` 和 `-e all yes -e parallel no`，同时核对框、状态和得分。瞄准时仍使用完整鱼影模型。
 
 ### 离线回放
 
@@ -151,9 +172,9 @@ gradle -p android assembleDebug "-PpetitModels=$models/fish"
 gradle -p android assembleDebug "-PpetitModels=$models/fish" "-PcoastModel=$models/coastal/coastal_seg.petit"
 ```
 
-第一行构建命令只切换鱼影，巡逻仍优先让 NNAPI 处理海岸。第二行同时让 CPU 运行海岸分割，便于在没有合适 NNAPI 驱动的设备上对照。可以单独用 `-PreticleModel=绝对路径/reticle_cls.petit` 指定已校准的准星分类器。未指定时继续用随仓库提供的 ONNX。手机上的调试 APK 仍保留渔获文字识别等所需的 ONNX Runtime。
+第一行构建命令只切换鱼影，巡逻仍优先让 NNAPI 处理海岸。第二行同时让 CPU 运行海岸分割，便于在没有合适 NNAPI 驱动的设备上对照。可以单独用 `-PreticleModel=绝对路径/reticle_cls.petit` 指定已校准的准星分类器。未指定时继续用随仓库提供的 ONNX。加上 `"-PrecModel=$models/ocr/rec.petit"` 可切换收竿后的鱼名识别。鱼影、岸线、准星和咬钩判断不调用文字识别。未切换到编译模型的环节仍可用 ONNX Runtime。
 
-- 启用编译版鱼影时，移动中才使用快速搜索，至少每隔 300 ms 重新运行完整检测。原地确认和瞄准都用完整模型。
+- 启用编译版鱼影时，移动中才使用快速搜索，至少每隔 300 ms 重新运行完整检测。在移动中复核目标、靠近和瞄准时都用完整模型。
 - 跑离线画面时用 `-e mode replay -e format png -e scan yes -e threads 3 -e shoreProvider auto -e search auto`。分别用 `full` 和 `fast` 固定检测分辨率。用 `-e operators yes` 另采算子耗时。用 `-e masks yes` 可导出逐帧的 320×192 分割类别。
 - 同一张图里，海岸与鱼影的推理可能并发。`scanUs` 从读位图开始到两路结果齐备，`shoreUs` 从 HUD 完成量到分割结束，包括视口变换和提交。`viewUs`、`submitUs` 单列这两段。各项存在重叠，不能相加得到总耗时。
 - 用无线调试长测时，让 `am instrument` 在手机端把标准输出重定向到自己的测试日志，结束后再取回。逐帧把日志送回电脑可能在网络不稳时阻塞巡逻。
