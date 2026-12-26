@@ -373,28 +373,27 @@ ACTIVITY_DAILY_TABS: tuple[str, ...] = (
 #   B: home fixed station (StarExpress / cooking / crafting / flower garden)
 #   C: NPC & Galactic Bazaar social
 #   D: open-world random collection / StarSea travel
-DAILY_MISSION_TIERS: dict[str, tuple[str, ...]] = {
-    "A": (
-        "好运转盘",
-        "种子购物",
-        "家具购置",
-        "积极靠岸",
-        "摄影达人",
-        "发型染色",
-        "生物出售",
-    ),
-    "B": (
-        "送货达人",
-        "送货生涯",
-        "烹饪佳肴",
-        "鱼的菜肴",
-        "海的佳肴",
-        "创想制造",
-        "盆景园艺",
-        "装饰家园",
-        "种植鲜花",
-        "鲜花收获",
-{name: tuple(labels) for name, labels in _labels["daily_mission_tiers"]}               return tier
+DAILY_MISSION_TIERS: dict[str, tuple[str, ...]] = {name: tuple(labels) for name, labels in _labels["daily_mission_tiers"]}
+
+# Route map from rotating daily mission title -> automated handler hint
+DAILY_MISSION_ROUTES: dict[str, str] = {
+    "好运转盘": "galactic_bazaar",
+    "积极靠岸": "daily_shop",
+    "摄影达人": "quick_photo",
+    "送货达人": "star_express",
+    "送货生涯": "star_express",
+    "种子购物": "crop_market",
+    "街乐果冻": "galactic_bazaar",
+}
+
+
+def classify_daily_mission(title: str) -> str | None:
+    """Return automation tier ('A'/'B'/'C'/'D') if title matches a known daily mission."""
+    normalized = normalize_zh_ocr(title)
+    for tier, names in DAILY_MISSION_TIERS.items():
+        for name in names:
+            if name in normalized:
+                return tier
     return None
 
 
