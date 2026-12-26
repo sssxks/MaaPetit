@@ -1,11 +1,13 @@
 use std::time::{Duration, Instant};
 
 use image::imageops::{resize, FilterType};
+use maapetit_account::FishingEvent;
 use petit_hud::DesktopFishing;
 use petit_task::{Pull, Reel, PULSE_MS, RELEASE_MS};
 
 use super::super::{
     input::{GameWindow, HeldMouse, Session},
+    journal::Journal,
     key::Button,
     template::Binary,
     vision::Frame,
@@ -135,6 +137,7 @@ pub(super) fn reel(
     session: &Session<'_>,
     window: &GameWindow,
     rod: &Rod,
+    mut journal: Option<&mut Journal>,
 ) -> Result<(), &'static str> {
     if session.stopping() {
         return Ok(());
@@ -143,6 +146,7 @@ pub(super) fn reel(
     let start = Instant::now();
     let mut changed = start;
     let mut lift = Lift::default();
+    let mut cast = false;
     while !session.stopping() && window.active() {
         let frame = session.capture().ok_or("收线截图失败")?;
         let hud = DesktopFishing::new(frame.bgr()).ok_or("收线时画面尺寸变化")?;
@@ -153,19 +157,39 @@ pub(super) fn reel(
         if session.stopping() || !window.active() {
             break;
         }
-        match lift.step(elapsed, held.is_some(), changed.elapsed(), idle, red) {
-            Step::Finish => return Ok(()),
-            Step::Timeout => return Err("收线超时，已松开左键"),
+        let previous = lift.reel.tension().events();
+        let step = lift.step(elapsed, held.is_some(), changed.elapsed(), idle, red);
+        match step {
             Step::Hold if held.is_none() => {
                 held = Some(press(window)?);
                 changed = Instant::now();
             }
-            Step::Rest if held.is_some() => {
+            Step::Rest | Step::Finish | Step::Timeout if held.is_some() => {
                 if !held.take().unwrap().release() {
                     return Err("松开鼠标失败");
                 }
                 changed = Instant::now();
             }
+            _ => {}
+        }
+        // The toast appears before the idle HUD returns. Release first when
+        // requested, then inspect the capture without extending a red pull.
+        if let Some(log) = journal.as_deref_mut() {
+            if !cast {
+                log.fishing(&frame, FishingEvent::Cast)?;
+                cast = true;
+            }
+            if lift.reel.tension().events() > previous {
+                log.fishing(&frame, FishingEvent::RedPause)?;
+            }
+            log.observe(&frame)?;
+            if step == Step::Timeout {
+                log.fishing(&frame, FishingEvent::Timeout)?;
+            }
+        }
+        match step {
+            Step::Finish => return Ok(()),
+            Step::Timeout => return Err("收线超时，已松开左键"),
             _ => {}
         }
         if !session.wait(Duration::from_millis(12)) {
@@ -223,5 +247,10 @@ mod tests {
         assert_eq!(step(1350, false, 45, true, false), Step::Rest);
         assert_eq!(step(1400, false, 95, true, false), Step::Finish);
         assert_eq!(step(45000, true, 1000, false, false), Step::Timeout);
+        assert_eq!(
+            lift.reel.tension().events(),
+            1,
+            "red pulses belong to the same episode"
+        );
     }
 }

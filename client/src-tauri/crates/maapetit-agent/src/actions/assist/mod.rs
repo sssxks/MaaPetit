@@ -13,7 +13,7 @@ use maa_framework::{context::Context, custom::ActionArgs};
 use serde::Deserialize;
 use std::time::{Duration, Instant};
 
-use super::{color_template as template, input, key, message};
+use super::{color_template as template, input, journal::Journal, key, message};
 pub(super) use food::exhaustion;
 
 pub(super) fn left_pressed() -> bool {
@@ -60,18 +60,26 @@ impl Walk {
 }
 
 pub(super) fn run(context: &Context, args: &ActionArgs<'_>) -> bool {
-    input::run(context, |session| match monitor(session) {
-        Ok(()) => true,
-        Err(error) => {
-            if !session.stopping() {
-                message::notify(context, args.node_name, error);
+    let record = enabled(context, "MaaPetit_Assist_HarvestStats");
+    input::run(context, |session| {
+        match Journal::scope(session, "assist", record, |journal| {
+            monitor(session, record.then_some(journal)).map(|()| "辅助结束")
+        }) {
+            Ok(_) => true,
+            Err(error) => {
+                if !session.stopping() {
+                    message::notify(context, args.node_name, error);
+                }
+                false
             }
-            false
         }
     })
 }
 
-fn monitor(session: &input::Session<'_>) -> Result<(), &'static str> {
+fn monitor(
+    session: &input::Session<'_>,
+    mut journal: Option<&mut Journal>,
+) -> Result<(), &'static str> {
     let context = session.context;
     let talk = enabled(context, "MaaPetit_Assist_Dialogue");
     let eat = enabled(context, "MaaPetit_Assist_AutoEat");
@@ -100,6 +108,7 @@ fn monitor(session: &input::Session<'_>) -> Result<(), &'static str> {
         cooking,
         crafting,
         remind,
+        journal.is_some(),
     ]
     .contains(&true)
     {
@@ -150,6 +159,10 @@ fn monitor(session: &input::Session<'_>) -> Result<(), &'static str> {
         if (frame.width(), frame.height()) != (1280, 720) {
             return Err("常驻辅助需要 1280×720 的识别画面。");
         }
+        // Read a catch dialogue before an enabled advance can dismiss it.
+        if let Some(log) = journal.as_deref_mut() {
+            log.observe(&frame)?;
+        }
         // After an input, discard this frame before dispatching another assist.
         let occupied =
             fertilizer.tick(session, &frame, capture_started)? || dialogue.tick(session, &frame)?;
@@ -176,7 +189,7 @@ fn monitor(session: &input::Session<'_>) -> Result<(), &'static str> {
         }
         if let Some(rod) = &rod {
             if rod.hooked(&frame) {
-                fishing::reel(session, &window, rod)?;
+                fishing::reel(session, &window, rod, journal.as_deref_mut())?;
                 walk = Walk::default();
                 latch.observe(None);
                 if !session.wait(Duration::from_millis(700)) {
