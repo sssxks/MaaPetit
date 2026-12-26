@@ -30,7 +30,7 @@ public final class CatchReader implements AutoCloseable {
     private final OrtSession session;
     private final String inputName;
     interface Agent extends Library {
-        Pointer maapetit_catch_new_v1(byte[] names, int namesLen, byte[] keys, int keysLen);
+        Pointer maapetit_catch_builtin_v1(byte[] keys, int keysLen);
         int maapetit_catch_bounds_v1(int[] band, int count, int[] bounds);
         int maapetit_catch_recognize_v1(Pointer model, Pointer reader, int[] pixels, int count, int width);
         void maapetit_catch_reset_v1(Pointer reader);
@@ -57,9 +57,8 @@ public final class CatchReader implements AutoCloseable {
     }
 
     CatchReader(AssetManager assets, String profile) throws IOException, OrtException {
-        byte[] names = asset(assets, "fish_names.txt");
         byte[] keys = asset(assets, "keys.txt");
-        reader = API.maapetit_catch_new_v1(names, names.length, keys, keys.length);
+        reader = API.maapetit_catch_builtin_v1(keys, keys.length);
         if (reader == null) throw new IOException("Invalid catch OCR assets");
         try {
             if (BuildConfig.PETIT_REC) {
