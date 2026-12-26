@@ -1,5 +1,8 @@
 //! Mouse counts per reference pixel. Keep the two axes independent:
 //! vertical travel can be clipped even when horizontal travel is clean.
+mod center;
+
+pub use center::{CenterNudge, CenterTarget, Centering};
 use std::num::NonZeroU32;
 
 /// Round cumulative positions to even so the chunks sum to the exact move.
