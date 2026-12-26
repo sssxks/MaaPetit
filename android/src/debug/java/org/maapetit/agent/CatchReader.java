@@ -26,11 +26,13 @@ public final class CatchReader implements AutoCloseable {
     static final int WIDTH = 416;
     private static final int ROW = 90;
     private static final int OCR_HEIGHT = 48, MAX_WIDTH = WIDTH * 2;
+    private final NativeModel compiled;
     private final OrtSession session;
     private final String inputName;
     interface Agent extends Library {
         Pointer maapetit_catch_new_v1(byte[] names, int namesLen, byte[] keys, int keysLen);
         int maapetit_catch_bounds_v1(int[] band, int count, int[] bounds);
+        int maapetit_catch_recognize_v1(Pointer model, Pointer reader, int[] pixels, int count, int width);
         void maapetit_catch_reset_v1(Pointer reader);
         int maapetit_catch_vote_v1(Pointer reader, FloatBuffer scores, int count, int classes, int width);
         Pointer maapetit_catch_result_v1(Pointer reader);
@@ -46,18 +48,33 @@ public final class CatchReader implements AutoCloseable {
     private final Paint filter = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Rect source = new Rect(), target = new Rect();
     private final int[] pixels = new int[MAX_WIDTH * OCR_HEIGHT];
-    private final FloatBuffer input = ByteBuffer.allocateDirect(3 * pixels.length * Float.BYTES)
-            .order(ByteOrder.nativeOrder()).asFloatBuffer();
+    private final FloatBuffer input;
     private boolean closed;
 
     public CatchReader(AssetManager assets) throws IOException, OrtException {
+        this(assets, null);
+    }
+
+    CatchReader(AssetManager assets, String profile) throws IOException, OrtException {
         byte[] names = asset(assets, "fish_names.txt");
         byte[] keys = asset(assets, "keys.txt");
         reader = API.maapetit_catch_new_v1(names, names.length, keys, keys.length);
         if (reader == null) throw new IOException("Invalid catch OCR assets");
-        try (OrtSession.SessionOptions options = new OrtSession.SessionOptions()) {
-            session = OrtEnvironment.getEnvironment().createSession(asset(assets, "rec.onnx"), options);
-            inputName = session.getInputNames().iterator().next();
+        try {
+            if (BuildConfig.PETIT_REC) {
+                session = null;
+                inputName = null;
+                input = null;
+                compiled = new NativeModel(asset(assets, "rec.petit"), NativeModel.TEXT_LINE, 3, profile);
+            } else {
+                compiled = null;
+                input = ByteBuffer.allocateDirect(3 * pixels.length * Float.BYTES)
+                        .order(ByteOrder.nativeOrder()).asFloatBuffer();
+                try (OrtSession.SessionOptions options = new OrtSession.SessionOptions()) {
+                    session = OrtEnvironment.getEnvironment().createSession(asset(assets, "rec.onnx"), options);
+                    inputName = session.getInputNames().iterator().next();
+                }
+            }
         } catch (IOException | OrtException | RuntimeException | Error failure) {
             API.maapetit_catch_free_v1(reader);
             throw failure;
@@ -99,6 +116,10 @@ public final class CatchReader implements AutoCloseable {
         target.set(0, 0, width, OCR_HEIGHT);
         canvas.drawBitmap(sheet, source, target, filter);
         scaled.getPixels(pixels, 0, width, 0, 0, width, OCR_HEIGHT);
+        if (compiled != null) {
+            return conflict(API.maapetit_catch_recognize_v1(compiled.handle(), reader,
+                    pixels, width * OCR_HEIGHT, source.width()));
+        }
         // PaddleOCR expects planar BGR in [-1, 1].
         input.clear();
         for (int shift = 0; shift <= 16; shift += 8) {
@@ -111,12 +132,19 @@ public final class CatchReader implements AutoCloseable {
              OrtSession.Result result = session.run(Collections.singletonMap(inputName, tensor))) {
             OnnxTensor output = (OnnxTensor) result.get(0);
             FloatBuffer scores = directScores(output.getFloatBuffer());
-            int status = API.maapetit_catch_vote_v1(reader, scores, scores.remaining(),
-                    Math.toIntExact(output.getInfo().getShape()[2]), source.width());
-            if (status == -2) throw new IllegalStateException("OCR keys do not match rec.onnx");
-            if (status < 0) throw new IllegalStateException("Invalid catch OCR scores");
-            return status == 1;
+            return conflict(API.maapetit_catch_vote_v1(reader, scores, scores.remaining(),
+                    Math.toIntExact(output.getInfo().getShape()[2]), source.width()));
         }
+    }
+
+    private static boolean conflict(int status) {
+        if (status == -2) throw new IllegalStateException("OCR keys do not match recognizer");
+        if (status < 0) throw new IllegalStateException("Invalid catch OCR scores");
+        return status == 1;
+    }
+
+    String finishProfile() throws IOException {
+        return compiled.finishProfile();
     }
 
     // JNA borrows a direct buffer for the call. Slice so its base is the
@@ -139,6 +167,7 @@ public final class CatchReader implements AutoCloseable {
         closed = true;
         API.maapetit_catch_free_v1(reader);
         scaled.recycle();
-        session.close();
+        if (compiled != null) compiled.close();
+        if (session != null) session.close();
     }
 }

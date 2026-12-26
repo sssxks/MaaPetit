@@ -396,16 +396,24 @@ public final class CoastalRun extends Instrumentation {
         File[] files = dir.listFiles((d, name) -> name.endsWith(".png") && !name.endsWith(".frame.png"));
         if (files == null || files.length == 0) throw new IllegalArgumentException("Missing toast sheets");
         Arrays.sort(files);
-        try (CatchReader reader = new CatchReader(getTargetContext().getAssets())) {
+        boolean timings = "yes".equals(args.getString("timings"));
+        String profile = BuildConfig.PETIT_REC && "yes".equals(args.getString("operators"))
+                ? new File(getTargetContext().getCacheDir(), "rec").getAbsolutePath() : null;
+        try (var reader = new CatchReader(getTargetContext().getAssets(), profile)) {
             for (File file : files) {
                 Bitmap image = BitmapFactory.decodeFile(file.getAbsolutePath());
                 if (image == null) throw new IllegalArgumentException(file.getName());
                 try {
-                    report(file.getName() + " catch=" + reader.read(image));
+                    long start = SystemClock.elapsedRealtimeNanos();
+                    String name = reader.read(image);
+                    long elapsed = SystemClock.elapsedRealtimeNanos() - start;
+                    report(file.getName() + " catch=" + name);
+                    if (timings) report("ocrUs=" + elapsed / 1000);
                 } finally {
                     image.recycle();
                 }
             }
+            if (profile != null) report("profile=" + reader.finishProfile());
         }
         return files.length + " sheets";
     }
