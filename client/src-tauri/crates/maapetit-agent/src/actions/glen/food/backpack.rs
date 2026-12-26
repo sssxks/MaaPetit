@@ -81,23 +81,59 @@ impl Page {
 }
 
 impl Shop<'_> {
-    fn scroll_food(&self, ticks: i32) -> Result<Page> {
-        self.wheel(1035, 420, ticks)?;
-        // Keep hover enlargement out of the overlap fingerprints.
-        self.pause(95)?;
-        self.hover(863, 420)?;
-        self.pause(310)?;
-        let mut last = Vec::new();
-        let frame = self.until(
-            |f| {
-                let fresh = grid::fingerprint(f.pixels(), [884, 55, 292, 570]);
-                let stable = grid::similar(&last, &fresh, 0.9);
-                last = fresh;
-                stable && f.consumables() && !f.menu()
-            },
-            "背包尚未稳定",
-        )?;
-        Page::read(&frame)
+    // glenn_food.scroll_grid: a pair of identical frames before any
+    // movement is not proof that the list reached its edge.
+    fn scroll_food(&self, initial: &[u8], ticks: i32) -> Result<(Page, bool)> {
+        for _ in 0..2 {
+            self.wheel(1035, 350, ticks)?;
+            let mut previous = initial.to_vec();
+            let mut moving = false;
+            let mut bounced = false;
+            let mut stable = 0;
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(1200) {
+                self.session.foreground().ok_or(INTERRUPTED)?;
+                let frame = self.capture()?;
+                let current = grid::fingerprint(frame.pixels(), [884, 55, 292, 570]);
+                moving |= !grid::similar(initial, &current, 3.);
+                let band = if ticks > 0 {
+                    [907, 68, 260, 69]
+                } else {
+                    [907, 548, 260, 67]
+                };
+                let (min, max) = patch(frame.pixels(), band)
+                    .fold((255u8, 0u8), |(lo, hi), [_, g, _]| (lo.min(g), hi.max(g)));
+                let blank = min > 190 && max - min < 5;
+                bounced |= moving && blank;
+                if moving && grid::similar(&previous, &current, 1.) {
+                    stable += 1;
+                    if stable >= 2 && frame.consumables() && !frame.menu() {
+                        if let Ok(page) = Page::read(&frame) {
+                            let first = page.slots[0].y;
+                            if ticks < 0 || first <= 150 {
+                                let edge = if ticks > 0 {
+                                    first <= 115
+                                } else {
+                                    page.slots.last().unwrap().y >= 585
+                                };
+                                return Ok((page, bounced && edge && !blank));
+                            }
+                        }
+                    }
+                } else {
+                    stable = 0
+                }
+                previous = current;
+            }
+            if moving {
+                return Err("背包滚动未稳定");
+            }
+            let page = Page::read(&self.capture()?)?;
+            if page.slots.last().unwrap().y < 540 && grid::similar(initial, &page.image, 3.) {
+                return Ok((page, true));
+            }
+        }
+        Err("未能确认背包滚动")
     }
     fn filter_food(&self) -> Result<Page> {
         if !self.capture()?.consumables() {
@@ -135,14 +171,16 @@ impl Shop<'_> {
         )?;
         self.click(948, y.ok_or("筛选位置不明")? as usize)?;
         self.until(|f| !f.menu() && f.consumables(), "筛选未关闭")?;
-        self.pause(225)?;
-        let mut old = Page::read(&self.capture()?)?;
-        for _ in 0..24 {
-            let next = self.scroll_food(10)?;
-            if grid::similar(&old.image, &next.image, 3.) && self.capture()?.empty() {
+        let mut old = grid::fingerprint(self.capture()?.pixels(), [884, 55, 292, 570]);
+        for _ in 0..20 {
+            let (next, top) = self.scroll_food(&old, 10)?;
+            if top || grid::similar(&old, &next.image, 3.) {
+                if !self.capture()?.empty() {
+                    return Err("待售列表未清空");
+                }
                 return Ok(next);
             }
-            old = next;
+            old = next.image;
         }
         Err("背包未回到顶部")
     }
@@ -208,7 +246,7 @@ impl DishInventory for Backpack<'_, '_> {
             if self.plan.is_none() && !self.shop.capture()?.empty() {
                 return Err("翻页前待售列表未清空");
             }
-            let next = self.shop.scroll_food(-5)?;
+            let (next, _) = self.shop.scroll_food(&self.page.image, -5)?;
             if grid::similar(&self.page.image, &next.image, 3.) {
                 return Ok(None);
             }
