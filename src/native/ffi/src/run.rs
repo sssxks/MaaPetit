@@ -197,6 +197,8 @@ fn encode(input: Input) -> [i32; 8] {
 /// # Safety
 /// Exclusive session and eight writable output integers. For a scan, supply
 /// immutable disjoint frame, mask and center buffers of the specified sizes.
+/// If the rod is unavailable and not held, the host can omit all three
+/// buffers (null pointers and zero lengths) and skip scene inference.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn maapetit_run_frame_v1(
     p: *mut Session,
@@ -219,6 +221,18 @@ pub unsafe extern "C" fn maapetit_run_frame_v1(
     let s = unsafe { &mut *p };
     let ready = flags & 1 != 0;
     let command = match s.request() {
+        Request::Scan
+            if !ready
+                && held == 0
+                && bytes == 0
+                && len == 0
+                && count == 0
+                && pixels.is_null()
+                && mask.is_null()
+                && centers.is_null() =>
+        {
+            s.scan(now, false, &[], &[], &[])
+        }
         Request::Scan => {
             if bytes != 1280 * 576 * 4
                 || len != 320 * 192
@@ -454,6 +468,29 @@ mod tests {
                 0
             );
             assert_eq!(maapetit_run_request_v1(run), 0);
+            // Just after OCR, the game can still display the line-out icon.
+            // No scene is needed to wait, but an available rod requires one.
+            for (flags, expected) in [(64, 0), (1, -1)] {
+                assert_eq!(
+                    maapetit_run_frame_v1(
+                        run,
+                        14120,
+                        flags,
+                        0,
+                        0,
+                        ptr::null(),
+                        0,
+                        ptr::null(),
+                        0,
+                        ptr::null(),
+                        0,
+                        out.as_mut_ptr()
+                    ),
+                    expected
+                );
+                assert_eq!(out[0], 0);
+                assert_eq!(maapetit_run_request_v1(run), 0);
+            }
             maapetit_run_interrupt_v1(run);
             assert_eq!(maapetit_run_request_v1(run), 5);
             let mut buf = [0; 256];

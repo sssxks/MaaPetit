@@ -326,11 +326,16 @@ public final class CoastalRun extends Instrumentation {
             long begin = SystemClock.elapsedRealtimeNanos();
             if (scan != null) {
                 flags = scan.core().hud();
-                var observation = models.scan(scan.core(), mask,
-                        moving && !task.tracking());
-                map = observation.mask();
-                fast = observation.fast();
-                scene = observation.detection();
+                // A scan without the gear selector only informs the task
+                // that the rod is unavailable (e.g. during landing).
+                if ((flags & CoastalCore.READY) != 0) {
+                    var observation = models.scan(scan.core(), mask, moving && !task.tracking());
+                    map = observation.mask();
+                    fast = observation.fast();
+                    scene = observation.detection();
+                } else {
+                    scene = null;
+                }
             } else {
                 Bitmap frame = game.frame();
                 if (request == NativeRun.Request.REEL) sheet.early(frame, game.now());
@@ -346,11 +351,11 @@ public final class CoastalRun extends Instrumentation {
             long age = aiming && game instanceof TouchGame live ? Math.max(0,
                     (SystemClock.elapsedRealtimeNanos() - live.timing().delivered()) / 1_000_000) : 0;
             var input = aiming ? task.aim(game, age, flags, scene)
-                    : task.frame(game, flags, scan != null ? scan.core().pixels() : null, map, scene);
+                    : task.frame(game, flags, map == null ? null : scan.core().pixels(), map, scene);
             if (scan != null) {
                 long end = SystemClock.elapsedRealtimeNanos();
                 if (!input.moving()) scans.stopMoving();
-                if (traceShore && (game.now() >= nextMask || !input.moving())) {
+                if (traceShore && map != null && (game.now() >= nextMask || !input.moving())) {
                     nextMask = game.now() + 250;
                     var bytes = new ByteArrayOutputStream();
                     try (var zip = new DeflaterOutputStream(bytes)) {
@@ -366,7 +371,7 @@ public final class CoastalRun extends Instrumentation {
                             " deliveredMs=" + (end-t.delivered())/1_000_000 +
                             " queuedMs=" + (begin-scan.read())/1_000_000 +
                             " prefetched=" + scan.prefetched() + " fast=" + fast +
-                            " tracking=" + task.tracking() + task.motion(input));
+                            " tracking=" + task.tracking() + task.motion(input) + (map == null ? " hudOnly=true" : ""));
                 }
             }
             long now = game.now();
