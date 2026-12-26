@@ -1,5 +1,7 @@
 //! Template matches may select a slot, never authorize opening it.
 mod item;
+#[cfg(test)]
+mod tests;
 use super::{changed, Command, Result, Screen, Ui, ESC};
 use item::{button, check_prompt, Kind, Options, GRID, OPEN, POSTCARD};
 
