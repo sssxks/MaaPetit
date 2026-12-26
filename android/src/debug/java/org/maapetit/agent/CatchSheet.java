@@ -54,6 +54,10 @@ final class CatchSheet implements AutoCloseable {
         return new Result(reader.read(image), ready);
     }
 
+    Bitmap snapshot() {
+        return image.copy(Bitmap.Config.ARGB_8888, false);
+    }
+
     void save(File path) throws IOException {
         try (FileOutputStream output = new FileOutputStream(path)) {
             if (!image.compress(Bitmap.CompressFormat.PNG, 100, output)) {

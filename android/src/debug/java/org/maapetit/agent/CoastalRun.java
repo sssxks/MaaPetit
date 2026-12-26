@@ -278,17 +278,23 @@ public final class CoastalRun extends Instrumentation {
         try (var task = new NativeRun(patrol, start); var sheet = new CatchSheet();
                 var scans = patrol != null && game instanceof TouchGame live
                         ? new ScanFrames(live, core, !live.streaming() && !"no".equals(args.getString("overlap"))) : null) {
-            try {
-                return execute(game, core, models, mask, scans, task, sheet, start);
+            var trace = scans != null && "yes".equals(args.getString("incidents"))
+                    ? new PatrolTrace(getTargetContext().getCacheDir()) : null;
+            try (trace) {
+                String result = execute(game, core, models, mask, scans, task, sheet, start, trace);
+                if (trace != null) trace.finished(result);
+                return result;
             } catch (TouchGame.LostFocus stopped) {
                 task.interrupt();
                 return task.result(patrol != null);
+            } finally {
+                if (trace != null) report(trace.stats());
             }
         }
     }
 
     private String execute(CastSession game, CoastalCore core, CoastalModels models, CoastMask mask,
-            ScanFrames scans, NativeRun task, CatchSheet sheet, long start) throws Exception {
+            ScanFrames scans, NativeRun task, CatchSheet sheet, long start, PatrolTrace trace) throws Exception {
         NativeRun.Input previous = null;
         NativeRun.Request lastRequest = null;
         int lastFlags = -1;
@@ -301,6 +307,7 @@ public final class CoastalRun extends Instrumentation {
             if (request == NativeRun.Request.DONE) return task.result(mask != null);
             if (request == NativeRun.Request.EVIDENCE) {
                 String name = readResult(game, sheet, ++samples, timings);
+                if (trace != null && name == null) trace.unconfirmed(sheet);
                 sheet.reset();
                 report((game.now()-start) + "ms EVIDENCE " + name);
                 task.dispatch(task.evidence(game.now(), name), game, core, null);
@@ -348,6 +355,10 @@ public final class CoastalRun extends Instrumentation {
                             " queuedMs=" + (begin-scan.read())/1_000_000 +
                             " prefetched=" + scan.prefetched() + " fast=" + fast + task.motion(input));
                 }
+            }
+            if (trace != null) {
+                trace.sample(game.now() - start, request, input, flags, task,
+                        (scan == null ? core : scan.core()).pixels(), map, scene);
             }
             if (input != previous || request != lastRequest || flags != lastFlags || scene != null) {
                 report((game.now()-start) + "ms " + request + " " + input + " flags=" + flags +
