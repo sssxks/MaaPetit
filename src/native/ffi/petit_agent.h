@@ -160,7 +160,9 @@ petit_run *maapetit_run_patrol_v2(uint64_t now, uint32_t casts, uint32_t seconds
 int32_t maapetit_run_request_v1(const petit_run *run);
 /* out[8] = input, settle_ms, from_x, from_y, to_x, to_y, duration_ms, hold_ms.
  * SCAN requires packed 1280x576 BGRA, 320x192 labels and up to 4096 (x,y)
- * center pairs in 1280x720. Other frame requests use only the HUD flags.
+ * center pairs in 1280x720. If READY is clear and held=0, all three
+ * buffers may be NULL with zero lengths. Other frame requests use only
+ * the HUD flags.
  * All buffers must be disjoint and remain valid until the call returns. */
 int32_t maapetit_run_frame_v1(petit_run *run, uint64_t now, uint32_t flags,
     uint32_t held, uint64_t since_input_ms, const uint8_t *pixels, uint32_t bytes,
