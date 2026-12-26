@@ -29,6 +29,33 @@ enum State {
 struct Rest {
     center: [usize; 2],
     area: usize,
+    tint: Tint,
+}
+
+#[derive(Clone, Copy)]
+enum Tint {
+    Orange,
+    Rose,
+}
+
+impl Tint {
+    fn matches(self, b: u8, g: u8, r: u8) -> bool {
+        match self {
+            Self::Orange => {
+                r >= 145 && g >= 62 && r.saturating_sub(g) >= 36 && r.saturating_sub(b) > 58
+            }
+            // In the blue light before sunrise, blue slightly exceeds
+            // green on the float. Pale line highlights stay near grey.
+            Self::Rose => {
+                (104..=210).contains(&r)
+                    && g >= 54
+                    && b >= g.saturating_sub(4)
+                    && b <= g.saturating_add(24)
+                    && r.saturating_sub(g) >= 26
+                    && r.saturating_sub(b) >= 16
+            }
+        }
+    }
 }
 
 impl Bobber {
@@ -80,7 +107,7 @@ impl Bobber {
             }
             State::Settling(rest, since) => {
                 let age = ms.saturating_sub(since);
-                if age > 300 || !patch(frame, rest.center, 16).stable(rest) {
+                if age > 300 || !patch(frame, rest.center, 16, rest.tint).stable(rest) {
                     self.state = State::Seeking;
                 } else if age >= 140 {
                     self.state = State::Watching(rest, None);
@@ -89,7 +116,7 @@ impl Bobber {
                 Dip::Unlocated
             }
             State::Watching(rest, ref mut candidate) => {
-                let sample = patch(frame, rest.center, 16);
+                let sample = patch(frame, rest.center, 16, rest.tint);
                 // Fish can obscure the float almost completely. Accept disappearance
                 // only with a local wake. A lone bright wave cannot trigger a dip.
                 let down = sample.area >= 6 && sample.y_sum >= (rest.center[1] + 3) * sample.area;
@@ -131,12 +158,12 @@ impl Patch {
     }
 }
 
-fn patch(frame: &[Pixel], [cx, cy]: [usize; 2], radius: usize) -> Patch {
+fn patch(frame: &[Pixel], [cx, cy]: [usize; 2], radius: usize, tint: Tint) -> Patch {
     let mut p = Patch::default();
     for y in cy.saturating_sub(radius)..=(cy + radius).min(HEIGHT - 1) {
         for x in cx.saturating_sub(radius)..=(cx + radius).min(WIDTH - 1) {
             let [b, g, r, _] = frame[y * WIDTH + x];
-            if r >= 145 && g >= 62 && r.saturating_sub(g) >= 36 && r.saturating_sub(b) > 58 {
+            if tint.matches(b, g, r) {
                 p.area += 1;
                 p.x_sum += x;
                 p.y_sum += y;
@@ -150,7 +177,15 @@ fn patch(frame: &[Pixel], [cx, cy]: [usize; 2], radius: usize) -> Patch {
 }
 
 fn locate(frame: &[Pixel], anchor: [usize; 2]) -> Option<Rest> {
-    let p = patch(frame, anchor, 64);
+    // Prefer the daylight response. Once settled, keep the same
+    // tint for both frames of the dip so illumination cannot switch it.
+    [Tint::Orange, Tint::Rose]
+        .into_iter()
+        .find_map(|tint| locate_tint(frame, anchor, tint))
+}
+
+fn locate_tint(frame: &[Pixel], anchor: [usize; 2], tint: Tint) -> Option<Rest> {
+    let p = patch(frame, anchor, 64, tint);
     if !(28..=120).contains(&p.area) {
         return None;
     }
@@ -158,14 +193,15 @@ fn locate(frame: &[Pixel], anchor: [usize; 2]) -> Option<Rest> {
         (p.x_sum + p.area / 2) / p.area,
         (p.y_sum + p.area / 2) / p.area,
     ];
-    // The orange top is compact, even when waves pass across the line.
-    let body = patch(frame, center, 8);
+    // The top of the float is compact, even when waves pass across the line.
+    let body = patch(frame, center, 8, tint);
     if body.area * 10 < p.area * 9 {
         return None;
     }
     Some(Rest {
         center,
         area: p.area,
+        tint,
     })
 }
 
@@ -204,6 +240,35 @@ mod tests {
             assert_eq!(tracker.observe(&dip, ms), Dip::Observed(2900));
             assert_eq!(tracker.rest(), Some([650., 366.25]));
         }
+    }
+
+    #[test]
+    fn dim_float_still_needs_a_compact_reference_and_a_confirmed_dip() {
+        let paint = |dy: usize, color| {
+            let mut pixels = float(dy);
+            for p in pixels.as_chunks_mut::<4>().0 {
+                if p[3] != 0 {
+                    *p = color;
+                }
+            }
+            pixels
+        };
+        let mut tracker = Bobber::new([640., 360.]).unwrap();
+        let rose = [111, 101, 139, 255];
+        let up = paint(0, rose);
+        let dip = paint(5, rose);
+        assert_eq!(
+            tracker.observe(&paint(0, [165, 175, 190, 255]), 1700),
+            Dip::Unlocated
+        );
+        assert_eq!(tracker.observe(&up, 1750), Dip::Unlocated);
+        assert_eq!(tracker.observe(&up, 1890), Dip::Watching);
+        // A second orange object below the reference is not a knock.
+        for t in [1990, 2030] {
+            assert_eq!(tracker.observe(&float(5), t), Dip::Watching);
+        }
+        assert_eq!(tracker.observe(&dip, 2110), Dip::Watching);
+        assert_eq!(tracker.observe(&dip, 2150), Dip::Observed(2110));
     }
 
     #[test]
