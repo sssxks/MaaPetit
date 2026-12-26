@@ -3,6 +3,7 @@ mod aim;
 mod approach;
 mod camera;
 
+pub use aim::AimFrame;
 use approach::{Approach, Step};
 use petit_hud::{Gesture, STICK, STICK_RADIUS, Terrain};
 use petit_task::{CastObservation, Command, Gear, PierEdge, Request, Run, Scan, Shore};

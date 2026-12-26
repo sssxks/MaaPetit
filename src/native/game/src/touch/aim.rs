@@ -1,8 +1,16 @@
 //! Feedback from a rod drag usually reaches the display one observation late.
 //! Use delivery times, not loop counts: changing detector speed changes the lag.
 use super::{Input, Session};
-use petit_hud::{Center, ROD_BUTTON, aim_offset, drag_offset};
+use petit_hud::{Center, Heading, ROD_BUTTON, aim_offset, drag_offset};
 use petit_task::{CastObservation, Command, Request};
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AimFrame<'a> {
+    pub hit: bool,
+    pub ring: Option<Center>,
+    pub fish: &'a [Center],
+    pub heading: Option<Heading>,
+}
 
 struct Drag {
     at: u64,
@@ -32,6 +40,8 @@ pub(super) struct Aim {
     opening: Option<(u64, f64)>,
     velocity: Center,
     pending: Option<Drag>,
+    last_heading: Option<(u64, Center, Heading)>,
+    corrected_tail: bool,
 }
 
 impl Default for Aim {
@@ -41,11 +51,37 @@ impl Default for Aim {
             opening: None,
             velocity: [0.; 2],
             pending: None,
+            last_heading: None,
+            corrected_tail: false,
         }
     }
 }
 
 impl Aim {
+    // Adjacent frames must agree on one nearby target. A school,
+    // occlusion or a turn invalidates the vote immediately.
+    fn direction(&mut self, at: u64, frame: &AimFrame<'_>) -> f64 {
+        let previous = self.last_heading.take();
+        let (&[center], Some(heading)) = (frame.fish, frame.heading) else {
+            return 0.;
+        };
+        self.last_heading = Some((at, center, heading));
+        let Some((t, old, prior)) = previous else {
+            return 0.;
+        };
+        if prior != heading
+            || !(15..=180).contains(&at.saturating_sub(t))
+            || (center[0] - old[0]).abs() > 64.
+            || (center[1] - old[1]).abs() > 64.
+        {
+            return 0.;
+        }
+        match heading {
+            Heading::Left => -1.,
+            Heading::Right => 1.,
+        }
+    }
+
     fn observe(
         &mut self,
         at: u64,
@@ -110,10 +146,16 @@ impl Aim {
         true
     }
 
-    fn adjust(&mut self, at: u64, age: u64, error: Center) -> Input {
+    fn adjust(&mut self, at: u64, age: u64, error: Center, direction: f64) -> Input {
         let lead = (age.min(120) + 150) as f64;
+        // Camera follow can briefly reverse apparent velocity. With two
+        // clear views of the head, put the bait a little ahead of it.
+        let mut lateral = (self.velocity[0] * lead).clamp(-32., 32.);
+        if direction != 0. {
+            lateral = direction * (lateral * direction).max(18.);
+        }
         let target = [
-            error[0] + (self.velocity[0] * lead).clamp(-32., 32.),
+            error[0] + lateral,
             error[1] + (self.velocity[1] * lead).clamp(-16., 16.),
         ];
         let point = drag_offset(self.point, target);
@@ -138,19 +180,15 @@ impl Aim {
 impl Session {
     /// Update the held rod from one timestamped game frame. A frame that
     /// predates the last correction must neither release nor spend a retry.
-    pub fn aim(
-        &mut self,
-        now: u64,
-        since: u64,
-        age: u64,
-        hit: bool,
-        ring: Option<Center>,
-        fish: &[Center],
-    ) -> Option<Input> {
+    pub fn aim(&mut self, now: u64, since: u64, age: u64, frame: AimFrame<'_>) -> Option<Input> {
         if !self.continuous || self.request() != Request::Aim {
             return None;
         }
         let at = now.saturating_sub(age);
+        let direction = self.aim.direction(at, &frame);
+        let AimFrame {
+            hit, ring, fish, ..
+        } = frame;
         let error = ring.and_then(|r| aim_offset(r, fish));
         if !self
             .aim
@@ -158,14 +196,21 @@ impl Session {
         {
             return Some(Input::Delay(0));
         }
+        // A solid ring can be behind a swimming fish. Allow one more
+        // correction in that case, without hunting on every solid frame.
+        let trailing =
+            hit && !self.aim.corrected_tail && error.is_some_and(|[x, _]| direction * x >= 16.);
         let obs = CastObservation {
-            hit,
+            hit: hit && !trailing,
             fish: !fish.is_empty(),
             ..Default::default()
         };
         let command = self.frame(now, obs, true, since, ring.is_some())?;
         match (command, error) {
-            (Command::Adjust, Some(error)) => Some(self.aim.adjust(at, age, error)),
+            (Command::Adjust, Some(error)) => {
+                self.aim.corrected_tail |= trailing;
+                Some(self.aim.adjust(at, age, error, direction))
+            }
             (Command::Adjust, None) => Some(Input::Delay(60)),
             _ => Some(self.input(command)),
         }
@@ -176,6 +221,15 @@ impl Session {
 mod tests {
     use super::*;
     use petit_task::{Mode, Run};
+
+    fn scene(hit: bool, ring: Option<Center>, fish: &[Center]) -> AimFrame<'_> {
+        AimFrame {
+            hit,
+            ring,
+            fish,
+            heading: None,
+        }
+    }
 
     fn held() -> Session {
         let mut s = Session::continuous(Run::new(Mode::Single, 0));
@@ -193,16 +247,31 @@ mod tests {
         // Empty cast at 53.6 s. The second frame still showed the old ring.
         let mut s = held();
         for (t, x) in [(292, 566.), (375, 555.)] {
-            s.aim(t, t, 70, false, None, &[[x, 200.]]).unwrap();
+            s.aim(t, t, 70, scene(false, None, &[[x, 200.]])).unwrap();
         }
-        let drag = s.aim(462, 462, 70, false, Some([652., 237.]), &[[542., 236.]]);
+        let drag = s.aim(
+            462,
+            462,
+            70,
+            scene(false, Some([652., 237.]), &[[542., 236.]]),
+        );
         assert!(matches!(drag, Some(Input::Drag([2025..=2060, _], _))));
         assert_eq!(
-            s.aim(599, 137, 70, false, Some([650., 259.]), &[[528., 260.]]),
+            s.aim(
+                599,
+                137,
+                70,
+                scene(false, Some([650., 259.]), &[[528., 260.]])
+            ),
             Some(Input::Delay(0))
         );
         assert_eq!(
-            s.aim(689, 227, 70, true, Some([564., 270.]), &[[559., 268.]]),
+            s.aim(
+                689,
+                227,
+                70,
+                scene(true, Some([564., 270.]), &[[559., 268.]])
+            ),
             Some(Input::Release)
         );
     }
@@ -210,19 +279,39 @@ mod tests {
     #[test]
     fn a_crossing_during_a_pending_drag_does_not_release_a_stale_hit() {
         let mut s = held();
-        let first = s.aim(463, 463, 70, false, Some([750., 247.]), &[[693., 204.]]);
+        let first = s.aim(
+            463,
+            463,
+            70,
+            scene(false, Some([750., 247.]), &[[693., 204.]]),
+        );
         assert!(matches!(first, Some(Input::Drag(..))));
         assert_eq!(
-            s.aim(606, 143, 70, false, Some([731., 276.]), &[[668., 218.]]),
+            s.aim(
+                606,
+                143,
+                70,
+                scene(false, Some([731., 276.]), &[[668., 218.]])
+            ),
             Some(Input::Delay(0))
         );
         // A transient hit can also be seen before the command reaches the game.
         assert_eq!(
-            s.aim(615, 152, 124, true, Some([731., 276.]), &[[731., 276.]]),
+            s.aim(
+                615,
+                152,
+                124,
+                scene(true, Some([731., 276.]), &[[731., 276.]])
+            ),
             Some(Input::Delay(0))
         );
         assert_eq!(
-            s.aim(743, 280, 70, true, Some([684., 266.]), &[[673., 228.]]),
+            s.aim(
+                743,
+                280,
+                70,
+                scene(true, Some([684., 266.]), &[[673., 228.]])
+            ),
             Some(Input::Release)
         );
     }
@@ -230,19 +319,120 @@ mod tests {
     #[test]
     fn release_an_incoming_solid_hit_without_waiting_for_camera_follow() {
         let mut s = held();
-        let first = s.aim(432, 432, 70, false, Some([550., 240.]), &[[620., 291.]]);
+        let first = s.aim(
+            432,
+            432,
+            70,
+            scene(false, Some([550., 240.]), &[[620., 291.]]),
+        );
         assert!(matches!(first, Some(Input::Drag(..))));
         assert_eq!(
-            s.aim(624, 182, 67, true, Some([592., 260.]), &[[620., 292.]]),
+            s.aim(
+                624,
+                182,
+                67,
+                scene(true, Some([592., 260.]), &[[620., 292.]])
+            ),
             Some(Input::Release)
         );
+    }
+
+    #[test]
+    fn right_facing_fish_during_leftward_camera_motion() {
+        let mut s = held();
+        for (t, x) in [(221, 704.), (286, 695.5)] {
+            let fish = [[x, 204.]];
+            s.aim(
+                t,
+                t,
+                40,
+                AimFrame {
+                    fish: &fish,
+                    heading: Some(Heading::Right),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        let frame = AimFrame {
+            fish: &[[688., 223.]],
+            heading: Some(Heading::Right),
+            ring: Some([748., 245.]),
+            hit: false,
+        };
+        // Raw velocity aimed left of the fish at 2087.
+        assert_eq!(
+            s.aim(346, 346, 41, frame),
+            Some(Input::Drag([2110, 777], 48))
+        );
+    }
+
+    #[test]
+    fn a_solid_ring_trailing_the_tail_only_extends_aim_once() {
+        let mut s = held();
+        let first = AimFrame {
+            fish: &[[587.5, 289.]],
+            heading: Some(Heading::Left),
+            ring: Some([625., 288.]),
+            hit: false,
+        };
+        assert!(matches!(s.aim(535, 535, 42, first), Some(Input::Drag(..))));
+        let pending = AimFrame {
+            fish: &[[593.5, 295.]],
+            ring: Some([641., 293.]),
+            ..first
+        };
+        assert_eq!(s.aim(675, 83, 35, pending), Some(Input::Delay(0)));
+        let hit = AimFrame {
+            fish: &[[588.5, 300.]],
+            ring: Some([619., 296.]),
+            hit: true,
+            ..first
+        };
+        assert!(matches!(
+            s.aim(716, 152, 29, hit),
+            Some(Input::Drag([2070..=2090, _], _))
+        ));
+        assert_eq!(s.aim(915, 172, 35, hit), Some(Input::Release));
+    }
+
+    #[test]
+    fn changed_or_unreliable_target_never_biases_a_solid_hit() {
+        for (t, x, heading) in [
+            (250, 588., Some(Heading::Left)),
+            (315, 510., Some(Heading::Left)),
+            (505, 588., Some(Heading::Left)),
+            (315, 588., Some(Heading::Right)),
+            (315, 588., None),
+        ] {
+            let mut s = held();
+            let fish = [[x, 300.]];
+            let first = AimFrame {
+                fish: &fish,
+                heading,
+                ..Default::default()
+            };
+            s.aim(250, 250, 30, first).unwrap();
+            let hit = AimFrame {
+                fish: &[[588., 300.]],
+                heading: Some(Heading::Left),
+                ring: Some([619., 296.]),
+                hit: true,
+            };
+            assert_eq!(s.aim(t, t, 30, hit), Some(Input::Release));
+        }
     }
 
     #[test]
     fn a_stalled_reticle_cannot_trap_a_held_rod() {
         let mut s = held();
         for t in (450..8000).step_by(200) {
-            if s.aim(t, 200, 40, false, Some([650., 235.]), &[[450., 230.]]) == Some(Input::Release)
+            if s.aim(
+                t,
+                200,
+                40,
+                scene(false, Some([650., 235.]), &[[450., 230.]]),
+            ) == Some(Input::Release)
             {
                 return;
             }

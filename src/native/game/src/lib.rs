@@ -9,4 +9,4 @@ pub use pc::steering::{
 };
 pub use pc::verification::{Escape, Verify};
 pub use pc::{Approach, Sightings};
-pub use touch::{Input, Session, input};
+pub use touch::{AimFrame, Input, Session, input};

@@ -9,8 +9,14 @@ extern "C" {
 enum petit_coastal_flag {
     PETIT_READY = 1, PETIT_BITE = 2, PETIT_REEL = 4, PETIT_RED = 8, PETIT_LINE_OUT = 64,
     /* Add these flags from the host's model inference before stepping. */
-    PETIT_FISH = 16, PETIT_HIT = 32, PETIT_RETICLE = 128
+    PETIT_FISH = 16, PETIT_HIT = 32, PETIT_RETICLE = 128,
+    /* Optional maapetit_run_aim_v1 hints for an isolated fish only. */
+    PETIT_FACING_LEFT = 256, PETIT_FACING_RIGHT = 512
 };
+/* Packed BGRA crop from the 1280x720 model view. Returns a direction flag
+ * or zero if ambiguous. Supply len = width * height * 4 readable bytes. */
+uint32_t maapetit_fish_heading_v1(const uint8_t *bgra, uint32_t len,
+                                 uint32_t width, uint32_t height);
 /* Solid reticle near a fish or occluded target. Supply count pairs of model coordinates. */
 int32_t maapetit_coastal_aligned_v1(double rx, double ry, const double *fish, uint32_t count);
 /* Solid reticle with count (center x, center y, width, height) tuples. */
@@ -170,6 +176,12 @@ int32_t maapetit_run_request_v1(const petit_run *run);
 int32_t maapetit_run_frame_v1(petit_run *run, uint64_t now, uint32_t flags,
     uint32_t held, uint64_t since_input_ms, const uint8_t *pixels, uint32_t bytes,
     const uint8_t *mask, uint32_t len, const float *centers, uint32_t count, int32_t out[8]);
+/* Live AIM while the rod is held. Supply count pairs of model coordinates.
+ * age_ms is time from frame delivery. Omit the direction flags unless a
+ * single fish is visible. The eight output integers use the frame layout. */
+int32_t maapetit_run_aim_v1(petit_run *run, uint64_t now, uint64_t since_input_ms,
+    uint64_t age_ms, uint32_t flags, double rx, double ry, const double *centers,
+    uint32_t count, int32_t out[8]);
 /* EVIDENCE: confirmed UTF-8 name up to 256 bytes or zero bytes if unconfirmed. */
 int32_t maapetit_run_landed_v1(petit_run *run, uint64_t now, const uint8_t *name,
     uint32_t len, int32_t out[8]);

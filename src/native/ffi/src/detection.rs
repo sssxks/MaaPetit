@@ -35,6 +35,32 @@ pub unsafe extern "C" fn maapetit_fish_boxes_v1(
     boxes.len() as i32
 }
 
+pub(crate) const FACING_LEFT: u32 = 256;
+pub(crate) const FACING_RIGHT: u32 = 512;
+
+/// Heading flags for one tightly cropped non-gold fish, zero if uncertain.
+///
+/// # Safety
+/// Supply at least len bytes of readable packed BGRA.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_fish_heading_v1(
+    bgra: *const u8,
+    len: u32,
+    width: u32,
+    height: u32,
+) -> u32 {
+    if bgra.is_null() || len > 1280 * 720 * 4 {
+        return 0;
+    }
+    // SAFETY: the caller supplies len bytes for the duration of this call.
+    let pixels = unsafe { slice::from_raw_parts(bgra, len as usize) };
+    match petit_hud::fish_heading(pixels, width as usize, height as usize) {
+        Some(petit_hud::Heading::Left) => FACING_LEFT,
+        Some(petit_hud::Heading::Right) => FACING_RIGHT,
+        None => 0,
+    }
+}
+
 /// Proposal and result use candidate state codes. Zero result rejects the
 /// proposal. Labels follow reticle_cls order. Invalid codes return -1.
 #[unsafe(no_mangle)]

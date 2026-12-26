@@ -1,5 +1,6 @@
 //! Drive a Rust coastal task from an external capture/input loop.
-use petit_game::{Input, Session};
+use crate::detection::{FACING_LEFT, FACING_RIGHT};
+use petit_game::{AimFrame, Input, Session};
 use petit_task::{CastAction, CastObservation, End, Mode, PatrolLimits, Request, Run};
 use std::{ptr, slice};
 
@@ -301,12 +302,7 @@ pub unsafe extern "C" fn maapetit_run_aim_v1(
     count: u32,
     out: *mut i32,
 ) -> i32 {
-    if p.is_null()
-        || out.is_null()
-        || flags > 255
-        || count > 4096
-        || (count != 0 && centers.is_null())
-    {
+    if p.is_null() || out.is_null() || count > 4096 || (count != 0 && centers.is_null()) {
         return -1;
     }
     let fish = if count == 0 {
@@ -315,10 +311,22 @@ pub unsafe extern "C" fn maapetit_run_aim_v1(
         // SAFETY: valid center pairs for this call, checked non-null above.
         unsafe { slice::from_raw_parts(centers.cast::<[f64; 2]>(), count as usize) }
     };
+    let heading = match flags & !0xff {
+        0 => None,
+        FACING_LEFT if count == 1 => Some(petit_hud::Heading::Left),
+        FACING_RIGHT if count == 1 => Some(petit_hud::Heading::Right),
+        _ => return -1,
+    };
     let ring = (flags & 128 != 0).then_some([rx, ry]);
     // SAFETY: caller holds the only live reference to this handle.
     let s = unsafe { &mut *p };
-    let Some(input) = s.aim(now, since, age, flags & 32 != 0, ring, fish) else {
+    let frame = AimFrame {
+        hit: flags & 32 != 0,
+        ring,
+        fish,
+        heading,
+    };
+    let Some(input) = s.aim(now, since, age, frame) else {
         return -1;
     };
     // SAFETY: caller supplies eight writable integers.
