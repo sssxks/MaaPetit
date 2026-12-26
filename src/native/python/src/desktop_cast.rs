@@ -1,3 +1,5 @@
+mod probe;
+
 use std::num::NonZeroU32;
 
 use petit_game::{
@@ -244,6 +246,10 @@ impl Control {
         .clamped(near, screen)
     }
 
+    fn probe(&self, sweep: ((f64, f64), f64, u8), ring: (f64, f64)) -> PyResult<(i32, i32)> {
+        Ok(self.0.probe(probe::phase(sweep)?, ring.into()).into())
+    }
+
     fn limits(&self, x: i32, y: i32) -> (i32, i32) {
         self.0.limits([x, y]).into()
     }
@@ -349,6 +355,7 @@ fn verified_center(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    probe::register(m)?;
     m.add_function(wrap_pyfunction!(verified_center, m)?)?;
     m.add_class::<Camera>()?;
     m.add_class::<Control>()?;
