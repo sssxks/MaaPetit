@@ -90,3 +90,5 @@ fn bundled_correlations_and_resize() {
     assert_eq!(cv.resize(&data, 5, 3, (5, 5), cv::AREA), data);
     assert_eq!(cv.ccorr(&[2.; 12], 2, &[3.; 3], 1, 3), vec![18.; 4]);
 }
+#[cfg(test)]
+mod replay;
