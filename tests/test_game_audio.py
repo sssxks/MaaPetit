@@ -1274,6 +1274,7 @@ class TestCompletionHandler(unittest.TestCase):
         for activation in pending:
             activation.finish()
             self.assertEqual(activation.remaining, 0)
+        self.assertFalse(activation.lifetime.alive())
 
     def test_reference_counting_and_interfaces(self) -> None:
         activation = self._pending()
@@ -1301,15 +1302,18 @@ class TestCompletionHandler(unittest.TestCase):
         activation.finish()
         self.assertEqual(activation.completed_hr, 0)
         self.assertEqual(activation.remaining, 0)
+        self.assertFalse(activation.lifetime.alive())
 
     def test_system_holding_a_reference_keeps_the_object(self) -> None:
         activation = self._pending()
         # Late completion is legal with a retained reference. Calling a freed
         # COM pointer after Release reaches zero would be undefined behavior.
+        self.assertTrue(activation.lifetime.alive())
         self.assertEqual(activation.params_pointer.contents.ProcessLoopbackParams.TargetProcessId, 4321)
         activation.finish()
         self.assertEqual(activation.completed_hr, 0)
         self.assertEqual(activation.remaining, 0)
+        self.assertFalse(activation.lifetime.alive())
 
 
 # ---------------------------------------------------------------- fake COM objects
@@ -1638,7 +1642,8 @@ class _Fixture:
             self.left.append(self.client.calls[-1:] == ["Stop"] and self.client.refs == 0
                              and not _handle_is_open(self.client.event))
 
-    def activate(self, path, iid, variant, handler):
+    def activate(self, path, iid, variant, handler, lifetime):
+        self.activation.lifetime = lifetime
         out = ctypes.c_void_p()
         hr = self.activation.function(ctypes.wstring_at(path), ctypes.cast(iid, ctypes.POINTER(GUID)),
                                       ctypes.cast(variant, ctypes.POINTER(_PropVariant)), handler,
@@ -1896,7 +1901,7 @@ class TestOpenProcessLoopback(unittest.TestCase):
         self.assertEqual(wave, [_WAVE_FORMAT_IEEE_FLOAT, 2, 48000, 32, 8, 384000])
         self.assertEqual(client.calls, ["SetEventHandle", "Start"])
         self.assertEqual((operation.refs, unknown.refs, client.refs, capture.refs), (0, 1, 1, 1))
-        self.assertTrue(_wait_for(lambda: activation.remaining in (0, 1)))
+        self.assertTrue(_wait_for(lambda: not activation.lifetime.alive()))
         stream.close()
         self.assertEqual((client.refs, capture.refs), (0, 0))
 
@@ -1906,7 +1911,7 @@ class TestOpenProcessLoopback(unittest.TestCase):
             self._open(activation)
         self.assertIn("0x80070005", str(ctx.exception))
         self.assertEqual(activation.operation.refs, 0)
-        self.assertTrue(_wait_for(lambda: activation.remaining in (0, 1)))
+        self.assertTrue(_wait_for(lambda: not activation.lifetime.alive()))
 
     def test_a_missing_audio_client_releases_the_unknown(self) -> None:
         unknown = _FakeUnknown(None)
@@ -1932,9 +1937,11 @@ class TestOpenProcessLoopback(unittest.TestCase):
         counter = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)
         self.assertEqual(activation._vtable_call(1, counter)(activation.handler), 2)
         self.assertEqual(activation._vtable_call(2, counter)(activation.handler), 1)
+        self.assertTrue(activation.lifetime.alive())
         self.assertEqual(activation.params_pointer.contents.ProcessLoopbackParams.TargetProcessId, 4321)
         activation.finish()  # completes late, then lets go
         self.assertEqual(activation.remaining, 0)
+        self.assertFalse(activation.lifetime.alive())
 
     def test_stop_interrupts_the_wait(self) -> None:
         stop = threading.Event()
@@ -1945,6 +1952,7 @@ class TestOpenProcessLoopback(unittest.TestCase):
         self.assertIn("stopped", str(ctx.exception))
         activation.finish()
         self.assertEqual(activation.remaining, 0)
+        self.assertFalse(activation.lifetime.alive())
 
     def test_older_windows_is_refused_before_activating(self) -> None:
         activation = _FakeActivation(_FakeOperation())

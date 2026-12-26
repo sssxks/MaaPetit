@@ -4,7 +4,19 @@ use windows::Win32::{
     Media::Audio::*,
     System::Com::{CLSCTX_ALL, StructuredStorage::PROPVARIANT},
 };
-use windows_core::{GUID, HRESULT, Interface, PCWSTR, Result};
+use windows_core::{GUID, HRESULT, Interface, PCWSTR, Result, Weak};
+
+// Keeps no strong reference. Tests may check final Release without ever
+// dereferencing a freed completion handler.
+#[pyclass]
+struct Lifetime(Weak<IActivateAudioInterfaceCompletionHandler>);
+
+#[pymethods]
+impl Lifetime {
+    fn alive(&self) -> bool {
+        self.0.upgrade().is_some()
+    }
+}
 
 thread_local! {
     static FIXTURE: RefCell<Option<Py<PyAny>>> = const { RefCell::new(None) };
@@ -36,6 +48,7 @@ pub(super) unsafe fn activate(
     variant: &PROPVARIANT,
     handler: &IActivateAudioInterfaceCompletionHandler,
 ) -> Result<IActivateAudioInterfaceAsyncOperation> {
+    let lifetime = Lifetime(handler.downgrade()?);
     let (hr, raw): (i32, usize) = fixture(|obj| {
         obj.call_method1(
             "activate",
@@ -44,6 +57,7 @@ pub(super) unsafe fn activate(
                 std::ptr::from_ref(iid) as usize,
                 std::ptr::from_ref(variant) as usize,
                 handler.as_raw() as usize,
+                lifetime,
             ),
         )
         .unwrap()

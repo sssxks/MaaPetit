@@ -17,6 +17,8 @@ pub use backend::{AudioApartment, Loopback, Packet, window_process_id};
 use pyo3::{exceptions::PyOSError, prelude::*};
 use std::{num::NonZeroU32, time::Duration};
 
+type Readout = (Vec<f64>, Option<f64>, f64, bool);
+
 // For individual packet and wait assertions only. End-to-end tests use
 // wasapi::register directly and never store a native stream in Python.
 #[pyclass(unsendable)]
@@ -50,7 +52,7 @@ impl Probe {
         )
     }
 
-    fn read(&mut self) -> PyResult<Option<(Vec<f64>, Option<f64>, f64, bool)>> {
+    fn read(&mut self) -> PyResult<Option<Readout>> {
         Ok(self
             .live()?
             .read()
