@@ -27,7 +27,8 @@ pub use detection::{
     Fish, FishOutput, Label, coastal_shadows, fish as detect_fish, reticle as classify_reticle,
 };
 pub use fishing::{
-    DesktopFishing, Observation as FishingObservation, exhausted, observe as observe_fishing,
+    DesktopFishing, HookSample, Observation as FishingObservation, exhausted,
+    observe as observe_fishing, observe_hook,
 };
 pub use flower::{
     BOTTOM_SHADE_Y, DRAG_BOTTOM, DRAG_SIDE, DRAG_TOP, DragArea, HEADER_BOTTOM, clear_of_controls,

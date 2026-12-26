@@ -20,6 +20,33 @@ pub struct Observation {
 
 /// Accepts tightly packed, top-down BGRA. Alpha is ignored.
 pub fn observe(bgra: &[u8]) -> Option<Observation> {
+    read(bgra, None)
+}
+
+/// Best partial match in the same pass that looks for the hook. Counts
+/// are diagnostic only. Neither a partial match nor a dip starts reeling.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct HookSample {
+    pub x: usize,
+    pub y: usize,
+    pub size: usize,
+    pub shank: usize,
+    pub background: usize,
+}
+
+impl HookSample {
+    pub fn score(self) -> usize {
+        self.shank.min(10) + self.background.min(8)
+    }
+}
+
+pub fn observe_hook(bgra: &[u8]) -> Option<(Observation, HookSample)> {
+    let mut best = HookSample::default();
+    let hud = read(bgra, Some(&mut best))?;
+    Some((hud, best))
+}
+
+fn read(bgra: &[u8], best: Option<&mut HookSample>) -> Option<Observation> {
     if bgra.len() != WIDTH * HEIGHT * 4 {
         return None;
     }
@@ -31,7 +58,7 @@ pub fn observe(bgra: &[u8]) -> Option<Observation> {
     let reel = wheel == Wheel::Visible;
     let ready = ready(pixels) || ready(shifted);
     Some(Observation {
-        bite: bite(pixels),
+        bite: hook(pixels, 32..528, &[20, 18, 16, 14, 12, 22], best),
         red: red_line(pixels),
         reel,
         ready,
@@ -159,7 +186,7 @@ impl<'a> DesktopFishing<'a> {
     }
 
     pub fn bite(&self) -> bool {
-        hook(self.0, 40..660, &[21, 20, 18, 16, 23, 25, 27, 15])
+        hook(self.0, 40..660, &[21, 20, 18, 16, 23, 25, 27, 15], None)
     }
 
     pub fn red_line(&self) -> bool {
@@ -167,11 +194,12 @@ impl<'a> DesktopFishing<'a> {
     }
 }
 
-fn bite(frame: &[Pixel]) -> bool {
-    hook(frame, 32..528, &[20, 18, 16, 14, 12, 22])
-}
-
-fn hook<const N: usize>(frame: &[[u8; N]], rows: std::ops::Range<usize>, sizes: &[usize]) -> bool {
+fn hook<const N: usize>(
+    frame: &[[u8; N]],
+    rows: std::ops::Range<usize>,
+    sizes: &[usize],
+    mut best: Option<&mut HookSample>,
+) -> bool {
     // Sample the eye, shank and bend of fishing/bite_icon.png, and the gold
     // negative space around them. Coordinates are relative to its 21 × 22 crop.
     const HOOK: [(usize, usize); 12] = [
@@ -214,11 +242,27 @@ fn hook<const N: usize>(frame: &[[u8; N]], rows: std::ops::Range<usize>, sizes: 
                 let sample = |(u, v): (usize, usize)| {
                     frame[origin + (v * size + 10) / 21 * WIDTH + (u * size + 10) / 21]
                 };
-                if bronze(sample((11, 2)))
-                    && gold(sample((18, 8)))
-                    && HOOK.iter().filter(|&&p| bronze(sample(p))).count() >= 10
-                    && GOLD.iter().filter(|&&p| gold(sample(p))).count() >= 8
-                {
+                if !bronze(sample((11, 2))) || !gold(sample((18, 8))) {
+                    continue;
+                }
+                let shank = HOOK.iter().filter(|&&p| bronze(sample(p))).count();
+                if shank < 6 || (shank < 10 && best.is_none()) {
+                    continue;
+                }
+                let background = GOLD.iter().filter(|&&p| gold(sample(p))).count();
+                if let Some(prior) = best.as_deref_mut() {
+                    let patch = HookSample {
+                        x,
+                        y,
+                        size,
+                        shank,
+                        background,
+                    };
+                    if patch.score() > prior.score() {
+                        *prior = patch;
+                    }
+                }
+                if shank >= 10 && background >= 8 {
                     return true;
                 }
             }
@@ -339,12 +383,54 @@ mod tests {
     }
 
     #[test]
+    fn a_partial_shank_is_only_diagnostic_until_the_full_hook_appears() {
+        let mut frame = vec![[0; 4]; WIDTH * HEIGHT];
+        for y in 128..148 {
+            frame[y * WIDTH + 632..y * WIDTH + 652].fill([65, 188, 229, 255]);
+        }
+        // Positions on a 20 px hook. Preserve the background across
+        // the two frames, changing only the bottom of the bend.
+        for (i, (x, y)) in [
+            (10, 2),
+            (13, 0),
+            (16, 3),
+            (13, 5),
+            (12, 8),
+            (12, 11),
+            (11, 15),
+            (10, 18),
+            (7, 18),
+            (4, 17),
+            (3, 14),
+            (5, 10),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            frame[(128 + y) * WIDTH + 632 + x] = [38, 95, 130, 255];
+            if i == 7 || i == 11 {
+                let raw = frame.as_flattened();
+                let (hud, patch) = observe_hook(raw).unwrap();
+                assert_eq!(Some(hud), observe(raw));
+                assert_eq!(hud.bite, i == 11);
+                assert_eq!(patch.score(), if i == 7 { 16 } else { 18 });
+                assert_eq!([patch.x, patch.y, patch.size], [632, 128, 20]);
+            }
+        }
+    }
+
+    #[test]
     fn gold_alone_is_not_a_hook() {
         let mut frame = vec![[0; 4]; WIDTH * HEIGHT];
         for y in 180..220 {
             frame[y * WIDTH + 660..y * WIDTH + 700].fill([105, 213, 243, 255]);
         }
-        assert!(!bite(&frame));
+        let pixels = frame.as_flattened();
+        assert!(!observe(pixels).unwrap().bite);
+        assert_eq!(
+            observe_hook(pixels),
+            observe(pixels).map(|h| (h, HookSample::default()))
+        );
     }
 }
 
