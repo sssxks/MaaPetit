@@ -65,7 +65,11 @@ fn coastal_replay(vision: &mut Vision, root: &Path) {
         }
         hud::desktop_view(image.as_raw(), &mut vision.view).unwrap();
         let sea = vision.observe(Scene::Coast).unwrap();
-        let shore = sea.shore().unwrap();
+        let (shore, edge) = sea.boundaries();
+        let shore = shore.unwrap();
+        if name == "eval12.png" {
+            assert!(edge.is_some());
+        }
         assert_eq!(shore.pier_offset.is_some(), name == "eval12.png");
         assert!(shore.normal[1] < -0.7);
         assert!(vision.locate().unwrap().is_none());

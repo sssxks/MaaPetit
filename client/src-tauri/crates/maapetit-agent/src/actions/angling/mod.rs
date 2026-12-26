@@ -123,20 +123,21 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
                         shore: None,
                         stalled: false,
                     };
+                    let mut pier = None;
                     if gear == Gear::Ready {
                         let view = match area {
                             Area::Coast => models.scan(&frame)?,
                             Area::Lake => models.inland(&frame)?,
                             Area::Bridge => models.bazaar(&frame)?,
                         };
-                        scan.shore = view.shore();
+                        (scan.shore, pier) = view.boundaries();
                         scan.stalled = walker.stalled(&frame);
                         if !options.patrol_only {
                             scan.target =
                                 target(&run, &view, options.gold_only, options.gold_priority);
                         }
                     }
-                    run.scan(now(), scan)
+                    run.scan_with_pier(now(), scan, pier)
                 }
                 Request::Aim => {
                     sample.ready = mouse.held() || ready();

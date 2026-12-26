@@ -37,12 +37,20 @@ impl Scan {
     pub(in crate::actions::angling) fn points(&self) -> Vec<[f32; 3]> {
         self.fish.iter().map(point).collect()
     }
-    pub(in crate::actions::angling) fn shore(&self) -> Option<petit_task::Shore> {
-        hud::measure_shore(&self.mask).map(|c| petit_task::Shore {
+    pub(super) fn boundaries(&self) -> (Option<petit_task::Shore>, Option<petit_task::PierEdge>) {
+        let (coast, edge) = hud::boundaries(&self.mask);
+        let shore = coast.map(|c| petit_task::Shore {
             normal: c.normal,
             distance: c.distance,
             pier_offset: c.pier_offset,
-        })
+        });
+        (
+            shore,
+            edge.map(|e| petit_task::PierEdge {
+                normal: e.normal,
+                distance: e.distance,
+            }),
+        )
     }
 }
 
