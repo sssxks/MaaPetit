@@ -7,12 +7,14 @@ pub(super) enum Feedback {
         learn: bool,
         clamped: bool,
         overshot: bool,
+        timed_out: bool,
     },
 }
 
 #[derive(Default)]
 pub(super) struct Response {
-    issued: u64,
+    deadline: u64,
+    waiting_frames: u8,
     samples: u8,
     last: Option<[f64; 2]>,
     previous_gap: Option<f64>,
@@ -34,6 +36,20 @@ impl Input {
         self.motion.sent.map(|n| n as i32)
     }
 
+    fn response(
+        &self,
+        gains: [f64; 2],
+        ring: [f64; 2],
+        shift: [f64; 2],
+    ) -> Option<ReticleResponse> {
+        ReticleResponse::measure(gains, self.sent(), self.travel(ring, shift))
+    }
+
+    pub fn clamped(&self, gains: [f64; 2], ring: [f64; 2], shift: [f64; 2]) -> bool {
+        self.response(gains, ring, shift)
+            .is_some_and(|r| r.clamped(self.near, distance(ring, self.motion.before.reticle_xy)))
+    }
+
     pub fn travel(&self, ring: [f64; 2], shift: [f64; 2]) -> [i32; 2] {
         let origin = self.motion.before.reticle_xy;
         std::array::from_fn(|i| (ring[i] - origin[i] - shift[i]).round_ties_even() as i32)
@@ -50,7 +66,8 @@ pub(super) struct Sample<'a> {
 
 impl Response {
     pub fn sent(&mut self, now: u64) {
-        self.issued = now;
+        self.deadline = now.saturating_add(450);
+        self.waiting_frames = 0;
         self.samples = 0;
         self.last = None;
         self.previous_gap = None;
@@ -87,22 +104,30 @@ impl Response {
             camera,
         } = sample;
         let before = input.motion.before;
-        let corrected = input.travel(ring, camera.move_shift());
-        let response = ReticleResponse::measure(gains, input.sent(), corrected);
+        let response = input.response(gains, ring, camera.move_shift());
         let clamped =
             response.is_some_and(|r| r.clamped(input.near, distance(ring, before.reticle_xy)));
         // Never replay a delta against a frame that still shows the old ring.
         // If the response times out, recompute from the current observation
         // without teaching the delayed movement to the session model.
         let late = !hit && response.is_some_and(|r| r.awaiting(input.near));
-        if late && now.saturating_sub(self.issued) < 450 {
-            return Feedback::Wait(15);
+        if late {
+            self.waiting_frames = self.waiting_frames.saturating_add(1);
+            if now < self.deadline {
+                return Feedback::Wait(15);
+            }
+            // A single delayed capture cannot establish a stationary ring.
+            if self.waiting_frames < 3 {
+                self.deadline = now.saturating_add(225);
+                return Feedback::Wait(15);
+            }
         }
         if !input.motion.direct || late {
             return Feedback::Settled {
                 learn: !late && !clamped,
                 clamped,
                 overshot: false,
+                timed_out: late,
             };
         }
 
@@ -135,6 +160,7 @@ impl Response {
             learn: !(waiting || self.unstable || moving || repeated || clamped),
             clamped,
             overshot,
+            timed_out: false,
         }
     }
 }
@@ -201,10 +227,17 @@ mod tests {
             Feedback::Settled { learn: true, .. }
         ));
         r.sent(2000);
+        for (time, pixel) in [(2450, 4), (2470, 5), (2674, 6)] {
+            assert!(matches!(
+                check(&mut r, time, 500., pixel),
+                Feedback::Wait(15)
+            ));
+        }
         assert!(matches!(
-            check(&mut r, 2450, 500., 4),
+            check(&mut r, 2675, 500., 7),
             Feedback::Settled {
                 learn: false,
+                timed_out: true,
                 clamped: true,
                 ..
             }

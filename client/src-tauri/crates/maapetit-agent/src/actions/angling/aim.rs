@@ -21,6 +21,7 @@ pub(super) struct Aim {
     probe: Option<ReticleProbe>,
     adaptation: Adaptation,
     response: Response,
+    stuck: u8,
     flick: bool,
     first: bool,
     seen_ring: bool,
@@ -54,6 +55,7 @@ impl Aim {
         self.seen_ring = false;
         self.probe = None;
         self.nudges = 0;
+        self.stuck = 0;
         self.frame = 0;
         self.gains.start(self.adaptation.start(self.flick));
         self.first = self.flick && self.adaptation.allow_direct();
@@ -126,6 +128,7 @@ impl Aim {
         // hits would otherwise never teach the next cast its sensitivity.
         let mut at_limit = false;
         if let Some(input) = &self.previous {
+            let mut timed_out = false;
             let learn = if self.flick {
                 let sample = Sample {
                     now,
@@ -143,7 +146,9 @@ impl Aim {
                         learn,
                         clamped,
                         overshot,
+                        timed_out: late,
                     } => {
+                        timed_out = late;
                         at_limit = clamped;
                         if input.motion.direct {
                             self.adaptation.record(overshot);
@@ -152,8 +157,19 @@ impl Aim {
                     }
                 }
             } else {
-                true
+                at_limit =
+                    input.clamped(self.gains.control.gains, [u, v], self.camera.move_shift());
+                !at_limit
             };
+            // The initial sweep has its own settling window. A late sweep
+            // or a changed reticle cannot confirm a blocked correction.
+            let blocked = !hit
+                && at_limit
+                && (!timed_out || (!input.motion.direct && ring.state == ReticleState::Miss));
+            self.stuck = if blocked { self.stuck + 1 } else { 0 };
+            if self.stuck >= if timed_out { 2 } else { 3 } {
+                return Step::Withdraw;
+            }
             if learn {
                 self.gains.settle(input, &reading, self.camera.move_shift());
             }
@@ -209,10 +225,17 @@ impl Aim {
                 stale: false,
             };
             match ReticleProbe::plan(self.probe, frame) {
-                ProbePlan::Track => self.probe = None,
+                ProbePlan::Track => {
+                    if self.probe.take().is_some() {
+                        self.stuck = 0;
+                    }
+                }
                 ProbePlan::Keep => {}
                 ProbePlan::Exhausted | ProbePlan::Lost => return Step::Withdraw,
                 ProbePlan::Move(probe) => {
+                    if self.probe.is_none() {
+                        self.stuck = 0;
+                    }
                     self.probe = Some(probe);
                     self.first = false;
                     if probe.step() == 0 {
@@ -292,6 +315,55 @@ mod tests {
             score: 0.95,
         };
         aim.guide(ring, true, at, &[])
+    }
+
+    #[test]
+    fn abandon_at_range_only_after_repeated_unresponsive_corrections() {
+        for flick in [false, true] {
+            let mut aim = Aim::new(flick);
+            aim.lock([0.5; 2], false);
+            aim.pressed(100);
+            let mut now = 310;
+            // Beyond a probe, but close enough not to trigger a direct sweep.
+            assert!(matches!(
+                sight(&mut aim, now, 70, 0, ReticleState::Miss),
+                Step::Adjust(_)
+            ));
+            for attempt in 1..=if flick { 2 } else { 3 } {
+                aim.sent(now);
+                if flick {
+                    for dt in [90, 200, 440] {
+                        assert_eq!(
+                            sight(&mut aim, now + dt, 70, 0, ReticleState::Miss),
+                            Step::Observe(15)
+                        );
+                    }
+                }
+                now += 460;
+                let result = sight(&mut aim, now, 70, 0, ReticleState::Miss);
+                if attempt == if flick { 2 } else { 3 } {
+                    assert_eq!(result, Step::Withdraw);
+                } else {
+                    assert!(matches!(result, Step::Adjust(_)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn progress_resets_the_limit_and_a_solid_hit_wins() {
+        let mut aim = Aim::new(false);
+        aim.lock([0.5; 2], false);
+        aim.pressed(100);
+        for (i, dx) in [150, 150, 150, 70, 70, 70].into_iter().enumerate() {
+            let now = 300 + i as u64 * 90;
+            assert!(matches!(
+                sight(&mut aim, now, dx, 0, ReticleState::Miss),
+                Step::Adjust(_)
+            ));
+            aim.sent(now);
+        }
+        assert_eq!(sight(&mut aim, 900, 0, 0, ReticleState::Hit), Step::Release);
     }
 
     #[test]
