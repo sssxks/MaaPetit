@@ -228,6 +228,24 @@ fn dispatch(
         Op::Slice { start, .. } => movement!(slice, x.dims(0), start, dims),
         Op::GatherRows { indices, .. } => movement!(gather, x.dims(0)[1], indices),
         Op::PadLast(pad) => movement!(pad, *x.dims(0).last().unwrap(), *pad),
+        Op::Sample { rows, cols, quant } => {
+            let stride = cols.len() * 3;
+            let lines = rows.len().div_ceil(frame.threads() * 4);
+            frame.chunks(
+                &mut bytemuck::cast_slice_mut(out)[..n],
+                lines * stride,
+                |offset, dst, _| {
+                    kernels::sample(
+                        x.words(0),
+                        x.dims(0),
+                        &rows[offset / stride..],
+                        cols,
+                        *quant,
+                        dst,
+                    );
+                },
+            );
+        }
         Op::Resize { height, width } => {
             kernels::resize(x.words(0), x.dims(0), *height, *width, out)
         }

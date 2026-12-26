@@ -49,6 +49,48 @@ fn join_nhwc(i: usize, steps: &mut [Step], shapes: &[Shape], uses: &[usize]) {
     steps[i].inputs = sources;
 }
 
+// Compose crop, bilinear resize, quantization and planar-to-packed
+// conversion. Precompute both axes with the original half-pixel rule.
+fn sample(i: usize, steps: &mut [Step], shapes: &[Shape]) {
+    if !transpose(&steps[i], &[0, 2, 3, 1]) {
+        return;
+    }
+    let q = steps[i].inputs[0];
+    let Op::Quantize(quant) = steps[q].op else {
+        return;
+    };
+    let resize = steps[q].inputs[0];
+    let Op::Resize { height, width } = steps[resize].op else {
+        return;
+    };
+    let crop = steps[resize].inputs[0];
+    let Op::Slice { start, dims } = &steps[crop].op else {
+        return;
+    };
+    let src = steps[crop].inputs[0];
+    if shapes[src].dims[..2] != [1, 3] || dims[..2] != [1, 3] {
+        return;
+    }
+    let grid = |axis: usize, n: usize| {
+        (0..n)
+            .map(|j| {
+                let (lo, hi, mix) = crate::kernels::coordinate(j, dims[axis], n);
+                crate::op::Linear {
+                    lo: lo + start[axis],
+                    hi: hi + start[axis],
+                    mix,
+                }
+            })
+            .collect()
+    };
+    steps[i].op = Op::Sample {
+        rows: grid(2, height),
+        cols: grid(3, width),
+        quant,
+    };
+    steps[i].inputs[0] = src;
+}
+
 pub(super) fn optimize(mut steps: Vec<Step>, shapes: &[Shape]) -> Vec<Step> {
     let mut uses = vec![0; steps.len()];
     for step in &steps {
@@ -57,6 +99,7 @@ pub(super) fn optimize(mut steps: Vec<Step>, shapes: &[Shape]) -> Vec<Step> {
         }
     }
     for i in 1..steps.len() {
+        sample(i, &mut steps, shapes);
         join_nhwc(i, &mut steps, shapes, &uses);
         if matches!(steps[i].op, Op::Lookup(_)) {
             let src = steps[i].inputs[0];

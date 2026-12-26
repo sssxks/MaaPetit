@@ -4,7 +4,9 @@ mod lookup;
 mod movement;
 
 pub use conv::Cpu;
-pub(crate) use float::{binary, resize, softmax};
+#[cfg(feature = "compiler")]
+pub(crate) use float::coordinate;
+pub(crate) use float::{binary, resize, sample, softmax};
 pub(crate) use lookup::lookup;
 pub(crate) use movement::{concat, gather, pad, slice, transpose};
 

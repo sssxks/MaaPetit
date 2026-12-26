@@ -25,6 +25,13 @@ impl Quant {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Linear {
+    pub lo: usize,
+    pub hi: usize,
+    pub mix: f32,
+}
+
 /// Weights are interleaved by groups of 16 outputs and 4 input bytes.
 /// The bias accounts for the input zero point with *unsigned* activations.
 /// Both the scalar implementation and dot-product kernels use this format.
@@ -128,6 +135,11 @@ pub(crate) enum Op {
     Softmax(usize),
     Sigmoid,
     Binary(Binary),
+    Sample {
+        rows: Vec<Linear>,
+        cols: Vec<Linear>,
+        quant: Quant,
+    },
 }
 
 impl Op {
@@ -152,6 +164,7 @@ impl Op {
             Self::Softmax(_) => "Softmax",
             Self::Sigmoid => "Sigmoid",
             Self::Binary(_) => "Binary",
+            Self::Sample { .. } => "Sample",
         }
     }
 }

@@ -22,7 +22,7 @@ pub(crate) fn softmax(x: &[f32], dims: &[usize], axis: usize, y: &mut [f32]) {
     }
 }
 
-fn coordinate(i: usize, from: usize, to: usize) -> (usize, usize, f32) {
+pub(crate) fn coordinate(i: usize, from: usize, to: usize) -> (usize, usize, f32) {
     let p = ((i as f32 + 0.5) / (to as f32 / from as f32) - 0.5).clamp(0., (from - 1) as f32);
     let a = p as usize;
     (a, (a + 1).min(from - 1), p - a as f32)
@@ -76,5 +76,36 @@ pub(crate) fn binary(
             Binary::Mul => a * b,
             Binary::Div => a / b,
         };
+    }
+}
+
+pub(crate) fn sample(
+    x: &[f32],
+    dims: &[usize],
+    rows: &[crate::op::Linear],
+    cols: &[crate::op::Linear],
+    q: crate::op::Quant,
+    out: &mut [u8],
+) {
+    let w = dims[3];
+    let plane = dims[2] * w;
+    for (row, dst) in rows.iter().zip(out.chunks_exact_mut(cols.len() * 3)) {
+        let dy = row.mix;
+        for (col, pixel) in cols.iter().zip(dst.as_chunks_mut::<3>().0) {
+            let dx = col.mix;
+            let a = (1. - dy) * (1. - dx);
+            let b = (1. - dy) * dx;
+            let c = dy * (1. - dx);
+            let d = dy * dx;
+            for (channel, v) in pixel.iter_mut().enumerate() {
+                let top = channel * plane + row.lo * w;
+                let bottom = channel * plane + row.hi * w;
+                let value = x[top + col.lo] * a
+                    + x[top + col.hi] * b
+                    + x[bottom + col.lo] * c
+                    + x[bottom + col.hi] * d;
+                *v = ((value / q.scale).round_ties_even() + q.zero as f32) as u8;
+            }
+        }
     }
 }

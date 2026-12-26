@@ -188,6 +188,23 @@ pub(crate) fn infer(step: &Step, values: &[Shape]) -> Result<Shape> {
             );
             Shape::new(x.kind, to.clone())
         }
+        Sample { rows, cols, quant } => {
+            x.expect(Float)?;
+            ensure!(
+                rank == 4 && dims[..2] == [1, 3],
+                "expected planar RGB image"
+            );
+            quant.validate()?;
+            for (points, n) in [(rows, dims[2]), (cols, dims[3])] {
+                ensure!(
+                    points
+                        .iter()
+                        .all(|p| p.lo <= p.hi && p.hi < n && (0.0..=1.0).contains(&p.mix)),
+                    "invalid sampling grid"
+                );
+            }
+            Shape::new(Byte, vec![1, rows.len(), cols.len(), 3])
+        }
         Resize { height, width } => {
             x.expect(Float)?;
             ensure!(rank == 4 && dims[0] == 1, "expected NCHW");
