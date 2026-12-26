@@ -1,11 +1,13 @@
 //! Touch layout of Glenn's Goods, in the same 1280×576 frame as the coast.
 mod grid;
 mod picker;
+mod text;
 
 use crate::TextLine;
 pub use grid::{FoodGrid, FoodSlot};
 use petit_flower::{Bounds, components};
 pub use picker::Serving;
+pub use text::{LineReader, RecipeNames, dish_stamina};
 
 const WIDTH: usize = 1280;
 const HEIGHT: usize = 576;
