@@ -47,6 +47,6 @@ pub use shore::{
     AREA, Coast, Edge, Tensor, VIEW_BYTES, boundaries, mask as shore_mask,
     measure as measure_shore, preprocess as preprocess_shore,
 };
-pub use targets::reachable as reachable_fish;
+pub use targets::{OutOfReach, reachable as reachable_fish, water_target};
 pub use tensor::{bobber as bobber_tensor, fish as fish_tensor};
 pub use viewport::desktop_view;
