@@ -25,12 +25,15 @@ impl Session {
     pub fn new(model: Model) -> Self {
         Self::with_cpu(model, kernels::Cpu::detect())
     }
-    pub fn with_cpu(model: Model, cpu: kernels::Cpu) -> Self {
+    pub fn with_cpu(mut model: Model, cpu: kernels::Cpu) -> Self {
         let depth = model
             .steps
-            .iter()
-            .filter_map(|step| match &step.op {
-                Op::Conv(c) => Some(c.depth()),
+            .iter_mut()
+            .filter_map(|step| match &mut step.op {
+                Op::Conv(c) => {
+                    cpu.prepare(c);
+                    Some(c.depth())
+                }
                 _ => None,
             })
             .max()

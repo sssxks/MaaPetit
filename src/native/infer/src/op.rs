@@ -72,7 +72,7 @@ impl Conv {
             "invalid activation table"
         );
         // The worst case dot product plus bias must fit both scalar and SIMD accumulators.
-        let bound = self.depth() as i64 * 128 * 255;
+        let bound = self.depth() as i64 * 128 * 256;
         ensure!(
             self.bias
                 .iter()

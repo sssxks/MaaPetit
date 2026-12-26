@@ -25,7 +25,15 @@ fn window(c: &Conv, x: &[u8], dims: &[usize], pixel: usize, output: &mut [u8]) {
     output[k * k * c.channels..].fill(0);
 }
 
-fn scalar(c: &Conv, x: &[u8], dims: &[usize], start: usize, dst: &mut [u8], scratch: &mut [u8]) {
+fn scalar(
+    center: i32,
+    c: &Conv,
+    x: &[u8],
+    dims: &[usize],
+    start: usize,
+    dst: &mut [u8],
+    scratch: &mut [u8],
+) {
     let depth = c.depth();
     let input = &mut scratch[..depth];
     for (i, row) in dst.chunks_exact_mut(c.outputs).enumerate() {
@@ -43,7 +51,7 @@ fn scalar(c: &Conv, x: &[u8], dims: &[usize], start: usize, dst: &mut [u8], scra
             {
                 for (sum, w) in sums.iter_mut().zip(b.as_chunks::<4>().0) {
                     for j in 0..4 {
-                        *sum += i32::from(a[j]) * i32::from(w[j] as i8);
+                        *sum += (i32::from(a[j]) - center) * i32::from(w[j] as i8);
                     }
                 }
             }
@@ -60,6 +68,8 @@ fn scalar(c: &Conv, x: &[u8], dims: &[usize], start: usize, dst: &mut [u8], scra
     }
 }
 
+#[cfg(target_arch = "aarch64")]
+mod arm;
 #[cfg(target_arch = "x86_64")]
 mod x86;
 
@@ -70,6 +80,7 @@ type TileKernel = unsafe fn(&Conv, &[u8], &mut [u8]);
 pub struct Cpu {
     pub(crate) name: &'static str,
     tile: usize,
+    center: i32,
     run: Option<TileKernel>,
 }
 
@@ -82,6 +93,7 @@ impl Cpu {
         Self {
             name: "portable",
             tile: 1,
+            center: 0,
             run: None,
         }
     }
@@ -95,10 +107,29 @@ impl Cpu {
             return Self {
                 name: "avx512vnni",
                 tile: 8,
+                center: 0,
                 run: Some(x86::vnni),
             };
         }
+        #[cfg(target_arch = "aarch64")]
+        if std::arch::is_aarch64_feature_detected!("dotprod") {
+            return Self {
+                name: "sdot",
+                tile: 4,
+                center: 128,
+                run: Some(arm::dot),
+            };
+        }
         Self::portable()
+    }
+
+    pub(crate) fn prepare(self, conv: &mut Conv) {
+        #[cfg(target_arch = "aarch64")]
+        if self.center == 128 {
+            arm::center_bias(conv);
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        let _ = conv;
     }
 
     pub(crate) fn scratch(self, depth: usize) -> usize {
@@ -142,7 +173,15 @@ impl Cpu {
                 start += tile;
             }
         }
-        scalar(c, x, dims, start, &mut dst[start * c.outputs..], scratch);
+        scalar(
+            self.center,
+            c,
+            x,
+            dims,
+            start,
+            &mut dst[start * c.outputs..],
+            scratch,
+        );
     }
 }
 
@@ -170,7 +209,8 @@ mod tests {
                 .collect();
             c.validate().unwrap();
             let x: Vec<_> = (0..7 * 11 * channels).map(|i| (i * 137) as u8).collect();
-            let run = |cpu: Cpu| {
+            let mut run = |cpu: Cpu| {
+                cpu.prepare(&mut c);
                 let mut out = vec![0; 7usize.div_ceil(stride) * 11usize.div_ceil(stride) * outputs];
                 cpu.convolve(
                     &c,
@@ -181,7 +221,7 @@ mod tests {
                 );
                 out
             };
-            assert_eq!(run(Cpu::detect()), run(Cpu::portable()));
+            assert_eq!(run(Cpu::portable()), run(Cpu::detect()));
         }
     }
 }
