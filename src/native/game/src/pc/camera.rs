@@ -14,6 +14,9 @@ pub struct AimCamera {
     current: Vec<u8>,
     integral: Vec<[u32; 2]>,
     scores: Vec<f32>,
+    step: [f64; 2],
+    since_input: [f64; 2],
+    since_shadow: [f64; 2],
 }
 
 impl AimCamera {
@@ -21,7 +24,8 @@ impl AimCamera {
     /// Invalid lengths return zero without discarding the previous valid frame.
     pub fn observe(&mut self, bgr: &[u8]) -> [f64; 2] {
         if bgr.len() != 1280 * 720 * 3 {
-            return [0.; 2];
+            self.step = [0.; 2];
+            return self.step;
         }
         self.current.resize(W * H, 0);
         prep(bgr, &mut self.current);
@@ -36,11 +40,37 @@ impl AimCamera {
             )
         };
         std::mem::swap(&mut self.previous, &mut self.current);
+        self.step = shift;
+        for (axis, delta) in shift.into_iter().enumerate() {
+            self.since_input[axis] += delta;
+            self.since_shadow[axis] += delta;
+        }
         shift
+    }
+
+    pub fn last_step(&self) -> [f64; 2] {
+        self.step
+    }
+
+    /// The mouse command and last associated shadow can be several frames apart.
+    /// Measuring a response must not discard camera movement seen by the tracker.
+    pub fn mark_move_origin(&mut self) {
+        self.since_input = [0.; 2];
+    }
+
+    pub fn move_shift(&self) -> [f64; 2] {
+        self.since_input
+    }
+
+    pub fn consume_fish_shift(&mut self) -> [f64; 2] {
+        std::mem::take(&mut self.since_shadow)
     }
 
     pub fn reset(&mut self) {
         self.previous.clear();
+        self.step = [0.; 2];
+        self.since_input = [0.; 2];
+        self.since_shadow = [0.; 2];
     }
 }
 
@@ -482,7 +512,15 @@ fn observe_matches_opencv_on_translated_bgr() {
         (dx - 27.986407).abs() < 0.001 && (dy + 39.961331).abs() < 0.001,
         "{dx}, {dy}"
     );
+    assert_eq!(camera.move_shift(), [dx, dy]);
+    camera.mark_move_origin();
+    let [u, v] = camera.observe(&frame);
+    assert_eq!(camera.move_shift(), [u, v]);
+    assert_eq!(camera.consume_fish_shift(), [dx + u, dy + v]);
+    assert_eq!(camera.consume_fish_shift(), [0.; 2]);
+    assert_eq!(camera.move_shift(), [u, v]);
     camera.reset();
+    assert_eq!(camera.move_shift(), [0.; 2]);
     assert_eq!(camera.observe(&frame), [0.; 2]);
     assert_eq!(camera.observe(&vec![128; frame.len()]), [0.; 2]);
 }
