@@ -4,10 +4,10 @@ use super::{
     seconds, wait, History, Result, Session, FOCUS,
 };
 use crate::actions::{
-    input::GameWindow,
+    input::HeldKeys,
     key::{self, Binding},
 };
-use maa_framework::{controller::ControllerRef, sys};
+
 use serde::Deserialize;
 use serde_json::json;
 use std::time::{Duration, Instant};
@@ -77,58 +77,6 @@ pub(super) enum Step {
 }
 
 const KEY_ERROR: &str = "移动按键配置无效。";
-struct Held<'a> {
-    controller: ControllerRef<'a>,
-    window: GameWindow,
-    keys: Vec<i32>,
-}
-
-impl<'a> Held<'a> {
-    fn begin(session: &'a Session<'_>, bindings: &[Binding]) -> Result<Self> {
-        let (controller, window) = session.foreground().ok_or(FOCUS)?;
-        let mut held = Self {
-            controller,
-            window,
-            keys: vec![],
-        };
-        for binding in bindings {
-            let Binding::Key(key) = binding else {
-                return Err(KEY_ERROR);
-            };
-            if !held.window.active() || session.stopping() {
-                return Err(FOCUS);
-            }
-            let key = i32::from(*key);
-            if held.keys.contains(&key) {
-                return Err(KEY_ERROR);
-            }
-            held.keys.push(key);
-            // SAFETY: this guard borrows the callback's controller and records
-            // every pending down before submitting it so Drop also handles failures.
-            let id = unsafe { sys::MaaControllerPostKeyDown(held.controller.raw(), key) };
-            if !held.controller.wait(id).succeeded() {
-                return Err(FOCUS);
-            }
-        }
-        Ok(held)
-    }
-
-    fn release(&mut self) -> Result<()> {
-        let mut ok = true;
-        for key in self.keys.drain(..).rev() {
-            // SAFETY: release using the original controller even on stop/focus loss.
-            let id = unsafe { sys::MaaControllerPostKeyUp(self.controller.raw(), key) };
-            ok &= self.controller.wait(id).succeeded();
-        }
-        ok.then_some(()).ok_or(FOCUS)
-    }
-}
-impl Drop for Held<'_> {
-    fn drop(&mut self) {
-        let _ = self.release();
-    }
-}
-
 fn bindings(session: &Session<'_>, keys: &[String]) -> Result<Vec<Binding>> {
     if keys.is_empty() {
         return Err(KEY_ERROR);
@@ -224,7 +172,7 @@ impl Scan {
             }
             return Ok(());
         }
-        let mut held = Held::begin(session, &keys)?;
+        let mut held = HeldKeys::begin(session, &keys)?;
         if let Some(period) = self.period {
             poll(session, time, period, || {
                 if let Some(name) = layout::recognize(&capture(session)?)?.name {
@@ -273,7 +221,7 @@ impl Scan {
                     }
                 }
                 Step::Until { hold_until: u } => {
-                    let mut held = Held::begin(session, &bindings(session, &u.keys)?)?;
+                    let mut held = HeldKeys::begin(session, &bindings(session, &u.keys)?)?;
                     let matched = u.recognize.detect(
                         session,
                         seconds(u.timeout_s)?,

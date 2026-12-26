@@ -273,3 +273,67 @@ impl Drop for HeldMouse {
         }
     }
 }
+const INPUT_ERROR: &str = "游戏失去焦点或输入中断。";
+pub(super) struct HeldKeys<'a> {
+    controller: ControllerRef<'a>,
+    window: GameWindow,
+    keys: Vec<i32>,
+}
+
+impl<'a> HeldKeys<'a> {
+    pub(super) fn begin(
+        session: &'a Session<'_>,
+        bindings: &[Binding],
+    ) -> Result<Self, &'static str> {
+        let (controller, window) = session.foreground().ok_or(INPUT_ERROR)?;
+        let mut held = Self {
+            controller,
+            window,
+            keys: vec![],
+        };
+        for binding in bindings {
+            let Binding::Key(key) = binding else {
+                return Err("移动按键配置无效。");
+            };
+            if !held.window.active() || session.stopping() {
+                return Err(INPUT_ERROR);
+            }
+            let key = i32::from(*key);
+            if held.keys.contains(&key) {
+                return Err("移动按键配置无效。");
+            }
+            held.keys.push(key);
+            // SAFETY: this guard borrows the callback's controller and records
+            // every pending down before submitting it so Drop also handles failures.
+            let id = unsafe { sys::MaaControllerPostKeyDown(held.controller.raw(), key) };
+            if !held.controller.wait(id).succeeded() {
+                return Err(INPUT_ERROR);
+            }
+        }
+        Ok(held)
+    }
+
+    pub(super) fn wait(
+        &self,
+        session: &Session<'_>,
+        duration: Duration,
+    ) -> Result<(), &'static str> {
+        wait(duration, || self.window.active() && !session.stopping())
+            .then_some(())
+            .ok_or(INPUT_ERROR)
+    }
+    pub(super) fn release(&mut self) -> Result<(), &'static str> {
+        let mut ok = true;
+        for key in self.keys.drain(..).rev() {
+            // SAFETY: release using the original controller even on stop/focus loss.
+            let id = unsafe { sys::MaaControllerPostKeyUp(self.controller.raw(), key) };
+            ok &= self.controller.wait(id).succeeded();
+        }
+        ok.then_some(()).ok_or(INPUT_ERROR)
+    }
+}
+impl Drop for HeldKeys<'_> {
+    fn drop(&mut self) {
+        let _ = self.release();
+    }
+}
