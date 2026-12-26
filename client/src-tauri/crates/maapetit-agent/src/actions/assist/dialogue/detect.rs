@@ -128,7 +128,7 @@ impl Detector {
 fn choices(pixels: &Pixels, mask: &mut [bool], out: &mut Vec<Bounds>) {
     for (gold, base, delta) in [(true, [106, 211, 244], 4), (false, [42, 46, 53], 5)] {
         let filled = |px: [u8; 3]| (0..3).all(|i| px[i].abs_diff(base[i]) <= delta);
-        for (y, row) in mask.chunks_exact_mut(420).enumerate() {
+        for (y, row) in mask.as_chunks_mut::<420>().0.iter_mut().enumerate() {
             let start = (60 + y) * WIDTH + 820;
             let mut count = 0;
             for (m, &p) in row.iter_mut().zip(&pixels[start..start + 420]) {
