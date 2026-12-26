@@ -168,9 +168,10 @@ public final class CoastalRun extends Instrumentation {
                 game.requireGame();
                 SystemClock.sleep(1200);
             }
-            if ("mirror".equals(args.getString("capture"))) {
-                if (!"benchmark".equals(mode) && !"probe".equals(mode))
-                    throw new IllegalArgumentException("Mirror capture is read-only");
+            String capture = args.getString("capture", "ui");
+            if (!"ui".equals(capture) && !"mirror".equals(capture))
+                throw new IllegalArgumentException("Expected ui or mirror capture");
+            if ("mirror".equals(capture)) {
                 if (android.os.Build.VERSION.SDK_INT < 29)
                     throw new IllegalStateException("镜像需要 Android 10 或更新版本");
                 game.mirror(getTargetContext());
@@ -210,7 +211,7 @@ public final class CoastalRun extends Instrumentation {
         long start = game.now();
         try (var task = new NativeRun(patrol, start); var sheet = new CatchSheet();
                 var scans = patrol != null && game instanceof TouchGame live
-                        ? new ScanFrames(live, core, !"no".equals(args.getString("overlap"))) : null) {
+                        ? new ScanFrames(live, core, !live.streaming() && !"no".equals(args.getString("overlap"))) : null) {
             try {
                 return execute(game, core, models, mask, scans, task, sheet, start);
             } catch (TouchGame.LostFocus stopped) {
@@ -263,6 +264,7 @@ public final class CoastalRun extends Instrumentation {
                     report("captureMs=" + (scan.read()-t.start())/1_000_000 +
                             " processMs=" + (end-begin)/1_000_000 +
                             " resultMs=" + (end-t.start())/1_000_000 +
+                            " deliveredMs=" + (end-t.delivered())/1_000_000 +
                             " queuedMs=" + (begin-scan.read())/1_000_000 +
                             " prefetched=" + scan.prefetched());
                 }

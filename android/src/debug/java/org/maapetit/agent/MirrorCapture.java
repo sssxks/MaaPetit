@@ -77,6 +77,16 @@ final class MirrorCapture implements AutoCloseable {
         @Override public void close() { image.close(); }
     }
 
+    /** Discard delivered and queued images at a gesture boundary. */
+    synchronized void discard() {
+        if (latest != null) {
+            latest.close();
+            latest = null;
+        }
+        Image queued = reader.acquireLatestImage();
+        if (queued != null) queued.close();
+    }
+
     synchronized Frame take() {
         checkSize();
         long deadline = SystemClock.uptimeMillis() + 1500;

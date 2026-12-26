@@ -36,6 +36,7 @@ final class TouchGame extends CastSession {
 
     @Override void beforeCast(CoastalCore core) {
         // A cold model invocation can outlive the frame that authorized aiming.
+        discardMirror();
         if ((core.observe(frame()) & CoastalCore.READY) == 0) {
             throw new IllegalStateException("抛竿前鱼竿状态已变化");
         }
@@ -49,6 +50,12 @@ final class TouchGame extends CastSession {
     void mirror(android.content.Context context) {
         requireGame();
         mirror = new MirrorCapture(context, ui);
+    }
+
+    boolean streaming() { return mirror != null; }
+
+    private void discardMirror() {
+        if (android.os.Build.VERSION.SDK_INT >= 29 && mirror != null) mirror.discard();
     }
 
     Capture timing() { return timing; }
@@ -189,6 +196,7 @@ final class TouchGame extends CastSession {
         event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
         try {
             if (!ui.injectInputEvent(event, true)) throw new IllegalStateException("Touch rejected");
+            if (action != MotionEvent.ACTION_MOVE) discardMirror();
         } finally {
             event.recycle();
         }
