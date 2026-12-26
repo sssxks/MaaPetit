@@ -201,3 +201,143 @@ impl Resident {
         Ok(true)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::{
+        markers,
+        replay::{Replay, Snapshot},
+        Command::Click,
+    };
+    use super::*;
+    use std::sync::LazyLock;
+
+    const CARDS: Snapshot =
+        Snapshot::text(&[("常駐", 140, 40), ("每日", 310, 40), ("領取", 930, 276)]);
+    const VALUE: Snapshot = Snapshot::text(&[("萬象收藏值", 130, 43), ("一鍵領取", 930, 530)]);
+    const POPUP: Snapshot = Snapshot::text(&[("获得物品", 640, 155), ("点击屏幕继续", 640, 640)]);
+    const HUD: Snapshot = Snapshot::text(&[("背包", 1200, 40), ("络米足迹", 1030, 32)]);
+
+    #[test]
+    fn only_dismiss_own_reward_and_never_reenter_same_card() {
+        let replay = Replay::new(
+            &[(CARDS, Click((930, 276))), (POPUP, Click((640, 675)))],
+            CARDS,
+        );
+        let mut assist = Resident::new(true, true);
+        let start = Instant::now();
+        for (at, frame, expected) in [
+            (0, POPUP, false),
+            (2100, CARDS, false),
+            (2300, CARDS, false),
+            (2500, CARDS, true),
+            (3500, POPUP, true),
+            (4600, CARDS, false),
+            (6700, CARDS, false),
+            (9200, HUD, false),
+            (11500, CARDS, false),
+            (14000, CARDS, false),
+        ] {
+            assert_eq!(
+                assist
+                    .update(&replay, &frame, start + Duration::from_millis(at))
+                    .unwrap(),
+                expected,
+                "{at}ms"
+            );
+        }
+        replay.complete();
+    }
+
+    #[test]
+    fn confirmed_manual_reentry_rearms_a_collection_reward() {
+        let replay = Replay::new(
+            &[(VALUE, Click((930, 530))), (VALUE, Click((930, 530)))],
+            HUD,
+        );
+        let mut assist = Resident::new(false, true);
+        let start = Instant::now();
+        for (at, frame, expected) in [
+            (0, CARDS, false),
+            (3, CARDS, false),
+            (6, VALUE, false),
+            (7, VALUE, true),
+            (13, HUD, false),
+            (16, HUD, false),
+            (19, VALUE, false),
+            (20, VALUE, true),
+        ] {
+            assert_eq!(
+                assist
+                    .update(&replay, &frame, start + Duration::from_secs(at))
+                    .unwrap(),
+                expected
+            );
+        }
+        replay.complete();
+    }
+
+    fn marked(at: Point) -> Vec<u8> {
+        let mut pixels = vec![160; 1280 * 720 * 3];
+        markers::paste(&mut pixels, at, 20);
+        pixels
+    }
+    #[test]
+    fn visible_gifts_only_without_tabs_or_desk_navigation() {
+        static DESK: LazyLock<Vec<u8>> = LazyLock::new(|| marked((615, 200)));
+        static ORBIT: LazyLock<Vec<u8>> = LazyLock::new(|| marked((1040, 460)));
+        static GROUP: LazyLock<Vec<u8>> = LazyLock::new(|| marked((510, 240)));
+        let daily = Snapshot(
+            &[("足迹手册", 120, 40), ("今日已走过星球", 300, 215)],
+            Some(&ORBIT),
+        );
+        let category = Snapshot(&[("植物", 130, 40), ("收集度", 120, 650)], Some(&GROUP));
+        let desk = Snapshot(&[("万象收藏", 130, 40)], Some(&DESK));
+        let replay = Replay::new(
+            &[(daily, Click((1006, 506))), (category, Click((504, 266)))],
+            HUD,
+        );
+        let mut assist = Resident::new(true, true);
+        let start = Instant::now();
+        for (at, frame, expected) in [
+            (0, desk, false),
+            (3, desk, false),
+            (6, daily, false),
+            (7, daily, true),
+            (9, category, false),
+            (10, category, true),
+        ] {
+            assert_eq!(
+                assist
+                    .update(&replay, &frame, start + Duration::from_secs(at))
+                    .unwrap(),
+                expected
+            );
+        }
+        replay.complete();
+    }
+
+    #[test]
+    fn stale_capture_or_intervening_dialog_cancels_the_candidate() {
+        static BLACK: LazyLock<Vec<u8>> = LazyLock::new(|| vec![0; 1280 * 720 * 3]);
+        static WHITE: LazyLock<Vec<u8>> = LazyLock::new(|| vec![255; 1280 * 720 * 3]);
+        let cards = Snapshot(CARDS.0, Some(&WHITE));
+        let replay = Replay::new(&[], Snapshot(HUD.0, Some(&BLACK)));
+        let dialog = Snapshot::text(&[
+            ("足迹手册", 110, 35),
+            ("领取", 930, 276),
+            ("购买", 700, 350),
+        ]);
+        let start = Instant::now();
+        let mut assist = Resident::new(true, false);
+        for (i, frame) in [cards, cards, dialog, dialog, VALUE, VALUE]
+            .into_iter()
+            .enumerate()
+        {
+            assert!(!assist
+                .update(&replay, &frame, start + Duration::from_secs(i as u64 * 3))
+                .unwrap());
+        }
+        replay.complete();
+    }
+}
