@@ -20,6 +20,7 @@ pub struct Session {
     press: Option<u64>,
     aim: aim::Aim,
     bobber: Option<petit_hud::Bobber>,
+    wheel_seen_at: Option<u64>,
     approach: Option<Approach>,
     camera: camera::Camera,
     profile: Option<profile::Search>,
@@ -41,6 +42,7 @@ impl Session {
             press: None,
             aim: aim::Aim::default(),
             bobber: None,
+            wheel_seen_at: None,
             approach: None,
             camera: camera::Camera::default(),
             profile: None,
@@ -142,6 +144,24 @@ impl Session {
                 .is_some_and(|start| now.saturating_sub(start) < 1500)
         {
             return Some(Command::Wait);
+        }
+        // Reflections behind the rotating crank can obscure its hollow
+        // center for several consecutive captures. Stop pulling immediately,
+        // but do not start the end confirmation from those frames. A real
+        // rod selector or line icon needs no additional debounce.
+        if self.continuous && self.task.request() == Request::Reel {
+            if observation.reel {
+                self.wheel_seen_at = Some(now);
+            } else if !observation.ready
+                && !observation.line_out
+                && self
+                    .wheel_seen_at
+                    .is_some_and(|t| now.saturating_sub(t) < 200)
+            {
+                return Some(if held { Command::Rest } else { Command::Wait });
+            }
+        } else {
+            self.wheel_seen_at = None;
         }
         let command = self.task.frame(now, observation, held, since_input)?;
         match command {
@@ -469,6 +489,53 @@ mod tests {
         };
         assert_eq!(s.frame(1020, hit, true, 100, true), Some(Command::Release));
         assert_eq!(s.task.request(), Request::Bite);
+    }
+
+    #[test]
+    fn brief_loss_of_the_crank_in_surf_does_not_start_landing() {
+        let mut s = Session::continuous(Run::new(Mode::Single, 0));
+        let idle = CastObservation {
+            ready: true,
+            fish: true,
+            ..Default::default()
+        };
+        let lock = CastObservation {
+            hit: true,
+            ..Default::default()
+        };
+        let bite = CastObservation {
+            bite: true,
+            ..Default::default()
+        };
+        let reel = || CastObservation {
+            reel: true,
+            ..Default::default()
+        };
+        assert_eq!(s.frame(0, idle, false, 0, false), Some(Command::Aim));
+        assert_eq!(s.frame(400, lock, true, 400, true), Some(Command::Release));
+        assert_eq!(s.frame(3600, bite, false, 3200, false), Some(Command::Hold));
+        assert_eq!(s.frame(3950, reel(), true, 350, false), Some(Command::Hold));
+        assert_eq!(
+            s.frame(4000, Default::default(), true, 400, false),
+            Some(Command::Rest)
+        );
+        assert_eq!(
+            s.frame(4130, Default::default(), false, 130, false),
+            Some(Command::Wait)
+        );
+        assert_eq!(
+            s.frame(4200, reel(), false, 200, false),
+            Some(Command::Hold)
+        );
+        assert_eq!(
+            s.frame(4450, Default::default(), true, 250, false),
+            Some(Command::Rest)
+        );
+        assert_eq!(
+            s.frame(4560, Default::default(), false, 110, false),
+            Some(Command::Release)
+        );
+        assert_eq!(s.request(), Request::Evidence);
     }
 
     #[test]
