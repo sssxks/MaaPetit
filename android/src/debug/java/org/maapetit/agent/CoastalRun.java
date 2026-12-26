@@ -333,7 +333,9 @@ public final class CoastalRun extends Instrumentation {
                 Bitmap frame = game.frame();
                 if (request == NativeRun.Request.REEL) sheet.early(frame, game.now());
                 flags = core.observe(frame);
-                scene = request == NativeRun.Request.AIM ? models.detect(core) : null;
+                // Only a held rod can have a reticle. Keep both fresh fish and
+                // gear checks before injecting the initial press.
+                scene = request == NativeRun.Request.AIM ? models.detect(core, game.held()) : null;
             }
             if (scene != null && !scene.fish().isEmpty()) flags |= CoastalCore.FISH;
             if (scene != null && CoastalCore.aligned(scene)) flags |= CoastalCore.HIT;

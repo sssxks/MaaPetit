@@ -207,13 +207,18 @@ public final class CoastalModels implements AutoCloseable {
 
     private long fishNs, finderNs, labelNs;
 
-    synchronized Detection detect(CoastalCore core) throws OrtException {
+    Detection detect(CoastalCore core) throws OrtException {
+        return detect(core, true);
+    }
+
+    synchronized Detection detect(CoastalCore core, boolean reticle) throws OrtException {
         if (closed) throw new IllegalStateException("CoastalModels closed");
         core.desktopView(pixels);
         long start = SystemClock.elapsedRealtimeNanos();
         var targets = detectFish(fish);
         fishNs = SystemClock.elapsedRealtimeNanos() - start;
-        return new Detection(targets, detectReticle());
+        finderNs = labelNs = 0;
+        return new Detection(targets, reticle ? detectReticle() : null);
     }
 
     synchronized String aimTimings() {
