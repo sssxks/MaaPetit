@@ -4,7 +4,9 @@ mod sensitivity;
 mod track;
 
 use feedback::{Feedback, Input, Response, Sample};
-use petit_game::{AimCamera, Correction, FlickObservation, ReticleControl};
+use petit_game::{
+    AimCamera, CenterNudge, CenterTarget, Centering, Correction, FlickObservation, ReticleControl,
+};
 use petit_hud::{Fish, ReticleCandidate, ReticleState};
 use sensitivity::{Adaptation, Move, Sensitivity};
 use track::Track;
@@ -20,6 +22,7 @@ pub(super) struct Aim {
     flick: bool,
     first: bool,
     seen_ring: bool,
+    nudges: u32,
     deadline: u64,
     frame: i64,
     captured_at: f64,
@@ -46,6 +49,7 @@ impl Aim {
             .lock([f64::from(x) * 1280., f64::from(y) * 720.], gold);
         self.previous = None;
         self.seen_ring = false;
+        self.nudges = 0;
         self.frame = 0;
         self.gains.start(self.adaptation.start(self.flick));
         self.first = self.flick && self.adaptation.allow_direct();
@@ -113,6 +117,7 @@ impl Aim {
         };
         // Observe the response before processing a solid lock. Single-step
         // hits would otherwise never teach the next cast its sensitivity.
+        let mut at_limit = false;
         if let Some(input) = &self.previous {
             let learn = if self.flick {
                 let sample = Sample {
@@ -132,6 +137,7 @@ impl Aim {
                         clamped,
                         overshot,
                     } => {
+                        at_limit = clamped;
                         if input.motion.direct {
                             self.adaptation.record(overshot);
                         }
@@ -147,15 +153,43 @@ impl Aim {
             self.previous = None;
         }
 
-        if hit && distance < 40. {
-            return Step::Release;
+        let remaining = self.deadline.saturating_sub(now);
+        self.gains.control.chunks = (1 + remaining.saturating_sub(120) / 12)
+            .min(u64::from(ReticleControl::MAX_CHUNKS)) as u8;
+        if hit && distance <= 85. {
+            let edge = [x - u, y - v];
+            let policy = if self.flick {
+                Centering::SWEEP
+            } else {
+                Centering::SEGMENTED
+            };
+            let target = if !self.target.confirmed() || !self.target.unique {
+                CenterTarget::Untracked
+            } else if self.target.swim.moving() {
+                CenterTarget::Moving(self.target.swim.lead().into())
+            } else {
+                CenterTarget::Stationary
+            };
+            let plan = policy.plan(edge, target, self.nudges, None);
+            // A covered shadow can still be a good lock. Never use its
+            // extrapolated center to issue another calibration move.
+            if visible && !at_limit && remaining > 180 {
+                if let CenterNudge::Move {
+                    offset: [dx, dy], ..
+                } = plan
+                {
+                    self.first = false;
+                    self.nudges += 1;
+                    return self.steer(reading, [u + dx, v + dy], distance, Correction::Center);
+                }
+            }
+            if policy.can_release(edge, plan) {
+                return Step::Release;
+            }
         }
         if !visible {
             return Step::Adjust([0, 0]);
         }
-        let remaining = self.deadline.saturating_sub(now);
-        self.gains.control.chunks = (1 + remaining.saturating_sub(120) / 12)
-            .min(u64::from(ReticleControl::MAX_CHUNKS)) as u8;
         let direct = std::mem::take(&mut self.first) && self.target.confirmed() && distance > 75.;
         let (lx, ly) = if !direct && ring.state == ReticleState::Miss {
             self.target.swim.lead()
@@ -168,6 +202,17 @@ impl Aim {
         } else {
             Correction::Track
         };
+        self.steer(reading, aim, distance, correction)
+    }
+
+    fn steer(
+        &mut self,
+        reading: FlickObservation,
+        aim: [f64; 2],
+        distance: f64,
+        correction: Correction,
+    ) -> Step {
+        let direct = matches!(correction, Correction::Direct { .. });
         let sent = self.gains.approach(&reading, aim, distance, correction);
         if sent != [0; 2] {
             let step = Move {
@@ -187,6 +232,60 @@ impl Aim {
 mod tests {
     use super::*;
     use petit_game::GainObservation;
+
+    #[test]
+    fn verify_stationary_locks_once_and_use_the_flick_threshold() {
+        let fish = Fish {
+            bounds: [620., 340., 40., 40.],
+            score: 0.92,
+            gold: false,
+        };
+        let ring = |cx| ReticleCandidate {
+            cx,
+            cy: 360,
+            state: ReticleState::Hit,
+            score: 0.96,
+        };
+        for (flick, small) in [(false, 16), (true, 22)] {
+            let mut aim = Aim::new(flick);
+            aim.lock([0.5, 0.5], false);
+            aim.pressed(1000);
+            assert!(aim.follow(1.20, &[fish], false, Some(&[])));
+            assert_eq!(aim.guide(ring(640 - small), true, 1200, &[]), Step::Release);
+            // The ordinary and flick paths have different first-nudge thresholds.
+            assert!(matches!(
+                aim.guide(ring(639 - small), true, 1210, &[]),
+                Step::Adjust([1..=160, 0])
+            ));
+            aim.sent(1220);
+            assert!(aim.follow(1.48, &[fish], false, Some(&[])));
+            assert_eq!(aim.guide(ring(618), true, 1480, &[]), Step::Release);
+            assert_eq!(aim.nudges, 1);
+            aim.lock([0.5, 0.5], false);
+            assert_eq!(aim.nudges, 0);
+        }
+    }
+
+    #[test]
+    fn never_recenter_an_occluded_fish_or_release_a_distant_lock_at_timeout() {
+        let mut aim = Aim::new(true);
+        aim.lock([0.5, 0.5], false);
+        aim.pressed(1000);
+        let ring = |cx| ReticleCandidate {
+            cx,
+            cy: 360,
+            state: ReticleState::Hit,
+            score: 0.96,
+        };
+        assert_eq!(aim.guide(ring(603), false, 1300, &[]), Step::Release);
+        assert_eq!(aim.guide(ring(606), true, 7860, &[]), Step::Release);
+        assert!(matches!(
+            aim.guide(ring(600), true, 7860, &[]),
+            Step::Adjust(_)
+        ));
+        assert_eq!(aim.nudges, 0);
+    }
+
     #[test]
     fn follow_ring_with_bounded_steps_and_reject_unrelated_hits() {
         let mut aim = Aim::default();
