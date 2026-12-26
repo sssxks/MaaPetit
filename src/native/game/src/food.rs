@@ -144,7 +144,7 @@ impl<'a> FoodShop<'a> {
     }
 
     fn tap(&mut self, p: [usize; 2]) -> Result<()> {
-        self.send(p, p, 35, 0)
+        self.send(p, p, 12, 0)
     }
 
     /// Read the header and the disabled sell control before any input.

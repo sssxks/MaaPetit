@@ -243,6 +243,21 @@ final class TouchGame extends CastSession {
         }
     }
 
+    void tap(int x, int y, int duration) {
+        requireGame();
+        long down = now();
+        emit(down, MotionEvent.ACTION_DOWN, x, y);
+        boolean released = false;
+        try {
+            delay(Math.max(0, duration - (now() - down)));
+            requireGame();
+            emit(down, MotionEvent.ACTION_UP, x, y);
+            released = true;
+        } finally {
+            if (!released) emit(down, MotionEvent.ACTION_CANCEL, x, y);
+        }
+    }
+
     @Override void swipe(int x, int y, int endX, int endY, int duration, int hold) {
         requireGame();
         long down = now();

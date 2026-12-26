@@ -58,7 +58,8 @@ final class NativeFood {
         if (failed) return 0;
         try {
             if (trace != null) trace.add(core.pixels(), x, y, v);
-            game.swipe(x, y, u, v, ms, hold);
+            if (x == u && y == v && hold == 0) game.tap(x, y, ms);
+            else game.swipe(x, y, u, v, ms, hold);
             return 1;
         } catch (java.io.IOException | RuntimeException e) {
             failed = true;

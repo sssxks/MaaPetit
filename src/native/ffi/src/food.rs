@@ -22,6 +22,8 @@ struct Device {
     report: Progress,
     frames: u32,
     gestures: u32,
+    taps: u32,
+    tap_time: Duration,
     delays: u64,
     capture_time: Duration,
     gesture_time: Duration,
@@ -40,7 +42,12 @@ impl FoodDevice for Device {
         let begin = Instant::now();
         let ok = (self.swipe)(g.from[0], g.from[1], g.to[0], g.to[1], g.duration, g.hold) > 0;
         self.gestures += 1;
-        self.gesture_time += begin.elapsed();
+        let elapsed = begin.elapsed();
+        self.gesture_time += elapsed;
+        if g.from == g.to {
+            self.taps += 1;
+            self.tap_time += elapsed;
+        }
         ok
     }
     fn progress(&mut self, index: usize, checked: usize) {
@@ -145,6 +152,7 @@ fn run(input: &[u8], mut device: Device, engine: Engine) -> Option<Value> {
         "totalMs":start.elapsed().as_millis(),
         "frames":device.frames,"delayMs":device.delays,
         "frameMs":device.capture_time.as_millis(),
+        "taps":device.taps,"tapMs":device.tap_time.as_millis(),
         "gestures":device.gestures,"gestureMs":device.gesture_time.as_millis(),
         "lines":reader.lines,"ocrMs":reader.elapsed.as_millis()
     });
@@ -197,6 +205,8 @@ pub unsafe extern "C" fn maapetit_food_run_v1(
         report,
         frames: 0,
         gestures: 0,
+        taps: 0,
+        tap_time: Duration::ZERO,
         delays: 0,
         capture_time: Duration::ZERO,
         gesture_time: Duration::ZERO,
