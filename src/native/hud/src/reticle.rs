@@ -2,6 +2,9 @@
 
 use std::f64::consts::PI;
 
+#[cfg(target_arch = "aarch64")]
+mod dot;
+
 const W: usize = 1280;
 const H: usize = 720;
 const HALF: usize = W / 2;
@@ -72,19 +75,33 @@ impl Template {
         }
     }
 
-    fn correlation(&self, hp: &[u32], center: usize) -> f64 {
-        let start = center - self.height / 2 * W - self.width / 2;
+    fn moments(&self, hp: &[u8], start: usize) -> (u32, u32, u32) {
         let (mut sum, mut squares, mut dot) = (0, 0, 0);
         for (row, weights) in hp[start..]
             .chunks(W)
             .zip(self.weights.chunks_exact(self.width))
         {
             for (&v, &weight) in row[..self.width].iter().zip(weights) {
+                let v = u32::from(v);
                 sum += v;
                 squares += v * v;
                 dot += v * u32::from(weight);
             }
         }
+        (sum, squares, dot)
+    }
+
+    fn correlation(&self, hp: &[u8], center: usize) -> f64 {
+        let start = center - self.height / 2 * W - self.width / 2;
+        #[cfg(target_arch = "aarch64")]
+        let (sum, squares, dot) = if std::arch::is_aarch64_feature_detected!("dotprod") {
+            // SAFETY: the running processor advertises the Arm dot product extension.
+            unsafe { dot::moments(self, hp, start) }
+        } else {
+            self.moments(hp, start)
+        };
+        #[cfg(not(target_arch = "aarch64"))]
+        let (sum, squares, dot) = self.moments(hp, start);
         let sum = f64::from(sum);
         let variance = f64::from(squares) - sum * sum / self.weights.len() as f64;
         if variance > 0.0 {
@@ -99,7 +116,8 @@ pub struct Detector {
     templates: Vec<Template>,
     gaussian: [f32; 21],
     directions: [(f64, f64); 72],
-    highpass: Vec<u32>,
+    highpass: Vec<u8>,
+    scratch: Vec<u32>,
     small: Vec<f32>,
     blurred: Vec<f32>,
     ring: Vec<f32>,
@@ -171,6 +189,7 @@ impl Detector {
                 (angle.cos(), angle.sin())
             }),
             highpass: vec![0; W * H],
+            scratch: vec![0; W * H],
             small: vec![0.0; W * H / 4],
             blurred: vec![0.0; W * H / 4],
             ring: vec![0.0; W * H],
@@ -213,7 +232,7 @@ impl Detector {
             } else {
                 *small += white * 0.25;
             }
-            self.highpass[i] = (white * 100.0).round() as u32;
+            self.scratch[i] = (white * 100.0).round() as u32;
         }
         blur(&self.small, &mut self.blurred, 1, &self.gaussian);
         blur(&self.blurred, &mut self.small, HALF, &self.gaussian);
@@ -228,6 +247,7 @@ impl Detector {
             let row = y / 2 * HALF;
             let other = neighbor(y, H / 2) * HALF;
             let small = &self.small;
+            let white = &self.scratch[y * W..(y + 1) * W];
             for (x, v) in line.iter_mut().enumerate() {
                 let a = x / 2;
                 let b = neighbor(x, HALF);
@@ -238,7 +258,7 @@ impl Detector {
                 *v = if hud(x, y) {
                     0
                 } else {
-                    (*v as f32 / 100.0 - bg) as u32
+                    (white[x] as f32 / 100.0 - bg) as u8
                 };
             }
         }
@@ -363,7 +383,8 @@ impl Detector {
         for (value, &red) in self.ring.iter_mut().zip(&self.red) {
             *value = u8::from(red) as f32;
         }
-        let queue = &mut self.highpass;
+        // The scaled white plane is dead once the byte response is ready.
+        let queue = &mut self.scratch;
         for i in 0..self.red.len() {
             if !self.red[i] {
                 continue;
