@@ -43,17 +43,7 @@ struct Network {
 }
 
 fn network(context: &Context) -> Network {
-    #[derive(Deserialize)]
-    struct Node {
-        custom_action_param: Network,
-    }
-    context
-        .get_node_data("MaaPetit_NetworkReconnect")
-        .ok()
-        .flatten()
-        .and_then(|data| serde_json::from_str::<Node>(&data).ok())
-        .map(|node| node.custom_action_param)
-        .unwrap_or_default()
+    super::key::settings(context, "MaaPetit_NetworkReconnect").unwrap_or_default()
 }
 
 fn observe(session: &Session<'_>, entered: bool, passes: u8) -> Option<Step> {
