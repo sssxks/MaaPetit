@@ -34,6 +34,37 @@ fn silu_min(scale: f32) -> f32 {
     -hi
 }
 
+// Score both uncorrelated inputs (sum of squared errors) and constant
+// patches (squared error of the sum). A tiny DC offset in a 3x3 edge
+// filter can otherwise flip a whole region of a segmentation mask.
+// The packed weights, dot product and per-output multiplier are unchanged.
+fn weight_scale(row: &[f32]) -> f32 {
+    let peak = row.iter().fold(0f32, |m, v| m.max(v.abs()));
+    let mut best_scale = peak / 127.;
+    if best_scale <= 1e-12 {
+        return best_scale;
+    }
+    let mut best_loss = f32::INFINITY;
+    // Search eighth-code intervals near full scale. Nine-tap kernels are
+    // cheap enough to explore a wider range, keeping at least seven bits.
+    let slack = if row.len() == 9 { 56 } else { 8 };
+    for j in 0..=8 * slack {
+        let scale = peak / (127. - j as f32 / 8.);
+        let (mut sum, mut energy) = (0., 0.);
+        for &v in row {
+            let error = (v / scale).round_ties_even() * scale - v;
+            energy += error * error;
+            sum += error;
+        }
+        let loss = energy + sum * sum;
+        if loss < best_loss {
+            best_loss = loss;
+            best_scale = scale;
+        }
+    }
+    best_scale
+}
+
 impl Filter {
     fn quantize(&self, x: Quant, y: Quant) -> Result<Op> {
         let mut scales = Vec::with_capacity(self.outputs);
@@ -41,10 +72,9 @@ impl Filter {
         let mut biases = Vec::with_capacity(self.outputs);
         let size = self.weights.len() / self.outputs;
         for (&bias, row) in self.bias.iter().zip(self.weights.chunks_exact(size)) {
-            let peak = row.iter().fold(0f32, |m, v| m.max(v.abs()));
             // Nearly empty channels can still carry a bias. Keep its integer
             // representation in range without saturating the following dot.
-            let scale = (peak / 127.)
+            let scale = weight_scale(row)
                 .max(bias.abs() / x.scale / (1u64 << 29) as f32)
                 .max(1e-12);
             let qbias = (bias / (scale * x.scale)).round_ties_even();
@@ -313,6 +343,17 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn rounding_a_high_pass_filter_preserves_constant_patches() {
+        let row = [-1., -1., -1., -1., 8., -1., -1., -1., -1.];
+        let scale = weight_scale(&row);
+        let dc: f32 = row
+            .iter()
+            .map(|v| (v / scale).round_ties_even() * scale)
+            .sum();
+        assert_eq!(dc, 0.);
     }
 
     #[test]
