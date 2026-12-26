@@ -67,6 +67,7 @@ pub struct Scan {
 
 enum Phase {
     Searching,
+    AfterLanding { since: u64 },
     Reacquire { lock: TargetLock, remaining: u8 },
     Fishing(Cast),
     Landing,
@@ -200,7 +201,9 @@ impl Run {
 
     pub fn request(&self) -> Request {
         match &self.phase {
-            Phase::Searching | Phase::Reacquire { .. } => Request::Scan,
+            Phase::Searching | Phase::AfterLanding { .. } | Phase::Reacquire { .. } => {
+                Request::Scan
+            }
             Phase::Fishing(Cast::Idle | Cast::Aiming { .. }) => Request::Aim,
             Phase::CheckLine { .. }
             | Phase::Retracting { .. }
@@ -235,7 +238,7 @@ impl Run {
     pub fn select_target(&self, candidates: impl Iterator<Item = [f32; 2]>) -> Option<[f32; 2]> {
         let lock = match &self.phase {
             Phase::Reacquire { lock, .. } => lock,
-            Phase::Searching => self.patrol.sightings(),
+            Phase::Searching | Phase::AfterLanding { .. } => self.patrol.sightings(),
             _ => return None,
         };
         lock.select(candidates.map(|p| (p, p)))
@@ -255,11 +258,20 @@ impl Run {
             _ => (gear, target),
         };
         let ready = gear == Gear::Ready;
-        if !matches!(self.phase, Phase::Searching | Phase::Reacquire { .. }) {
-            return None;
+        match self.phase {
+            Phase::Searching | Phase::AfterLanding { .. } | Phase::Reacquire { .. } => {}
+            _ => return None,
         }
         if self.deadline.is_some_and(|end| now >= end) {
             return Some(self.stop(End::Deadline));
+        }
+        // The toast can be readable while the landing animation still hides
+        // the rod. Wait in place and ignore sightings until the selector returns.
+        if let Phase::AfterLanding { since } = self.phase {
+            if gear == Gear::Unavailable && now.saturating_sub(since) < 3000 {
+                return Some(Command::Settle);
+            }
+            self.phase = Phase::Searching;
         }
         // The shortcut may be hidden during the eating animation. Never
         // spend again if the first tap left an empty meter on screen.
@@ -425,6 +437,9 @@ impl Run {
             Outcome::Unconfirmed
         };
         let command = self.finish_target(now, outcome)?;
+        if matches!(self.phase, Phase::Searching) {
+            self.phase = Phase::AfterLanding { since: now };
+        }
         if let Some(name) = name {
             self.report.catches.push(name);
         }
@@ -557,6 +572,45 @@ mod tests {
             Some(Command::Release)
         );
         assert_eq!(run.request(), Request::Evidence);
+    }
+
+    #[test]
+    fn landing_toast_can_precede_the_return_of_the_rod() {
+        let hidden = |run: &mut Run, t| {
+            run.scan(
+                t,
+                Scan {
+                    gear: Gear::Unavailable,
+                    shore: None,
+                    target: Some(POINT),
+                    stalled: false,
+                },
+            )
+        };
+        for name in [None, Some("黄脚立".to_owned())] {
+            let mut run = Run::island();
+            face(&mut run, 0);
+            hook(&mut run, 1000);
+            assert_eq!(run.landed(8000, name), Some(Command::Settle));
+            assert_eq!(hidden(&mut run, 8412), Some(Command::Settle));
+            assert_eq!(hidden(&mut run, 9100), Some(Command::Settle));
+            assert!(matches!(scan(&mut run, 9500), Command::Walk(..)));
+            face(&mut run, 9501);
+        }
+
+        let mut run = Run::island();
+        face(&mut run, 0);
+        hook(&mut run, 1000);
+        assert_eq!(
+            run.landed(8000, Some("黄脚立".into())),
+            Some(Command::Settle)
+        );
+        assert_eq!(hidden(&mut run, 10999), Some(Command::Settle));
+        assert_eq!(hidden(&mut run, 11000), Some(Command::Stop));
+        let (end, report) = run.summary().unwrap();
+        assert_eq!(end, End::Rod(Action::NotReady));
+        assert_eq!(report.catches, ["黄脚立"]);
+        assert_eq!(report.meal_requests, 0);
     }
 
     #[test]
