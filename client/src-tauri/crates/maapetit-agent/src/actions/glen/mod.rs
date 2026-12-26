@@ -141,11 +141,8 @@ impl Shop<'_> {
         let key = self.account(&root)?;
         let stats =
             build_fishing_stats_readonly_in_root(&root, &key).map_err(|_| "无法读取钓鱼记录。")?;
-        let settings = std::fs::read(root.join("config/mxu-MaaPetit.json"))
-            .ok()
-            .and_then(|v| serde_json::from_slice::<Value>(&v).ok())
-            .unwrap_or_default();
-        let day = plan::day(Utc::now(), &settings["settings"]);
+        let day =
+            maapetit_account::catch_day(&root, Utc::now()).map_err(|_| "无法获取服务器日期。")?;
         Ok(Plan::new(config, &stats["stats"]["days"][&day]))
     }
 }

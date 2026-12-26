@@ -67,7 +67,7 @@ fn server_zone(root: &Path) -> Result<FixedOffset> {
     };
     Ok(FixedOffset::east_opt(hours * 3600).unwrap())
 }
-fn midnight(now: Stamp) -> Stamp {
+fn reset_at(now: Stamp) -> Stamp {
     (now - TimeDelta::hours(6))
         .date_naive()
         .and_hms_opt(6, 0, 0)
@@ -75,6 +75,13 @@ fn midnight(now: Stamp) -> Stamp {
         .and_local_timezone(*now.offset())
         .unwrap()
 }
+/// Resolve the same 06:00 game day used for writes, independent of the host timezone.
+pub fn catch_day(root: &Path, now: DateTime<Utc>) -> Result<String> {
+    Ok(reset_at(now.with_timezone(&server_zone(root)?))
+        .date_naive()
+        .to_string())
+}
+
 fn iso(now: Stamp) -> String {
     now.to_rfc3339_opts(SecondsFormat::Millis, false)
 }
@@ -92,7 +99,7 @@ struct Segment {
 }
 impl Segment {
     fn new(kind: CatchKind, mode: &str, meta: Value, now: Stamp) -> Self {
-        let day = midnight(now).date_naive().to_string();
+        let day = reset_at(now).date_naive().to_string();
         let prefix = if kind == CatchKind::Fishing {
             mode
         } else {
@@ -243,10 +250,10 @@ impl CatchSession {
     }
     fn advance_to(&mut self, now: Stamp, tick: Instant) -> Result {
         let active = tick.duration_since(self.tick).as_secs_f64();
-        let start = midnight(now);
+        let start = reset_at(now);
         let last = self.current.last;
         if start > last {
-            let cutoff = midnight(last) + TimeDelta::days(1);
+            let cutoff = reset_at(last) + TimeDelta::days(1);
             let wall = (now - last).as_seconds_f64();
             let saved = self.current.active;
             self.current

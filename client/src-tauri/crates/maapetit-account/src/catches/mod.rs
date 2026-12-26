@@ -47,4 +47,4 @@ pub enum SessionEnd {
 }
 mod session;
 mod store;
-pub use session::CatchSession;
+pub use session::{catch_day, CatchSession};

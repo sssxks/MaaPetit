@@ -247,3 +247,27 @@ fn running_rates_and_duration_limits_follow_latest_committed_snapshot() {
     assert!(matches!(report.stop(),Some(FishingStop::TimeLimit{minutes}) if minutes.get()==5));
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn day_selection_uses_six_in_the_configured_server_timezone() {
+    let root = make_temp_root("catch_day");
+    let now = "2026-12-25T22:00:00Z".parse().unwrap();
+    assert_eq!(catch_day(&root, now).unwrap(), "2026-12-26");
+    assert_eq!(
+        catch_day(&root, now - TimeDelta::seconds(1)).unwrap(),
+        "2026-12-25"
+    );
+    fs::create_dir_all(root.join("config")).unwrap();
+    for settings in [
+        json!({"gameServer":"eu"}),
+        json!({"aggregatorSource":"gameta_us"}),
+    ] {
+        fs::write(
+            root.join("config/mxu-MaaPetit.json"),
+            json!({"settings":settings}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(catch_day(&root, now).unwrap(), "2026-12-25");
+    }
+    fs::remove_dir_all(root).unwrap();
+}

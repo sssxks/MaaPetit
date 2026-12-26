@@ -1,6 +1,6 @@
 //! Compile the daily ledger into species quotas. A draft never consumes quota.
 use super::super::zh;
-use chrono::{DateTime, TimeDelta, Utc};
+
 use serde::Deserialize;
 use serde_json::Value;
 use std::{collections::HashMap, sync::LazyLock};
@@ -38,24 +38,6 @@ fn species(text: &str) -> Option<Species> {
         folded.split_whitespace().collect()
     };
     FISH.get(key.as_str()).copied()
-}
-
-pub(super) fn day(now: DateTime<Utc>, settings: &Value) -> String {
-    let offset = match settings["gameServer"]
-        .as_str()
-        .filter(|s| matches!(*s, "cn" | "asia" | "cht" | "us" | "eu"))
-        .or_else(|| {
-            settings["aggregatorSource"]
-                .as_str()?
-                .strip_prefix("gameta_")
-        }) {
-        Some("us") => -5,
-        Some("eu") => 1,
-        _ => 8,
-    };
-    (now + TimeDelta::hours(offset - 6))
-        .date_naive()
-        .to_string()
 }
 
 fn add(counts: &mut Counts, map: &Value) {
@@ -329,12 +311,5 @@ mod tests {
             assert_eq!(config.reserve(), 3);
         }
         assert!(serde_json::from_value::<Config>(json!({"reserve_count":"-1"})).is_err());
-    }
-    #[test]
-    fn server_day_resets_at_local_six() {
-        let now = "2026-12-25T22:00:00Z".parse().unwrap();
-        assert_eq!(day(now, &Value::Null), "2026-12-26");
-        assert_eq!(day(now - TimeDelta::seconds(1), &Value::Null), "2026-12-25");
-        assert_eq!(day(now, &json!({"gameServer":"eu"})), "2026-12-25");
     }
 }
