@@ -107,9 +107,21 @@ pub struct Coast {
 }
 
 pub fn measure(mask: &[u8]) -> Option<Coast> {
-    if mask.len() != 320 * 192 {
-        return None;
+    boundaries(mask).0
+}
+
+/// Local boundary of the combined water and deck, relative to the avatar.
+/// A ramp can completely obscure the sea while its edge remains visible.
+pub struct Edge {
+    pub normal: [f32; 2],
+    pub distance: f32,
+}
+
+pub fn boundaries(mask: &[u8]) -> (Option<Coast>, Option<Edge>) {
+    if mask.len() != AREA {
+        return (None, None);
     }
+    let (mut dx_sum, mut dy_sum, mut nearby, mut deck, mut gap) = (0, 0, 0, 0, 20000);
     let (mut nx, mut ny, mut ocean, mut land, mut pier) = (0., 0., 0, 0, 0);
     let (mut visible_pier, mut px, mut py) = (0, 0., 0.);
     let mut closest = 20000;
@@ -120,7 +132,15 @@ pub fn measure(mask: &[u8]) -> Option<Coast> {
             if d > 110 * 110 {
                 continue;
             }
-            match mask[(y * 320 + x) as usize] {
+            let label = mask[(y * 320 + x) as usize];
+            if d <= 82 * 82 && matches!(label, 1 | 2) {
+                nearby += 1;
+                deck += i32::from(label == 2);
+                gap = gap.min(d);
+                dx_sum += dx;
+                dy_sum += dy;
+            }
+            match label {
                 1 => {
                     ocean += 1;
                     nx += dx as f32;
@@ -141,18 +161,28 @@ pub fn measure(mask: &[u8]) -> Option<Coast> {
             }
         }
     }
+    // Reject small patches and views from the middle of the deck. The
+    // open water at the far corners must not pull the tangent off the ramp.
+    let edge_len = (dx_sum as f32).hypot(dy_sum as f32);
+    let edge = (deck >= 230 && land >= 350 && edge_len > 18. * nearby as f32).then(|| Edge {
+        normal: [dx_sum as f32 / edge_len, dy_sum as f32 / edge_len],
+        distance: (gap as f32).sqrt() / HEIGHT as f32,
+    });
     let len = nx.hypot(ny);
     if ocean < 175 || land < 350 || len < 12. * ocean as f32 {
-        return None;
+        return (None, edge);
     }
-    Some(Coast {
-        normal: [nx / len, ny / len],
-        distance: (closest as f32).sqrt() / 192.,
-        // Near a pier entrance the deck can obscure most of the sea
-        // before it reaches the avatar's immediate surroundings.
-        pier_offset: (pier > 390 || (visible_pier > 900 && ocean < 350))
-            .then(|| (px * ny - py * nx) / (len * visible_pier as f32 * 192.)),
-    })
+    (
+        Some(Coast {
+            normal: [nx / len, ny / len],
+            distance: (closest as f32).sqrt() / 192.,
+            // Near a pier entrance the deck can obscure most of the sea
+            // before it reaches the avatar's immediate surroundings.
+            pier_offset: (pier > 390 || (visible_pier > 900 && ocean < 350))
+                .then(|| (px * ny - py * nx) / (len * visible_pier as f32 * 192.)),
+        }),
+        edge,
+    )
 }
 
 #[cfg(test)]
@@ -222,6 +252,26 @@ mod tests {
             row.reverse();
         }
         assert!(measure(&mask).unwrap().pier_offset.unwrap() < -0.3);
+    }
+
+    #[test]
+    fn a_ramp_can_hide_the_sea_without_hiding_its_local_edge() {
+        let mut mask = vec![0; AREA];
+        let rows = mask.as_chunks_mut::<WIDTH>().0;
+        for row in &mut rows[..116] {
+            row[45..136].fill(2);
+        }
+        let (coast, edge) = boundaries(&mask);
+        assert!(coast.is_none());
+        let edge = edge.unwrap();
+        assert!(edge.normal[0] < -0.7 && edge.normal[1] < 0.);
+        assert!((0.12..0.15).contains(&edge.distance));
+        mask.fill(2);
+        assert!(boundaries(&mask).1.is_none());
+        mask.fill(0);
+        mask[..WIDTH * 82].fill(1);
+        mask[WIDTH * 82..WIDTH * 84].fill(2);
+        assert!(boundaries(&mask).1.is_none());
     }
 
     #[test]

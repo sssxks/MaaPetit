@@ -31,8 +31,8 @@ pub use reticle::{
     Candidate as ReticleCandidate, Detector as ReticleDetector, State as ReticleState,
 };
 pub use shore::{
-    AREA, Coast, Tensor, VIEW_BYTES, mask as shore_mask, measure as measure_shore,
-    preprocess as preprocess_shore,
+    AREA, Coast, Edge, Tensor, VIEW_BYTES, boundaries, mask as shore_mask,
+    measure as measure_shore, preprocess as preprocess_shore,
 };
 pub use targets::reachable as reachable_fish;
 pub use tensor::{bobber as bobber_tensor, fish as fish_tensor};
