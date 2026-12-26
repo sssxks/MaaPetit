@@ -143,10 +143,117 @@ fn dot(template: &[u8], search: &[u8]) -> i32 {
     let mut sum = 0;
     for (t, s) in template.chunks(W).zip(search.chunks(W)).take(TH) {
         for (&a, &b) in t[..TW].iter().zip(&s[..TW]) {
-            sum += a as i32 * b as i32;
+            sum += (a as i32 - 128) * b as i32;
         }
     }
     sum
+}
+
+// All kernels subtract 128 from the template. It then fits in a signed
+// byte for VPDPBUSD, and the same offset cancels in the covariance.
+fn correlate(template: &[u8], search: &[u8], products: &mut [i32; NX * NY]) {
+    assert!(template.len() >= (TH - 1) * W + TW);
+    assert!(search.len() >= (TH + NY - 2) * W + TW + NX - 1);
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("avx512vnni") && is_x86_feature_detected!("avx512bw") {
+            // SAFETY: CPU features and both strided extents checked above.
+            return unsafe { x86::vnni(template, search, products) };
+        }
+        if is_x86_feature_detected!("avx2") {
+            // SAFETY: same bounds as above, AVX2 supported.
+            return unsafe { x86::avx2(template, search, products) };
+        }
+    }
+    for (i, product) in products.iter_mut().enumerate() {
+        *product = dot(template, &search[i / NX * W + i % NX..]);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+mod x86 {
+    use super::*;
+    use std::arch::x86_64::*;
+
+    // Reuse each template load across independent accumulators. Overlap the
+    // last block so even the right edge has a fixed trip count and no overread.
+    const BLOCK: usize = 6;
+    const _: () = assert!(TW == 85 && NX >= BLOCK);
+
+    #[target_feature(enable = "avx512vnni,avx512bw")]
+    pub(super) unsafe fn vnni(template: &[u8], search: &[u8], products: &mut [i32; NX * NY]) {
+        const TAIL: u64 = (1 << (TW - 64)) - 1;
+        let bias = _mm512_set1_epi8(-128);
+        for (y, row) in products.chunks_exact_mut(NX).enumerate() {
+            for block in 0..NX.div_ceil(BLOCK) {
+                let x = (block * BLOCK).min(NX - BLOCK);
+                let out = &mut row[x..x + BLOCK];
+                let mut acc = [_mm512_setzero_si512(); BLOCK];
+                for r in 0..TH {
+                    // SAFETY: caller checked both extents. Each row reads 64
+                    // bytes then exactly TW-64 enabled lanes, including at x=NX-1.
+                    unsafe {
+                        let t = template.as_ptr().add(r * W);
+                        let a = _mm512_xor_si512(_mm512_loadu_si512(t.cast()), bias);
+                        let b =
+                            _mm512_xor_si512(_mm512_maskz_loadu_epi8(TAIL, t.add(64).cast()), bias);
+                        for (j, sum) in acc.iter_mut().enumerate() {
+                            let p = search.as_ptr().add((y + r) * W + x + j);
+                            *sum = _mm512_dpbusd_epi32(*sum, _mm512_loadu_si512(p.cast()), a);
+                            *sum = _mm512_dpbusd_epi32(
+                                *sum,
+                                _mm512_maskz_loadu_epi8(TAIL, p.add(64).cast()),
+                                b,
+                            );
+                        }
+                    }
+                }
+                for (dst, v) in out.iter_mut().zip(acc) {
+                    *dst = _mm512_reduce_add_epi32(v);
+                }
+            }
+        }
+    }
+
+    #[target_feature(enable = "avx2")]
+    pub(super) unsafe fn avx2(template: &[u8], search: &[u8], products: &mut [i32; NX * NY]) {
+        let bias = _mm256_set1_epi16(128);
+        let mask = _mm256_setr_epi16(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, -1, -1, -1, -1);
+        for (y, row) in products.chunks_exact_mut(NX).enumerate() {
+            for block in 0..NX.div_ceil(BLOCK) {
+                let x = (block * BLOCK).min(NX - BLOCK);
+                let out = &mut row[x..x + BLOCK];
+                let mut acc = [_mm256_setzero_si256(); BLOCK];
+                for r in 0..TH {
+                    for offset in [0, 16, 32, 48, 64, TW - 16] {
+                        // SAFETY: each load stays in the checked 85-byte row.
+                        // Mask the overlap in the last 16 bytes of the template.
+                        unsafe {
+                            let t = template.as_ptr().add(r * W + offset);
+                            let mut a = _mm256_sub_epi16(
+                                _mm256_cvtepu8_epi16(_mm_loadu_si128(t.cast())),
+                                bias,
+                            );
+                            if offset == TW - 16 {
+                                a = _mm256_and_si256(a, mask);
+                            }
+                            for (j, sum) in acc.iter_mut().enumerate() {
+                                let p = search.as_ptr().add((y + r) * W + x + j + offset);
+                                let b = _mm256_cvtepu8_epi16(_mm_loadu_si128(p.cast()));
+                                *sum = _mm256_add_epi32(*sum, _mm256_madd_epi16(a, b));
+                            }
+                        }
+                    }
+                }
+                for (dst, v) in out.iter_mut().zip(acc) {
+                    let halves =
+                        _mm_add_epi32(_mm256_castsi256_si128(v), _mm256_extracti128_si256::<1>(v));
+                    let pairs = _mm_hadd_epi32(halves, halves);
+                    *dst = _mm_cvtsi128_si32(_mm_hadd_epi32(pairs, pairs));
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -181,16 +288,18 @@ fn estimate(
             }
             let mean = stats[0] as f64 / (TW * TH) as f64;
             let norm = variance.sqrt();
+            let mut products = [0; NX * NY];
+            correlate(template, &curr[sy * W + sx..], &mut products);
             let mut best = 0;
             for y in 0..NY {
                 for x in 0..NX {
-                    let pixel = (sy + y) * W + sx + x;
-                    let cross = dot(template, &curr[pixel..]);
+                    let cross = products[y * NX + x];
                     let win = window(table, (sy + y) * STRIDE + sx + x);
                     let denom = energy(win, TW * TH).sqrt() * norm;
                     let i = y * NX + x;
                     scores[i] = if denom > 0. {
-                        ((cross as f64 - mean * win[0] as f64) / denom).clamp(-1., 1.) as f32
+                        ((cross as f64 - (mean - 128.) * win[0] as f64) / denom).clamp(-1., 1.)
+                            as f32
                     } else {
                         0.
                     };
@@ -269,5 +378,29 @@ fn consensus(votes: &[Vote]) -> [f64; 2] {
         best.shift
     } else {
         [0.; 2]
+    }
+}
+
+#[test]
+fn correlation_matches_signed_dot_at_every_search_offset() {
+    let mut state = 1u32;
+    let mut pixels = |len| {
+        (0..len)
+            .map(|_| {
+                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                (state >> 24) as u8
+            })
+            .collect::<Vec<_>>()
+    };
+    let template = pixels((TH - 1) * W + TW);
+    let search = pixels((TH + NY - 2) * W + TW + NX - 1);
+    let mut products = [0; NX * NY];
+    correlate(&template, &search, &mut products);
+    for (i, product) in products.into_iter().enumerate() {
+        assert_eq!(
+            product,
+            dot(&template, &search[i / NX * W + i % NX..]),
+            "offset {i}"
+        );
     }
 }
