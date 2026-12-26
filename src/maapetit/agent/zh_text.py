@@ -23,7 +23,7 @@ from pathlib import Path
 # recipe, crop, and system-modal vocabulary across zh-TW).
 _terms = json.loads(Path(__file__).with_name("ocr_terms.json").read_text(encoding="utf-8"))
 TRAD_TO_SIMP: dict[int, int] = str.maketrans(_terms["traditional"], _terms["simplified"])
-ZH_UI_REGIONAL_ALIASES: dict[str, str] = _terms["ui"]
+ZH_UI_REGIONAL_ALIASES: dict[str, str] = {str(k): str(v) for k, v in _terms["ui"].items()}
 
 _UI_ALIAS_RE = re.compile(
     "|".join(re.escape(k) for k in sorted(ZH_UI_REGIONAL_ALIASES, key=len, reverse=True))

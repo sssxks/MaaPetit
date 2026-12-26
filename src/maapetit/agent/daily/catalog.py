@@ -122,7 +122,7 @@ KNOWN_RESIDENT_NAMES: tuple[str, ...] = tuple(dict.fromkeys((
 
 # 友邻与功能 NPC 对话选项黑名单（常驻自动对话与「自动找友邻聊天」共享同一真源）。
 _labels = json.loads(Path(__file__).with_name("labels.json").read_text(encoding="utf-8"))
-DEFAULT_DIALOGUE_CHOICE_BLACKLIST: tuple[str, ...] = tuple(_labels["dialogue_choice_blacklist"])
+DEFAULT_DIALOGUE_CHOICE_BLACKLIST: tuple[str, ...] = tuple(str(label) for label in _labels["dialogue_choice_blacklist"])
 
 
 def _compact_resident_text(text: str) -> str:
