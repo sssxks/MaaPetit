@@ -1,0 +1,171 @@
+use crate::actions::template::hsv;
+use image::GrayImage;
+use imageproc::{
+    distance_transform::Norm,
+    morphology::{close, open},
+    region_labelling::{connected_components, Connectivity},
+};
+use petit_hud::{Tensor, AREA};
+
+pub(super) fn coast(logits: &Tensor) -> Vec<u8> {
+    let mut mask = vec![0; AREA];
+    petit_hud::shore_mask(
+        logits,
+        mask.as_mut_slice()
+            .try_into()
+            .expect("fixed coast mask length"),
+    );
+    mask
+}
+
+pub(super) fn inland([land, line, water]: &Tensor) -> Vec<u8> {
+    // v4 combines soil with background. Probability(water) >= 0.5 iff
+    // the other two logits, relative to water, sum to at most one.
+    let raw = GrayImage::from_fn(320, 192, |x, y| {
+        let i = (y * 320 + x) as usize;
+        let wet = water[i] >= land[i]
+            && water[i] >= line[i]
+            && (land[i] - water[i]).exp() + (line[i] - water[i]).exp() <= 1.;
+        image::Luma([u8::from(wet) * 255])
+    });
+    let mut mask = open(&raw, Norm::L1, 1).into_raw();
+    for v in &mut mask {
+        *v = u8::from(*v > 0);
+    }
+    mask
+}
+
+fn components(mask: &mut GrayImage, foreground: u8, min_size: usize) {
+    let labels = connected_components(mask, Connectivity::Eight, image::Luma([255 - foreground]));
+    let mut counts = vec![(0usize, false); 1];
+    for (x, y, label) in labels.enumerate_pixels() {
+        let id = label[0] as usize;
+        if id == 0 {
+            continue;
+        }
+        if id >= counts.len() {
+            counts.resize(id + 1, (0, false));
+        }
+        counts[id].0 += 1;
+        counts[id].1 |= x == 0 || x == 319 || y == 0 || y == 191;
+    }
+    for (p, &id) in mask.iter_mut().zip(labels.as_raw()) {
+        let (size, edge) = counts[id as usize];
+        if id != 0 && size < min_size && (foreground != 0 || !edge) {
+            *p = 255 - foreground;
+        }
+    }
+}
+
+pub(super) fn bazaar(bgra: &[u8]) -> Vec<u8> {
+    // Each 320×192 model cell covers 15 reference pixels. Use the canal
+    // and periwinkle deck bands, then remove small disconnected regions.
+    let mut canal = GrayImage::new(320, 192);
+    let mut deck = GrayImage::new(320, 192);
+    let pixels = bgra.as_chunks::<4>().0;
+    for y in 0..192 {
+        let row = (2 * y + 1) * 720 / 384;
+        for x in 0..320 {
+            let [b, g, r, _] = pixels[row * 1280 + 4 * x + 2].map(i32::from);
+            let [h, s, v] = hsv(r, g, b);
+            let i = y * 320 + x;
+            if row >= 72 && (92..=110).contains(&h) && s >= 190 && r <= 22 && v >= 48 {
+                canal.as_mut()[i] = 255;
+            } else if row >= 85
+                && (112..=123).contains(&h)
+                && (68..=208).contains(&s)
+                && v >= 142
+                && r >= 48
+            {
+                deck.as_mut()[i] = 255;
+            }
+        }
+    }
+    let mut canal = open(&canal, Norm::L1, 1);
+    components(&mut canal, 255, 367);
+    let mut canal = close(&canal, Norm::L2, 3);
+    // Shadows and rings make small enclosed holes inside the canal.
+    components(&mut canal, 0, 1467);
+    let mut deck = close(&deck, Norm::L2, 2);
+    components(&mut deck, 255, 667);
+    canal
+        .iter()
+        .zip(deck.iter())
+        .map(|(&w, &d)| if d != 0 { 2 } else { u8::from(w != 0) })
+        .collect()
+}
+
+pub(super) fn at(mask: &[u8], x: f32, y: f32) -> u8 {
+    mask[(y * 192. / 720.) as usize * 320 + (x / 4.) as usize]
+}
+
+/// Reject a target in a second pond across a land bridge, or behind a
+/// peninsula longer than the cast can cross.
+pub(super) fn same_pond(mask: &[u8], x: f32, y: f32) -> bool {
+    let (dx, dy) = (x - 640., y - 450.);
+    let distance = dx.hypot(dy);
+    if distance < 60. {
+        return true;
+    }
+    let mut first = None;
+    let mut phase = 0;
+    let mut run = 0;
+    for i in 0..32 {
+        let t = 0.06 + 0.9 * i as f32 / 31.;
+        let x = ((640. + dx * t) / 4.).round_ties_even() as usize;
+        let y = ((450. + dy * t) * 192. / 720.).round_ties_even() as usize;
+        let wet = (y.saturating_sub(2)..=(y + 2).min(191)).any(|row| {
+            mask[row * 320 + x.saturating_sub(2)..=row * 320 + (x + 2).min(319)].contains(&1)
+        });
+        if wet {
+            first.get_or_insert(t);
+        }
+        if wet == (phase != 1) {
+            run += 1;
+            if run >= [2, 3, 2][phase] {
+                phase += 1;
+                if phase == 3 {
+                    return false;
+                }
+                run = 0;
+            }
+        } else {
+            run = 0;
+        }
+    }
+    first.is_some_and(|t| t * distance <= 180.)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reject_crossing_islands_and_wide_banks() {
+        let mut mask = vec![1; AREA];
+        assert!(same_pond(&mask, 1080., 450.));
+        for row in mask.as_chunks_mut::<320>().0 {
+            row[190..218].fill(0);
+        }
+        assert!(!same_pond(&mask, 1080., 450.));
+        assert!(same_pond(&mask, 730., 450.));
+        for row in mask.as_chunks_mut::<320>().0 {
+            row[160..218].fill(0);
+        }
+        assert!(!same_pond(&mask, 1080., 450.));
+    }
+    #[test]
+    fn canal_keeps_fish_holes_but_excludes_bridge_deck() {
+        let mut image = vec![[0u8; 4]; 1280 * 720];
+        for y in 130..430 {
+            image[y * 1280 + 120..y * 1280 + 1160].fill([190, 120, 10, 255]);
+            image[y * 1280 + 800..y * 1280 + 930].fill([200, 90, 90, 255]);
+        }
+        for y in 290..320 {
+            image[y * 1280 + 515..y * 1280 + 565].fill([10; 4]);
+        }
+        let mask = bazaar(image.as_flattened());
+        assert_eq!(at(&mask, 540., 305.), 1);
+        assert_eq!(at(&mask, 880., 305.), 2);
+        assert_eq!(at(&mask, 100., 305.), 0);
+    }
+}
