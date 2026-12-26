@@ -1,5 +1,8 @@
 //! Center 1024×576 of a mobile frame, scaled to the desktop 1280×720 view.
 //! Match the two fixed-point passes of OpenCV INTER_LINEAR for byte pixels.
+#[cfg(target_arch = "x86_64")]
+mod x86;
+
 const WIDTH: usize = 1280;
 const HEIGHT: usize = 576;
 const VIEW_HEIGHT: usize = 720;
@@ -61,6 +64,20 @@ pub fn desktop_view(input: &[u8], output: &mut [u8]) -> Option<()> {
     if input.len() != LINE * HEIGHT || output.len() != LINE * VIEW_HEIGHT {
         return None;
     }
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2") {
+        // SAFETY: both callbacks require AVX2, checked once for this frame.
+        unsafe {
+            resize(
+                input,
+                output,
+                [0; LINE],
+                |src, dst| x86::horizontal(src, dst),
+                |a, b, w, row| x86::vertical(a, b, w, row),
+            );
+        }
+        return Some(());
+    }
     resize(
         input,
         output,
@@ -94,7 +111,10 @@ fn resize<Row: Copy>(
 mod tests {
     use super::*;
 
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[cfg(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_feature = "neon")
+    ))]
     #[test]
     fn packed_interpolation_reproduces_every_scalar_channel() {
         let mut input = vec![0u8; LINE * HEIGHT];
