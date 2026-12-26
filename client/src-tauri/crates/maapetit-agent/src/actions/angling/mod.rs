@@ -1,3 +1,391 @@
-mod vision;
-mod options;
+//! Desktop adapter for the shared patrol, cast, bite and tension state machines.
 mod aim;
+mod alert;
+mod options;
+mod vision;
+mod walk;
+
+use super::{
+    assist::{
+        self,
+        fishing::{tab, Rod},
+        LandingDialogue,
+    },
+    input::{self, GameWindow, HeldMouse, Session},
+    journal::Journal,
+    key::{self, Binding, Button},
+    message,
+};
+use maa_framework::{context::Context, custom::ActionArgs};
+use maapetit_account::FishingEvent;
+use options::Options;
+use petit_hud::DesktopFishing;
+use petit_task::{CastAction, CastObservation, Command, End, Gear, Request, Run, Scan};
+use std::time::{Duration, Instant};
+
+type Result<T = ()> = std::result::Result<T, &'static str>;
+const INTERRUPTED: &str = "任务已停止或游戏不在前台。";
+const INVALID: &str = "钓鱼阶段与当前画面不符。";
+const ROD: &str = "请站在水边，装备鱼竿并保持主界面可见。";
+
+pub(super) fn run(context: &Context, args: &ActionArgs<'_>) -> bool {
+    input::run(context, |session| {
+        let result = execute(session, args.node_name);
+        if !session.stopping() {
+            let note = match &result {
+                Ok(reason) => reason.as_str(),
+                Err(error) => *error,
+            };
+            message::notify(context, args.node_name, note);
+        }
+        result.is_ok() && !session.stopping()
+    })
+}
+
+#[derive(Clone, Copy)]
+enum Area {
+    Coast,
+    Lake,
+    Bridge,
+}
+
+fn execute(session: &Session<'_>, node: &str) -> Result<String> {
+    let options = Options::read(session, node)?;
+    let (area, mode) = match node {
+        "MaaPetit_CoastalFishing" | "MaaPetit_CoastalPatrolTest" => (Area::Coast, "coastal"),
+        "MaaPetit_InlandLakeFishing" => (Area::Lake, "inland_lake"),
+        "MaaPetit_BazaarBridgeFishing" => (Area::Bridge, "bazaar_bridge"),
+        _ => return Err("不支持的钓鱼路线。"),
+    };
+    let (_, window) = session.foreground().ok_or(INTERRUPTED)?;
+    let mut models = vision::Vision::load()?;
+    models.set_line_model(&options.line_model);
+    let rod = Rod::load().ok_or("鱼竿模板加载失败。")?;
+    let mut exhausted = assist::exhaustion()?;
+    let mut dialogue = LandingDialogue::new(session.context)?;
+    let mut walker = walk::Walker::default();
+    let mut aim = aim::Aim::default();
+    let mut run = if options.patrol_only {
+        Run::survey(0, 720).ok_or(INVALID)?
+    } else if matches!(area, Area::Bridge) {
+        Run::stationary(options.timing, options.auto_eat)
+    } else {
+        Run::continuous(options.timing, options.auto_eat)
+    };
+    Journal::scope(session, mode, options.record, |journal| {
+        // Release any outstanding input before the ledger flushes on error.
+        let mut mouse = Mouse::default();
+        let mut next_alert = Instant::now();
+        let start = Instant::now();
+        let mut last_catch = start;
+        let mut hook = start;
+        let mut landing = Landing::default();
+        let mut red_pauses = 0;
+        let mut timed_out = false;
+        let mut previous_red = false;
+        let mut since_release = start;
+        loop {
+            let phase = run.request();
+            if phase == Request::Scan {
+                if let Some(reason) =
+                    options.stop(start.elapsed(), last_catch.elapsed(), journal.fish)
+                {
+                    return Ok(reason);
+                }
+            }
+            mouse.check(session, &window)?;
+            let frame = session.capture().ok_or("钓鱼截图失败。")?;
+            if (frame.width(), frame.height()) != (1280, 720) {
+                return Err("钓鱼需要 1280×720 的识别画面。");
+            }
+            let pixels = frame.bgr();
+            if matches!(phase, Request::Scan | Request::Evidence) && Instant::now() >= next_alert {
+                alert::check(&frame)?;
+                next_alert = Instant::now() + Duration::from_millis(1200);
+            }
+            let now = || start.elapsed().as_millis() as u64;
+            let ready = || tab(&frame) && rod.matches(pixels, 1104, 108);
+            let mut movement = [0, 0];
+            let mut sample = CastObservation::default();
+            let command = match phase {
+                Request::Scan => {
+                    let gear = if !ready() {
+                        Gear::Unavailable
+                    } else if !options.patrol_only && exhausted(&frame) {
+                        Gear::Exhausted
+                    } else {
+                        Gear::Ready
+                    };
+                    let mut scan = Scan {
+                        gear,
+                        target: None,
+                        shore: None,
+                        stalled: false,
+                    };
+                    if gear == Gear::Ready {
+                        let view = match area {
+                            Area::Coast => models.scan(&frame)?,
+                            Area::Lake => models.inland(&frame)?,
+                            Area::Bridge => models.bazaar(&frame)?,
+                        };
+                        scan.shore = view.shore();
+                        scan.stalled = walker.stalled(&frame);
+                        if !options.patrol_only {
+                            scan.target =
+                                target(&run, &view, options.gold_only, options.gold_priority);
+                        }
+                    }
+                    run.scan(now(), scan)
+                }
+                Request::Aim => {
+                    sample.ready = mouse.held() || ready();
+                    sample.fish = aim.follow(&models.fish(&frame)?, options.gold_only);
+                    if mouse.held() {
+                        if let Some(ring) = models.reticle(&frame)? {
+                            (sample.hit, movement) = aim.guide(ring, sample.fish);
+                        }
+                    }
+                    mouse.advance(&mut run, now(), sample)
+                }
+                Request::Bite => {
+                    let idle = tab(&frame);
+                    sample.ready = idle && rod.matches(pixels, 1104, 108);
+                    sample.line_out = !idle && rod.matches(pixels, 1176, 90);
+                    sample.bite =
+                        sample.line_out && DesktopFishing::new(pixels).ok_or(INVALID)?.bite();
+                    mouse.advance(&mut run, now(), sample)
+                }
+                Request::Reel => {
+                    let elapsed = hook.elapsed().as_millis();
+                    sample.reel = elapsed < 800 || !(tab(&frame) || rod.matches(pixels, 1104, 108));
+                    sample.red = elapsed >= 1100
+                        && sample.reel
+                        && DesktopFishing::new(pixels).ok_or(INVALID)?.red_line();
+                    if sample.red && !previous_red {
+                        red_pauses += 1;
+                    }
+                    previous_red = sample.red;
+                    mouse.advance(&mut run, now(), sample)
+                }
+                Request::Evidence => {
+                    landing.observe(journal.observe(&frame)?);
+                    if landing.name.is_some() && !ready() {
+                        dialogue.tick(session, &frame)?;
+                    }
+                    if !landing.finished(ready()) {
+                        wait(session, 120)?;
+                        continue;
+                    }
+                    if let Some(name) = &landing.name {
+                        last_catch = Instant::now();
+                        message::write(node, &format!("钓到 {name}，本次共 {} 条。", journal.fish));
+                    } else {
+                        journal.fishing(&frame, FishingEvent::Escape)?;
+                    }
+                    run.landed(now(), landing.name.take())
+                }
+                Request::Done => return outcome(&run),
+            }
+            .ok_or(INVALID)?;
+            mouse.check(session, &window)?;
+            match command {
+                Command::Stop => {
+                    mouse.release()?;
+                    if matches!(run.summary(), Some((End::Rod(CastAction::Timeout), _))) {
+                        journal.fishing(&frame, FishingEvent::Timeout)?;
+                    }
+                    return outcome(&run);
+                }
+                Command::Walk(direction, short) => {
+                    walker.walk(session, direction, short, options.sprint)?
+                }
+                Command::Turn(angle) => walker.turn(session, angle)?,
+                Command::Face(point) => {
+                    aim.lock(point);
+                    wait(session, 100)?;
+                }
+                Command::Aim => {
+                    landing = Landing::default();
+                    timed_out = false;
+                    mouse.hold()?;
+                    wait(session, 400)?;
+                }
+                Command::Adjust => {
+                    let [dx, dy] = movement;
+                    if (dx != 0 || dy != 0) && !session.turn(dx, dy) {
+                        return Err("移动准星失败。");
+                    }
+                    wait(session, 65)?;
+                }
+                Command::Release => {
+                    mouse.release()?;
+                    if phase == Request::Aim {
+                        since_release = Instant::now();
+                        journal.fishing(&frame, FishingEvent::Cast)?;
+                        wait(session, 220)?;
+                    } else {
+                        landing.start = Instant::now();
+                        for _ in 0..red_pauses {
+                            journal.fishing(&frame, FishingEvent::RedPause)?;
+                        }
+                        red_pauses = 0;
+                    }
+                }
+                Command::Hold => {
+                    mouse.hold()?;
+                    if phase == Request::Bite {
+                        hook = Instant::now();
+                        previous_red = false;
+                    }
+                    wait(session, 20)?;
+                }
+                Command::Rest => {
+                    mouse.release()?;
+                    wait(session, 22)?;
+                }
+                Command::Retract => {
+                    if !session.press(Binding::Mouse(Button::Left), Duration::from_millis(70)) {
+                        return Err("收回鱼竿失败。");
+                    }
+                    wait(session, 250)?;
+                }
+                Command::Eat => {
+                    let food = key::resolve(session.context, "food").ok_or("食物快捷键无效。")?;
+                    let fresh = session.capture().ok_or(INTERRUPTED)?;
+                    if !exhausted(&fresh)
+                        || !window.active()
+                        || !session.press(food, Duration::from_millis(60))
+                    {
+                        return Err("无法确认进食条件。");
+                    }
+                    journal.fishing(&frame, FishingEvent::Eat)?;
+                    wait(session, 1000)?;
+                }
+                Command::Settle => wait(session, 150)?,
+                Command::Wait => wait(session, 60)?,
+            }
+            if phase == Request::Bite && !timed_out && run.request() != Request::Reel {
+                if since_release.elapsed() >= options.timing.bite {
+                    journal.fishing(&frame, FishingEvent::Timeout)?;
+                    timed_out = true;
+                } else if run.request() == Request::Scan {
+                    journal.fishing(&frame, FishingEvent::Escape)?;
+                }
+            }
+            if phase == Request::Reel && hook.elapsed() >= Duration::from_millis(800) {
+                landing.observe(journal.observe(&frame)?);
+            }
+        }
+    })
+}
+
+fn target(run: &Run, view: &vision::Scan, gold_only: bool, priority: bool) -> Option<[f32; 2]> {
+    let mut candidates: Vec<_> = view
+        .fish
+        .iter()
+        .zip(view.points())
+        .filter(|(fish, _)| !gold_only || fish.gold)
+        .collect();
+    candidates.sort_by(|(a, left), (b, right)| {
+        (priority && b.gold)
+            .cmp(&(priority && a.gold))
+            .then_with(|| left[2].total_cmp(&right[2]))
+    });
+    run.select_target(
+        candidates
+            .into_iter()
+            .map(|(_, [x, y, _])| [x / 1280., y / 720.]),
+    )
+}
+
+fn wait(session: &Session<'_>, ms: u64) -> Result {
+    session
+        .wait(Duration::from_millis(ms))
+        .then_some(())
+        .ok_or(INTERRUPTED)
+}
+
+fn outcome(run: &Run) -> Result<String> {
+    match run.summary().ok_or(INVALID)?.0 {
+        End::Deadline | End::Complete => Ok("巡逻完成".into()),
+        End::LostCoast => Err("未找到岸线，请靠近水边后重试。"),
+        End::Blocked => Err("巡逻受阻，请调整站位。"),
+        End::Exhausted => Err("力气不足，请检查快捷栏食物。"),
+        End::Interrupted => Err(INTERRUPTED),
+        End::Rod(CastAction::NotReady) => Err(ROD),
+        End::Rod(CastAction::NoBite) => Err("等待咬钩超时，未确认鱼竿收回。"),
+        End::Rod(CastAction::Timeout) => Err("收线超时。"),
+        End::Rod(_) => Err("抛竿中断。"),
+    }
+}
+
+struct Landing {
+    start: Instant,
+    name: Option<String>,
+}
+impl Default for Landing {
+    fn default() -> Self {
+        Self {
+            start: Instant::now(),
+            name: None,
+        }
+    }
+}
+impl Landing {
+    fn observe(&mut self, name: Option<String>) {
+        if name.is_some() {
+            self.name = name;
+        }
+    }
+    fn finished(&self, ready: bool) -> bool {
+        let elapsed = self.start.elapsed();
+        elapsed >= Duration::from_secs(6)
+            || (ready
+                && elapsed >= Duration::from_millis(if self.name.is_some() { 900 } else { 3200 }))
+    }
+}
+
+#[derive(Default)]
+struct Mouse {
+    button: Option<HeldMouse>,
+    changed: Option<Instant>,
+}
+
+impl Mouse {
+    fn held(&self) -> bool {
+        self.button.is_some()
+    }
+    fn check(&self, session: &Session<'_>, window: &GameWindow) -> Result {
+        if session.stopping() || !window.active() {
+            return Err(INTERRUPTED);
+        }
+        if !self.held() && assist::left_pressed() {
+            return Err("鼠标左键已被占用。");
+        }
+        Ok(())
+    }
+    fn advance(&self, run: &mut Run, now: u64, sample: CastObservation) -> Option<Command> {
+        run.frame(
+            now,
+            sample,
+            self.held(),
+            self.changed.map_or(0, |t| t.elapsed().as_millis() as u64),
+        )
+    }
+    fn hold(&mut self) -> Result {
+        if !self.held() {
+            self.button = Some(HeldMouse::down(Button::Left).ok_or("按下鼠标失败。")?);
+            self.changed = Some(Instant::now());
+        }
+        Ok(())
+    }
+    fn release(&mut self) -> Result {
+        if let Some(button) = self.button.take() {
+            if !button.release() {
+                return Err("释放鼠标失败。");
+            }
+            self.changed = Some(Instant::now());
+        }
+        Ok(())
+    }
+}

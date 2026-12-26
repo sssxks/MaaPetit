@@ -44,6 +44,12 @@ pub(super) const ACTIONS: &[(&str, Action)] = &[
     #[cfg(windows)]
     ("maapetit.exploration", assist::run),
     #[cfg(windows)]
+    ("maapetit.coastal_fishing", angling::run),
+    #[cfg(windows)]
+    ("maapetit.inland_lake_fishing", angling::run),
+    #[cfg(windows)]
+    ("maapetit.bazaar_bridge_fishing", angling::run),
+    #[cfg(windows)]
     ("maapetit.flower_placement", flower::run),
     #[cfg(windows)]
     ("maapetit.start_game", start_game::run),
