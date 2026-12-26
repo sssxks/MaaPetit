@@ -4,7 +4,7 @@ const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../");
 fn warning() -> Template {
     Template::load(&Path::new(ROOT).join("resource/image/glenn_sell_undonated_warn.png")).unwrap()
 }
-fn fixture(i: usize) -> Vec<u8> {
+pub(super) fn fixture(i: usize) -> Vec<u8> {
     let name = [
         "0_main",
         "1_blackband_3star",
