@@ -37,6 +37,7 @@ final class PatrolTrace implements AutoCloseable {
 
     void finished(String status) { outcome = status; }
     private long next, released, count, copyNs, peakNs, writeNs, cpuNs, bytes, skipped, saved, failed;
+    private long nextMissingDip;
 
     PatrolTrace(File cache, int surveySeconds) {
         directory = new File(cache, "coastal-trace");
@@ -104,7 +105,7 @@ final class PatrolTrace implements AutoCloseable {
         final Detail[] water = new Detail[4];
         final int[] anchor = new int[2];
         int nextWater, left, top;
-        boolean sawReticle, slow;
+        boolean sawReticle, slow, obscured;
         long pressed;
         final Frame[] frames = new Frame[FRAMES];
         int cursor, size;
@@ -117,7 +118,7 @@ final class PatrolTrace implements AutoCloseable {
             opening.time = release.time = -1;
             nextWater = water.length;
             for (Detail patch : water) patch.time = -1;
-            sawReticle = slow = false;
+            sawReticle = slow = obscured = false;
             pressed = ms;
         }
 
@@ -187,6 +188,7 @@ final class PatrolTrace implements AutoCloseable {
             }
             if (input == NativeRun.Input.RELEASE) {
                 active.release.set(ms, pixels, 448, 80);
+                active.obscured = (flags & (CoastalCore.HIT | CoastalCore.FISH)) == CoastalCore.HIT;
                 active.slow |= ms - active.pressed >= 1250;
             }
         }
@@ -246,10 +248,15 @@ final class PatrolTrace implements AutoCloseable {
     void afterBite(NativeRun.Request nextPhase, boolean missingDip) {
         if (nextPhase == NativeRun.Request.SCAN || nextPhase == NativeRun.Request.DONE) {
             save(Kind.MISS, "missed", null);
+        } else if (active.obscured) {
+            save(Kind.OTHER, "obscured hit", null);
         } else if (active.slow) {
             // Archive before a long fight can overwrite the opening.
             save(Kind.OTHER, "slow aim", null);
-        } else if (missingDip && active.water[0].time >= 0) {
+        } else if (missingDip && active.water[0].time >= 0 && released >= nextMissingDip) {
+            // Lighting can invalidate the detector for many casts in a row.
+            // Keep at most one such example per minute, without delaying misses.
+            nextMissingDip = released + 60_000;
             save(Kind.OTHER, "missing dip", null);
         }
     }
