@@ -88,9 +88,145 @@ pub(super) fn extract(d: &mut Detector, pixels: &[[u8; 4]]) {
     }
 }
 
+use super::{SCALES, Template};
+
+// Both templates of a scale cover exactly the same pixels. Compute the
+// moments once but emit scores in original order (all miss, then all hit).
+type Scores = [f64; 2 * SCALES.len()];
+type Moments = (u32, u32, u32, u32);
+
+pub(super) fn scores(templates: &[Template], hp: &[u8], center: usize) -> Scores {
+    let mut scores = [0.; 2 * SCALES.len()];
+    for i in 0..SCALES.len() {
+        let j = i + SCALES.len();
+        let (a, b) = (&templates[i], &templates[j]);
+        let start = center - a.height / 2 * W - a.width / 2;
+        let data = &hp[start..];
+        let width = a.width;
+        assert!((16..=48).contains(&width) && (1..=48).contains(&a.height));
+        assert_eq!((width, a.height), (b.width, b.height));
+        assert_eq!(a.weights.len(), width * a.height);
+        assert_eq!(b.weights.len(), width * a.height);
+        assert!(data.len() >= (a.height - 1) * W + width);
+        let (sum, squares, miss, hit) =
+            if is_x86_feature_detected!("avx512vnni") && is_x86_feature_detected!("avx512bw") {
+                // SAFETY: features and both row extents checked above.
+                unsafe { vnni(data, a, b) }
+            } else if is_x86_feature_detected!("avx2") {
+                // SAFETY: features and both row extents checked above.
+                unsafe { avx2(data, a, b) }
+            } else {
+                return std::array::from_fn(|k| templates[k].correlation(hp, center));
+            };
+        scores[i] = a.score(sum, squares, miss);
+        scores[j] = b.score(sum, squares, hit);
+    }
+    scores
+}
+
+// SAFETY: callers validate matching tightly packed templates and an image
+// patch of the same extent, with 16..=48 columns and at most 48 rows.
+#[target_feature(enable = "avx512vnni,avx512bw")]
+unsafe fn vnni(data: &[u8], a: &Template, b: &Template) -> Moments {
+    let mask = (1u64 << a.width) - 1;
+    let zero = _mm512_setzero_si512();
+    let (mut sum, mut squares, mut miss, mut hit) = (zero, zero, zero, zero);
+    let bias = _mm512_set1_epi8(-128);
+    for y in 0..a.height {
+        // SAFETY: only the low width bytes are accessed, even on the final row.
+        let (p, m, h) = unsafe {
+            (
+                _mm512_maskz_loadu_epi8(mask, data.as_ptr().add(y * W).cast()),
+                _mm512_maskz_loadu_epi8(mask, a.weights.as_ptr().add(y * a.width).cast()),
+                _mm512_maskz_loadu_epi8(mask, b.weights.as_ptr().add(y * a.width).cast()),
+            )
+        };
+        // dpbusd takes a signed second operand. XOR maps u to u-128.
+        // Restore the common 128*sum after reduction. Even the full
+        // unsigned result fits i32 (48*48*255*255).
+        sum = _mm512_dpbusd_epi32(sum, p, _mm512_set1_epi8(1));
+        squares = _mm512_dpbusd_epi32(squares, p, _mm512_xor_si512(p, bias));
+        miss = _mm512_dpbusd_epi32(miss, p, _mm512_xor_si512(m, bias));
+        hit = _mm512_dpbusd_epi32(hit, p, _mm512_xor_si512(h, bias));
+    }
+    let sum = _mm512_reduce_add_epi32(sum);
+    let restore = |v| (_mm512_reduce_add_epi32(v) + 128 * sum) as u32;
+    (sum as u32, restore(squares), restore(miss), restore(hit))
+}
+
+// Same patch preconditions as vnni. Widen before multiplication to
+// avoid signed byte products and saturating pair sums.
+#[target_feature(enable = "avx2")]
+unsafe fn avx2(data: &[u8], a: &Template, b: &Template) -> Moments {
+    let zero = _mm256_setzero_si256();
+    let (mut sum, mut squares, mut miss, mut hit) = (zero, zero, zero, zero);
+    let width = a.width;
+    let tail = (width - 1) % 16 + 1;
+    let last = _mm_cmpgt_epi8(
+        _mm_setr_epi8(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16),
+        _mm_set1_epi8((16 - tail) as i8),
+    );
+    for y in 0..a.height {
+        // SAFETY: all 16-byte blocks end within width. Mask repeated
+        // pixels from the overlapping final block before accumulating.
+        let mut block = |x: usize, mask| unsafe {
+            let load = |s: &[u8], i: usize| _mm_loadu_si128(s.as_ptr().add(i).cast());
+            let p = _mm256_cvtepu8_epi16(_mm_and_si128(load(data, y * W + x), mask));
+            let m = _mm256_cvtepu8_epi16(load(&a.weights, y * width + x));
+            let h = _mm256_cvtepu8_epi16(load(&b.weights, y * width + x));
+            sum = _mm256_add_epi32(sum, _mm256_madd_epi16(p, _mm256_set1_epi16(1)));
+            squares = _mm256_add_epi32(squares, _mm256_madd_epi16(p, p));
+            miss = _mm256_add_epi32(miss, _mm256_madd_epi16(p, m));
+            hit = _mm256_add_epi32(hit, _mm256_madd_epi16(p, h));
+        };
+        if width > 16 {
+            block(0, _mm_set1_epi8(-1));
+        }
+        if width > 32 {
+            block(16, _mm_set1_epi8(-1));
+        }
+        block(width - 16, last);
+    }
+    let reduce = |v| {
+        let halves = _mm_add_epi32(_mm256_castsi256_si128(v), _mm256_extracti128_si256::<1>(v));
+        let pairs = _mm_add_epi32(halves, _mm_srli_si128::<8>(halves));
+        _mm_cvtsi128_si32(_mm_add_epi32(pairs, _mm_srli_si128::<4>(pairs))) as u32
+    };
+    (reduce(sum), reduce(squares), reduce(miss), reduce(hit))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paired_moments_match_scalar_at_every_scale_and_alignment() {
+        let noise: Vec<u8> = (0..W * 42).map(|i| (i * 107 + i / 29) as u8).collect();
+        let solid = vec![255; noise.len()];
+        let a = std::array::from_fn(|i| (i * 31 % 16) as u8);
+        let b = std::array::from_fn(|i| (i * 13 % 16) as u8);
+        for scale in SCALES {
+            let (a, b) = (Template::new(&a, scale), Template::new(&b, scale));
+            for pixels in [&noise, &solid] {
+                let last = pixels.len() - (a.height - 1) * W - a.width;
+                for offset in 0..64 {
+                    let start = last - offset;
+                    let (sum, squares, miss) = a.moments(pixels, start);
+                    let expected = (sum, squares, miss, b.moments(pixels, start).2);
+                    // SAFETY: runtime checks below, matching templates and
+                    // last is the final legal patch start for both.
+                    if is_x86_feature_detected!("avx2") {
+                        assert_eq!(unsafe { avx2(&pixels[start..], &a, &b) }, expected);
+                    }
+                    if is_x86_feature_detected!("avx512vnni")
+                        && is_x86_feature_detected!("avx512bw")
+                    {
+                        assert_eq!(unsafe { vnni(&pixels[start..], &a, &b) }, expected);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn all_rgb_values_match_scalar_planes() {

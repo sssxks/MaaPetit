@@ -106,6 +106,10 @@ impl Template {
         };
         #[cfg(not(target_arch = "aarch64"))]
         let (sum, squares, dot) = self.moments(hp, start);
+        self.score(sum, squares, dot)
+    }
+
+    fn score(&self, sum: u32, squares: u32, dot: u32) -> f64 {
         let sum = f64::from(sum);
         let variance = f64::from(squares) - sum * sum / self.weights.len() as f64;
         if variance > 0.0 {
@@ -327,8 +331,11 @@ impl Detector {
                     {
                         continue;
                     }
-                    for template in &self.templates {
-                        let value = template.correlation(hp, i);
+                    #[cfg(target_arch = "x86_64")]
+                    let scores = x86::scores(&self.templates, hp, i);
+                    #[cfg(not(target_arch = "x86_64"))]
+                    let scores = self.templates.iter().map(|t| t.correlation(hp, i));
+                    for (template, value) in self.templates.iter().zip(scores) {
                         if value >= score {
                             best = Some((i, template));
                             score = value;
