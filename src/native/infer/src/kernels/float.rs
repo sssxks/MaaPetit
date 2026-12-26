@@ -82,6 +82,20 @@ fn broadcast(mut i: usize, source: &[usize], target: &[usize]) -> usize {
     index
 }
 
+fn map_rows(x: &[f32], y: &[f32], out: &mut [f32], apply: impl Fn(f32, f32) -> f32) {
+    if let [b] = y {
+        for (v, &a) in out.iter_mut().zip(x) {
+            *v = apply(a, *b);
+        }
+        return;
+    }
+    for (src, dst) in x.chunks_exact(y.len()).zip(out.chunks_exact_mut(y.len())) {
+        for ((v, &a), &b) in dst.iter_mut().zip(src).zip(y) {
+            *v = apply(a, b);
+        }
+    }
+}
+
 pub(crate) fn binary(
     op: Binary,
     (x, xd): (&[f32], &[usize]),
@@ -89,6 +103,29 @@ pub(crate) fn binary(
     out: &mut [f32],
     dims: &[usize],
 ) {
+    // Dense rows, scalars, and trailing dimensions need no mixed-radix index.
+    // Keep division out of the inner loop of the box decoder.
+    let rows = |x: &[f32], y: &[f32], out: &mut [f32]| match op {
+        Binary::Add => map_rows(x, y, out, |a, b| a + b),
+        Binary::Sub => map_rows(x, y, out, |a, b| a - b),
+        Binary::Mul => map_rows(x, y, out, |a, b| a * b),
+        Binary::Div => map_rows(x, y, out, |a, b| a / b),
+    };
+    if xd == dims {
+        let first = yd.iter().take_while(|&&d| d == 1).count();
+        if dims.ends_with(&yd[first..]) {
+            return rows(x, y, out);
+        }
+        if yd.last() == Some(&1)
+            && let Some(&n) = dims.last()
+        {
+            for (i, (src, dst)) in x.chunks_exact(n).zip(out.chunks_exact_mut(n)).enumerate() {
+                let j = broadcast(i * n, yd, dims);
+                rows(src, &y[j..j + 1], dst);
+            }
+            return;
+        }
+    }
     let index = |i: usize, d: &[usize]| if d == dims { i } else { broadcast(i, d, dims) };
     for (i, z) in out.iter_mut().enumerate() {
         let a = x[index(i, xd)];
