@@ -191,7 +191,7 @@ fn event_rewards_ignore_purchase_and_exchange_buttons() {
 fn gifts(markers: &[(Point, u32)]) -> Vec<u8> {
     let mut data = vec![48; 1280 * 720 * 3];
     for &(point, side) in markers {
-        super::gifts::paste(&mut data, point, side);
+        super::markers::paste(&mut data, point, side);
     }
     data
 }
@@ -215,11 +215,11 @@ fn gift_badges_and_chests_have_distinct_centers() {
     });
     let page = Snapshot(&[], Some(&ART));
     assert_eq!(
-        super::gifts::badges(&page, [10, 80, 1250, 620], 0.76),
+        super::markers::badges(&page, [10, 80, 1250, 620], 0.76),
         [(625, 210), (529, 637)]
     );
     assert_eq!(
-        super::gifts::chests(&page, [1100, 82, 130, 540]),
+        super::markers::chests(&page, [1100, 82, 130, 540]),
         [(1140, 220)]
     );
 }
@@ -297,4 +297,30 @@ fn encyclopedia_refuses_unrelated_confirmations_after_transition() {
     let replay = Replay::new(&steps, HUD);
     assert!(super::encyclopedia::claim(&replay).is_err());
     replay.complete();
+}
+
+fn beacon_at(x: usize, y: usize) -> Vec<u8> {
+    let icon = image::load_from_memory(include_bytes!(
+        "../../../../../../../resource/image/nav/beacon_bullseye.png"
+    ))
+    .unwrap()
+    .into_rgb8();
+    let mut pixels = vec![50; 1280 * 720 * 3];
+    for (dx, dy, p) in icon.enumerate_pixels() {
+        let i = ((y - 13 + dy as usize) * 1280 + x - 13 + dx as usize) * 3;
+        let [r, g, b] = p.0;
+        pixels[i..i + 3].copy_from_slice(&[b, g, r]);
+    }
+    pixels
+}
+
+#[test]
+fn navigation_beacon_ignores_uniform_cyan_sky() {
+    static CYAN: LazyLock<Vec<u8>> = LazyLock::new(|| [233, 235, 106].repeat(1280 * 720));
+    static BEACON: LazyLock<Vec<u8>> = LazyLock::new(|| beacon_at(840, 210));
+    assert_eq!(super::markers::beacon(&Snapshot(&[], Some(&CYAN))), None);
+    assert_eq!(
+        super::markers::beacon(&Snapshot(&[], Some(&BEACON))),
+        Some((840, 210))
+    );
 }

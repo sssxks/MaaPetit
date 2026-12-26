@@ -2,8 +2,8 @@
 mod encyclopedia;
 mod events;
 mod footprints;
-mod gifts;
 mod mail;
+mod markers;
 #[cfg(test)]
 mod replay;
 

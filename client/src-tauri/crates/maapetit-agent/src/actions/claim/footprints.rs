@@ -1,6 +1,6 @@
 use super::{
-    changed, colors, finish, gifts::badges, open_phone, Command, Page, Point, Result, Roi, Screen,
-    Ui, APPS,
+    changed, colors, finish, markers::badges, open_phone, Command, Page, Point, Result, Roi,
+    Screen, Ui, APPS,
 };
 
 const BOOK: Page = Page {
@@ -173,7 +173,7 @@ fn daily(ui: &impl Ui) -> Result {
             if last
                 .as_ref()
                 .is_some_and(|old| !changed(old, &frame, [40, 180, 1180, 460]))
-                && super::gifts::badges(&frame, [260, 0, 220, 68], 0.78).is_empty()
+                && super::markers::badges(&frame, [260, 0, 220, 68], 0.78).is_empty()
             {
                 quiet += 1;
                 if quiet >= 2 {

@@ -1,4 +1,4 @@
-//! Circular gift markers have different corner backgrounds on cards, tabs and the desk.
+//! Circular gift and navigation markers have different corner backgrounds.
 //! Match their interior in BGR using a separate mean per channel.
 use super::super::template::hsv;
 use super::{Point, Roi, Screen};
@@ -18,6 +18,14 @@ static ICON: LazyLock<RgbImage> = LazyLock::new(|| {
 });
 static SMALL: LazyLock<[Mask; 4]> = LazyLock::new(|| [17, 18, 20, 22].map(Mask::new));
 static LARGE: LazyLock<[Mask; 4]> = LazyLock::new(|| [35, 38, 41, 44].map(Mask::new));
+static BEACON: LazyLock<Mask> = LazyLock::new(|| {
+    let image = image::load_from_memory(include_bytes!(
+        "../../../../../../../resource/image/nav/beacon_bullseye.png"
+    ))
+    .expect("embedded navigation beacon")
+    .into_rgb8();
+    Mask::circular(&image, image.width() as f64 * 0.5 - 0.8)
+});
 
 struct Mask {
     side: usize,
@@ -28,12 +36,17 @@ struct Mask {
 impl Mask {
     fn new(side: usize) -> Self {
         let image = resize(&*ICON, side as u32, side as u32, FilterType::Triangle);
+        Self::circular(&image, 0.44 * side as f64)
+    }
+
+    fn circular(image: &RgbImage, radius: f64) -> Self {
+        let side = image.width() as usize;
         let mid = (side as f64 - 1.) * 0.5;
         let mut samples = Vec::new();
         let mut sums = [0i32; 3];
         let mut squares = 0;
         for (x, y, pixel) in image.enumerate_pixels() {
-            if (x as f64 - mid).hypot(y as f64 - mid) > 0.44 * side as f64 {
+            if (x as f64 - mid).hypot(y as f64 - mid) > radius {
                 continue;
             }
             let [r, g, b] = pixel.0.map(i32::from);
@@ -56,7 +69,7 @@ impl Mask {
         }
     }
 
-    fn score(&self, patch: &[[u8; 3]]) -> f64 {
+    fn score(&self, patch: &[[u8; 3]], kind: Marker) -> f64 {
         let mut sums = [0i32; 3];
         let mut squares = 0;
         let mut cross = 0i64;
@@ -64,10 +77,12 @@ impl Mask {
         let mut white = 0;
         for &(index, expected) in &self.samples {
             let actual = patch[index].map(i32::from);
-            let [b, g, r] = actual;
-            let [h, s, v] = hsv(r, g, b);
-            orange += i32::from((2..=20).contains(&h) && s >= 100 && v >= 145);
-            white += i32::from(s <= 120 && v >= 165);
+            if matches!(kind, Marker::Gift) {
+                let [b, g, r] = actual;
+                let [h, s, v] = hsv(r, g, b);
+                orange += i32::from((2..=20).contains(&h) && s >= 100 && v >= 145);
+                white += i32::from(s <= 120 && v >= 165);
+            }
             for c in 0..3 {
                 sums[c] += actual[c];
                 squares += actual[c] * actual[c];
@@ -75,15 +90,49 @@ impl Mask {
             }
         }
         let n = self.samples.len() as i32;
-        if orange * 100 < 18 * n || white * 10 < n {
+        if matches!(kind, Marker::Gift) && (orange * 100 < 18 * n || white * 10 < n) {
             return 0.;
         }
         let energy = variance(squares, sums, n);
-        if energy <= 0. {
+        if energy <= 0.
+            || (matches!(kind, Marker::Beacon) && energy < 3. * (32. * f64::from(n)).powi(2))
+        {
             return 0.;
         }
         cross as f64 / (self.energy * energy).sqrt()
     }
+}
+
+enum Marker {
+    Gift,
+    Beacon,
+}
+
+pub(super) fn beacon(frame: &impl Screen) -> Option<Point> {
+    let pixels = frame.pixels().as_chunks::<3>().0;
+    if pixels.len() != STRIDE * 720 {
+        return None;
+    }
+    let half = BEACON.side / 2;
+    let mut best = None;
+    let mut threshold = 0.82;
+    // Find the pale centre dot between the two dark rings before checking
+    // the masked template. Avoid steering toward uniform cyan sky.
+    for y in 40 + half..650 - half {
+        for x in 20 + half..1260 - half {
+            let i = y * STRIDE + x;
+            let [b, g, r] = pixels[i];
+            if r < 160 || g < 160 || b < 155 || pixels[i - 5][1] > 135 || pixels[i + 5][1] > 135 {
+                continue;
+            }
+            let score = BEACON.score(&pixels[i - half * STRIDE - half..], Marker::Beacon);
+            if score >= threshold {
+                threshold = score;
+                best = Some((x as i32, y as i32));
+            }
+        }
+    }
+    best
 }
 
 fn variance(squares: i32, sums: [i32; 3], n: i32) -> f64 {
@@ -135,7 +184,10 @@ fn scan(screen: &impl Screen, [x, y, w, h]: Roi, masks: &[Mask], threshold: f64)
                 if r < 155 || r.saturating_sub(b) > 120 {
                     continue;
                 }
-                let score = mask.score(&pixels[y * STRIDE + x..]);
+                if b.saturating_sub(pixels[cy * STRIDE + anchor][0]) < 40 {
+                    continue;
+                }
+                let score = mask.score(&pixels[y * STRIDE + x..], Marker::Gift);
                 if score < threshold {
                     continue;
                 }
