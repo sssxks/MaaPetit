@@ -155,6 +155,7 @@ pub struct Run {
     mode: Mode,
     deadline: Option<u64>,
     patrol: Patrol,
+    stationary: Option<TargetLock>,
     target: Target,
     phase: Phase,
 }
@@ -192,6 +193,15 @@ impl Run {
         &self.report
     }
 
+    /// At a fixed fishing spot (e.g. a bridge), the water mask can establish
+    /// reachability without establishing a safe direction to walk.
+    pub fn stationary(timing: CastTiming, allow_food: bool) -> Self {
+        Self {
+            stationary: Some(TargetLock::default()),
+            ..Self::continuous(timing, allow_food)
+        }
+    }
+
     /// Run the full-island route for a measurement window. Keep the same
     /// direction, replenishment and in-flight cast policy as an open-ended run.
     pub fn timed_island(now: u64, seconds: u32) -> Option<Self> {
@@ -216,6 +226,7 @@ impl Run {
             report: Report::default(),
             deadline: Some(now.saturating_add(u64::from(limits.seconds) * 1000)),
             patrol: Patrol::default(),
+            stationary: None,
             target: Target::new(false, Reporting::Summary),
             phase: match mode {
                 Mode::Single => Phase::Fishing(Cast::Idle),
@@ -263,7 +274,9 @@ impl Run {
     pub fn select_target(&self, candidates: impl Iterator<Item = [f32; 2]>) -> Option<[f32; 2]> {
         let lock = match &self.phase {
             Phase::Reacquire { lock, .. } => lock,
-            Phase::Searching | Phase::AfterLanding { .. } => self.patrol.sightings(),
+            Phase::Searching | Phase::AfterLanding { .. } => {
+                self.stationary.as_ref().unwrap_or(self.patrol.sightings())
+            }
             _ => return None,
         };
         lock.select(candidates.map(|p| (p, p)))
@@ -330,6 +343,21 @@ impl Run {
                 return Some(Command::Eat);
             }
             _ => self.energy = Energy::Normal,
+        }
+        if let Some(lock) = &mut self.stationary {
+            if !ready {
+                return Some(self.stop(End::Rod(Action::NotReady)));
+            }
+            if let Some(point) = target {
+                if lock.observe(point) {
+                    self.target = Target::new(false, Reporting::Summary);
+                    self.phase = Phase::Fishing(Cast::Idle);
+                    return Some(Command::Face(point));
+                }
+            } else {
+                lock.miss();
+            }
+            return Some(Command::Settle);
         }
         // After retraction the camera can have rotated. Require two fresh
         // sightings at this spot, never compare with pre-cast coordinates.
@@ -474,7 +502,7 @@ impl Run {
     fn finish_target(&mut self, now: u64, outcome: Outcome) -> Option<Command> {
         let next = self.target.observe(outcome, false).ok()?;
         let command = self.resume(now);
-        if next == Next::Search && command != Command::Stop {
+        if next == Next::Search && command != Command::Stop && self.stationary.is_none() {
             self.phase = Phase::Reacquire {
                 lock: TargetLock::default(),
                 remaining: 3,
@@ -519,6 +547,28 @@ mod tests {
         )
         .unwrap()
     }
+    #[test]
+    fn stationary_requires_two_sightings_and_never_walks_on_a_bridge() {
+        let mut run = Run::stationary(CastTiming::default(), false);
+        let mut see = |target| {
+            run.scan(
+                0,
+                Scan {
+                    gear: Gear::Ready,
+                    shore: None,
+                    target,
+                    stalled: true,
+                },
+            )
+        };
+        for _ in 0..20 {
+            assert_eq!(see(None), Some(Command::Settle));
+        }
+        let point = [0.6, 0.45];
+        assert_eq!(see(Some(point)), Some(Command::Settle));
+        assert_eq!(see(Some(point)), Some(Command::Face(point)));
+    }
+
     #[test]
     fn island_measurement_keeps_its_heading_and_respects_the_window() {
         assert!(Run::timed_island(500, 0).is_none());
