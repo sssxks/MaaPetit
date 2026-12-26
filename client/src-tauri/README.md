@@ -1,4 +1,6 @@
-# MaaPetit Rust workspace
+# MaaPetit 桌面宿主
+
+桌面、[共享核心](../../src/native/README.md) 和各平台绑定同属[仓库根工作区](../../Cargo.toml)，使用根目录的 `Cargo.lock` 和 `target/`。
 
 桌面入口 `mxu` 和无头入口 `maapetit-daemon` 负责组装服务。两者都可以启动
 `maapetit-web`，退出时先关闭监听，再清理自动化实例、鼠标守护和遥测。
@@ -35,11 +37,11 @@ Tauri 的参数名与事件名由桌面入口维护，HTTP 和 WebSocket 的协�
 - `maa` 负责协调任务启动与更新安装。检查正在启动的任务、检查正在运行的任务和取得安装许可必须在同一临界区内完成。下载和安装文件的代码位于 `update`。
 - `account` 和 `config` 在变更成功时调用宿主提供的回调。下载进度只由桌面端发送给 WebView。
 - `storage` 的运行目录覆盖由 daemon 在启动期注入。调试构建根据该库的清单位置寻找仓库根目录，移动目录时一并检查开发环境路径。
-- Cargo 共享版本集中在根清单。各库声明自身需要的 Tokio、网络和系统特性。发布校验按 `workspace.members` 中的路径逐一读取清单，新成员使用显式路径并继承工作区版本。
+- Cargo 共享版本集中在根清单。各库声明自身需要的 Tokio、网络和系统特性。发布校验按 `workspace.members` 中的路径逐一读取清单，桌面成员使用显式路径并继承工作区版本。共享核心和绑定独立管理版本。
 
 ## 本地检查
 
-在 `client/src-tauri` 运行。先单独检查所改库，避免其他成员启用的 Cargo 特性掩盖依赖遗漏。
+在仓库根目录或 `client/src-tauri` 运行。先单独检查所改库，避免其他成员启用的 Cargo 特性掩盖依赖遗漏。
 
 ```powershell
 cargo check --locked -p maapetit-aggregator --all-targets

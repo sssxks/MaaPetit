@@ -101,8 +101,8 @@ pnpm run dev:app
 
 ```bash
 cd client
-pnpm exec tauri build --no-bundle --debug -- --locked   # debug: client/src-tauri/target/debug/mxu
-pnpm run build:app                                      # release: client/src-tauri/target/release/mxu
+pnpm exec tauri build --no-bundle --debug -- --locked   # debug: target/debug/mxu
+pnpm run build:app                                      # release: target/release/mxu
 ```
 
 ### 已知限制与排错
@@ -203,11 +203,11 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Action Runtime
 pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Action Build
 ```
 
-完成源码检查后编译前端（产物位于 `client/dist/`）与 Rust Tauri 可执行文件（产物位于 `client/src-tauri/target/release/mxu.exe`），不下载 Python 运行时也不生成压缩包。
+完成源码检查后编译前端（产物位于 `client/dist/`）与 Rust Tauri 可执行文件（产物位于 `target/release/mxu.exe`），不下载 Python 运行时也不生成压缩包。
 
 ## 版本号与目录隔离规范
 
-- **双轨版本号**：应用项目版本定义在根目录 `interface.json` 的 `version` 字段（如 `0.1.19-beta.1`）；桌面客户端二进制版本定义在 `client/package.json`、`client/src-tauri/Cargo.toml` 和 `client/src-tauri/tauri.conf.json` 三处（如 `2.7.1-maapetit.17`），三个客户端文件中的版本号必须完全一致。
+- 项目版本在 `interface.json` 中定义。桌面客户端版本取自 `client/package.json`，与根目录 `Cargo.toml` 中的 `[workspace.package].version` 和 `Cargo.lock` 中的桌面包版本一致。Tauri 引用 `../package.json`。共享核心和绑定独立管理版本。
 - **构建缓存与临时目录**：`.build/` 与 `artifacts/` 均已列入 `.gitignore`。`scripts/release.py` 强制限制所有构建输出路径必须位于 `.build/` 或 `artifacts/` 的子目录内，防止污染源码树；打包阶段的临时 staging 目录会在结束后自动清理。
 
 ## 运行时依赖锁与模型锁

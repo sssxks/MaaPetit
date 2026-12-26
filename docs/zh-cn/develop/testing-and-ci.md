@@ -21,7 +21,7 @@ uv run --frozen python scripts/release.py check
 该脚本在数秒内完成 8 项完整性核对：
 
 1. `uv.lock` 与 `pyproject.toml` 保持同步（`uv lock --check --offline --no-cache`）。
-2. `client/package.json`、`client/src-tauri/tauri.conf.json` 与 `client/src-tauri/Cargo.toml` 三处客户端版本号完全一致。
+2. `client/package.json`、根目录 `Cargo.toml` 的工作区版本与 `Cargo.lock` 中的桌面包版本一致。`client/src-tauri/tauri.conf.json` 引用 `../package.json`。
 3. `build/resource-models.lock.json` 中记录的 3 个 PP-OCRv6 small 文件（`det.onnx`、`rec.onnx`、`keys.txt`）字节大小与 SHA-256 均未篡改。
 4. `interface.json` 的全部 `import` 分片文件与 `languages` 语言包文件在磁盘上均存在。
 5. `changelog.d/` 目录下的全部更新日志碎片文件名符合 `<简短标识>.<feat|opt|fix|refactor|docs>.md` 且仅包含非空单级 `- ` 条目。
@@ -82,7 +82,7 @@ cargo test --locked
 ```powershell
 uv sync --frozen
 cargo build --manifest-path client/src-tauri/Cargo.toml --release --locked --example island_baseline --features island-replay
-$target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "client/src-tauri/target" }
+$target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "target" }
 $exe = Join-Path $target 'release/examples/island_baseline.exe'
 uv run --frozen --with psutil==7.2.2 --with pywin32==312 python scripts/island_baseline.py --exe $exe --seconds 8 --repeat 3 --out .build/island-rust
 uv run --frozen --with psutil==7.2.2 --with pywin32==312 python scripts/island_baseline.py --exe $exe --ledger-only --seconds 8 --repeat 3 --out .build/island-ledger
@@ -122,7 +122,7 @@ gh workflow run build-windows.yml --ref release/0.2.5 -f version=0.2.5
 若希望发布大版本（如 `0.10.0`），除了传 `-f version=...` 外，也可以提前把 `CHANGELOG.md` 顶部的章节标题改为 `## [0.10.0]`。`scripts/publish_release.py` 按以下规则处理版本与异常恢复：
 
 1. **空发版短路**：若 `changelog.d/` 无待发布碎片、`CHANGELOG.md` 没有 `## [待发布]` 内容且顶部版本已在 GitHub Releases 公开，`prepare` 任务直接输出 `should_build=false` 并跳过后续构建。
-2. **碎片汇总与双轨版本号联动递增**：存在 `changelog.d/` 碎片或 `## [待发布]` 内容时，`prepare` 自动将碎片按分类汇总进 `CHANGELOG.md`（若原顶部已有已发布版本则自动插入新版本章节）并删除已消费的碎片文件，自动递增 `interface.json` 的项目版本号；同时检查自最近已发布的祖先版本标签以来 `client/`（及编译期内嵌清单）是否有变更，若有变更则同步递增 `client/package.json`、`client/src-tauri/Cargo.toml` 和 `client/src-tauri/tauri.conf.json` 的客户端版本号，提交并推送到当前触发的发布分支（`main` 或 `release/*`）。
+2. **碎片汇总与双轨版本号联动递增**：存在 `changelog.d/` 碎片或 `## [待发布]` 内容时，`prepare` 自动将碎片按分类汇总进 `CHANGELOG.md`（若原顶部已有已发布版本则自动插入新版本章节）并删除已消费的碎片文件，自动递增 `interface.json` 的项目版本号；同时检查自最近已发布的祖先版本标签以来 `client/`、`src/native/` 及其他编译输入是否有变更，若有变更则同步更新 `client/package.json`、`Cargo.toml` 和 `Cargo.lock` 中的桌面版本，提交并推送到当前触发的发布分支（`main` 或 `release/*`）。
 3. **公测版转正式版自动汇总**：当目标版本为正式版（如 `-f version=0.2.5`，不含 `-beta`/`-rc` 后缀）且 `CHANGELOG.md` 顶部紧邻同系列预发布章节（如 `0.2.5-beta.1`、`0.2.5-beta.2`）时，`prepare` 会自动把这些预发布章节与新增碎片按分类去重合并进新的正式版章节（同时保留历史预发布章节），即使没有新增碎片也可一键转正。
 4. **未公开版本续接**：若上一次运行已完成版本定稿提交，但后续 Windows 编译或上传失败导致该版本尚未公开，下次触发工作流时会把新补充的 `changelog.d/` 碎片或 `## [待发布]` 条目按分类并入该未公开版本，不会在 `CHANGELOG.md` 中产生重复的版本标题。
 5. **哈希核验与草稿保护**：`publish` 阶段将更新说明里的 `docs/...` 相对路径重写为 GitHub blob 绝对链接，创建指向本次构建提交的 `v<版本号>` 标签，上传所有产物到草稿 Release，逐个比对 GitHub 远端附件哈希无误后才将 Release 公开（默认标为预发布）。

@@ -40,12 +40,11 @@ Remove-Item Env:MAAPETIT_INFER_DIR,Env:MAAPETIT_ORT_DML
 ## 单模型调试
 
 ```powershell
-$manifest = 'src/native/Cargo.toml'
-cargo build --release --locked --manifest-path $manifest -p petit-infer --features compiler --bins
-$bin = 'src/native/target/release'
+cargo build --release --locked -p petit-infer --features compiler --bins
+$bin = 'target/release'
 & "$bin/petitc" inspect resource/model/coastal/reticle_cls.onnx
 & "$bin/petitc" quantize resource/model/coastal/reticle_cls.onnx crops.f32 reticle_cls.petit
-cargo run --release --locked --manifest-path $manifest -p petit-infer --example profile -- reticle_cls.petit one-crop.f32 1 100
+cargo run --release --locked -p petit-infer --example profile -- reticle_cls.petit one-crop.f32 1 100
 ```
 
 - `quantize` 读取与 ONNX 输入一致、无文件头、连续的小端 float32 张量，传入 `-` 则从标准输入读取。准星示例使用候选点周围的 192×144 区域，经边界复制、区域缩放得到 96×96 RGB，按 NCHW 排布并除以 255。完整游戏图不能直接替代这些裁剪。
@@ -60,10 +59,9 @@ cargo run --release --locked --manifest-path $manifest -p petit-infer --example 
 先构建上面的 `petitc`，再执行以下命令。示例使用 PowerShell 7.4 及以上的二进制重定向，鱼名表由 Android 构建生成。
 
 ```powershell
-$manifest = 'src/native/Cargo.toml'
-$bin = 'src/native/target/release'
+$bin = 'target/release'
 $work = '.build/ocr'
-cargo build --release --locked --manifest-path $manifest -p petit-agent --features infer --example catches
+cargo build --release --locked -p petit-agent --features infer --example catches
 & "$bin/examples/catches" export "$work/train" > "$work/train.lines"
 & "$bin/petitc" quantize-rec resource/model/ocr/rec.onnx "$work/train.lines" "$work/rec.petit"
 & "$bin/examples/catches" read "$work/test" "$work/rec.petit" android/build/generated/coastal/fish_names.txt resource/model/ocr/keys.txt

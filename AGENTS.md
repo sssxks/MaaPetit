@@ -34,14 +34,14 @@ pnpm --dir client install --frozen-lockfile
 pnpm --dir client run build
 pnpm --dir client test
 
-# Rust 改动（client/src-tauri/）
-cargo check --manifest-path client/src-tauri/Cargo.toml --locked
-cargo test --manifest-path client/src-tauri/Cargo.toml --lib --locked
+# Rust 改动（client/src-tauri/、src/native/）
+cargo check --workspace --locked
+cargo test --workspace --locked
 ```
 
 ## 项目硬约束
 
-- **版本号与锁文件**：日常 PR 不修改 `interface.json` 版本号，也不修改三处需保持同步的客户端版本号（`client/package.json`、`client/src-tauri/Cargo.toml`、`client/src-tauri/tauri.conf.json`）。更新 Python 依赖须同步 `uv.lock`，且不向 `[project].dependencies` 引入 `onnxruntime`、`torch` 等重型推理包（推理经 `ort_ctypes.py` 复用 `maafw/onnxruntime_maa.dll`）；更新 `resource/model/ocr/` 须同步 `build/resource-models.lock.json` 与 `THIRD_PARTY_NOTICES.md`。
+- **版本号与锁文件**：日常 PR 不修改 `interface.json` 版本号，也不修改需保持同步的客户端版本号（`client/package.json`、根目录 `Cargo.toml` 与 `Cargo.lock` 中的桌面包，`client/src-tauri/tauri.conf.json` 引用 `../package.json`）。更新 Python 依赖须同步 `uv.lock`，且不向 `[project].dependencies` 引入 `onnxruntime`、`torch` 等重型推理包（推理经 `ort_ctypes.py` 复用 `maafw/onnxruntime_maa.dll`）；更新 `resource/model/ocr/` 须同步 `build/resource-models.lock.json` 与 `THIRD_PARTY_NOTICES.md`。
 - **配置兼容**：不要重命名 `tasks/*.json`、`options/*.json` 中已发布的 `name` 键名，避免破坏用户本地 `config/mxu-MaaPetit.json`。
 - **前端界面验收**：改动涉及 `client/src/` 前端代码时，提交 PR 必须附上打包构建后的实际界面截图（含受影响页面的亮/暗主题或关键交互状态）。
 - **Agent 运行边界**：新增 `@agent_action` / `@agent_recognition` 模块必须在 `src/maapetit/agent/main.py` 显式导入；禁止长阻塞 `time.sleep` 或吞掉 `TaskStopped`；键鼠操作统一经 `Runtime`（配合 `mouse_guard`），按键用逻辑名，坐标兼容 16:9 与 16:10。所有需要体力恢复或进食的任务必须复用 `maapetit.agent.stamina.StaminaService`，禁止在任务内自行实现进食逻辑。

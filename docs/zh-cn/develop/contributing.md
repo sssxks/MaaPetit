@@ -25,7 +25,7 @@
 ## 版本号与锁文件一致性规则
 
 1. **项目版本号**：日常 PR **不要**自行修改 `interface.json` 中的 `version`。项目版本号统一由维护者在触发 `Build Windows x64` 发版工作流时自动递增。
-2. **三端客户端版本号**：`client/package.json`、`client/src-tauri/Cargo.toml` 与 `client/src-tauri/tauri.conf.json` 中的 `version` 字段必须时刻保持一致（不一致会导致 `python scripts/release.py check` 报错拦截）。日常修改 `client/` 代码时同样无需手动改版本号，发版工作流检测到 `client/` 变更后会自动同步递增这三处。
+2. 桌面版本由发版流程同步更新 `client/package.json`、根目录 `Cargo.toml` 和 `Cargo.lock` 中的桌面包。Tauri 引用 `../package.json`，日常修改无需手动改版本号。
 3. **Python 依赖锁同步**：非必要不向 `pyproject.toml` 的 `[project].dependencies` 新增第三方二进制 wheel，以控制运行包体积（例如 ONNX 推理直接复用 `agent/ort_ctypes.py`，开发/发版工具依赖放在 `[dependency-groups]`）。确需升级或调整 Python 依赖时，更新 `pyproject.toml` 并执行 `uv lock`；若涉及 Python 或 MaaFramework 版本变动，同步更新 `.python-version` 与 `build/runtime.lock.json`。
 4. **OCR 模型锁同步**：更新 `resource/model/ocr/` 下的文件时，必须同步更新 `build/resource-models.lock.json` 的 `size`、`sha256`、`source` 元数据以及 `THIRD_PARTY_NOTICES.md`。
 5. **双语资源同步**：新增或修改任务/选项的 `$` 文案时，必须同时更新 `resource/i18n/zh_cn.json` 与 `resource/i18n/en_us.json`；修改 `docs/` 文档时，同步维护 `docs/zh-cn/`、`docs/en-us/` 及 `docs/nav.json`（详见 [文档编写规范](documentation-guidelines.md)）。

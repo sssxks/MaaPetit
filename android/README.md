@@ -155,7 +155,7 @@ adb install -r android/build/outputs/apk/debug/MaaPetitFlower-debug.apk
 
 ## 接入其他宿主
 
-- C 或 C++ 可直接用 [头文件](../src/native/ffi/petit_agent.h) 和 `src/native/target/aarch64-linux-android/release/libpetit_agent.so`。
+- C 或 C++ 可直接用 [头文件](../src/native/ffi/petit_agent.h) 和 `target/aarch64-linux-android/release/libpetit_agent.so`。
 - Kotlin 或 Java 可复用 [FlowerPlan](../src/native/ffi/examples/FlowerPlan.java) 与 Gradle 中的 JNA AAR 依赖。图鉴在 `android/build/generated/flowerAtlas`。
 - Android 的 [FlowerActivity](src/main/java/org/maapetit/agent/FlowerActivity.java) 只演示单张图片解码和本地交互。要接入实机，还需要提供实时取帧、手机 HUD 定位、镜头与翻页检测、触点保持与取消、暂停及进度恢复。具体输入后端由各宿主决定。
 
@@ -201,7 +201,7 @@ gradle -p android assembleDebug "-PpetitModels=$models/fish" "-PcoastModel=$mode
 默认构建保留原权重。鱼影和海岸模型均接受相同的 FP32 张量。准备互不重叠的校准和验证游戏截图，使用默认布局的横屏完整画面。下面从仓库根目录运行，$cal 和 $val 为两个 PowerShell 路径数组。鱼影验证使用桌面动态库，其他系统用 --dll 指定对应路径。
 
 ```powershell
-cargo build --manifest-path src/native/Cargo.toml -p petit-agent
+cargo build -p petit-agent
 uv run --no-project tools/quantize_fish.py --calibration @cal --validation @val --threads 2
 uv run --no-project tools/quantize_coast.py --calibration @cal --validation @val
 $pair = "$PWD/.build/riir-android/q8/mixed"

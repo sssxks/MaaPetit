@@ -11,7 +11,7 @@ The first `uv sync` builds `maapetit._native` using Rust and the host linker. Af
 - **Operating System**: Windows 10 or Windows 11 x64.
 - **Node.js**: `24.13.0` (pinned in `.node-version`; `scripts/build.ps1 -Action Package` aborts on version mismatch, while `-Action Build` warns and continues).
 - **pnpm**: `10.28.0` (pinned in `client/package.json` under `packageManager`). CI uses `pnpm/action-setup`; locally, install `pnpm` (or run `corepack enable pnpm` once) and pnpm automatically selects the pinned version. Frontend installs run with `--frozen-lockfile` against `client/pnpm-lock.yaml`.
-- **Rust**: `1.99.0` on the `x86_64-pc-windows-msvc` toolchain (pinned in `rust-toolchain.toml`, selected automatically by `rustup`). Cargo builds use `client/src-tauri/Cargo.lock` with `--locked`.
+- **Rust**: `1.99.0` on the `x86_64-pc-windows-msvc` toolchain (pinned in `rust-toolchain.toml`, selected automatically by `rustup`). Cargo builds use `Cargo.lock` with `--locked`.
 - **Visual Studio C++ Tools**: Visual Studio 2022 or Build Tools for Visual Studio 2022 with the **Desktop development with C++** workload and Windows 10/11 SDK installed.
   - Note: The HDR D3D11 Compute Shader (`client/src-tauri/src/hdr/hdr_tonemap.hlsl`, `cs_5_0`) is compiled at runtime by dynamically loading Windows' built-in `d3dcompiler_47.dll`. Build hosts do **not** need external `fxc.exe` or `dxc.exe` binaries on `PATH`, and no shader-compiler crates are added to `Cargo.lock`.
 - **Python & uv**: [uv](https://docs.astral.sh/uv/) (automatically provisions CPython `3.12.10` from `.python-version` and installs locked wheels from `uv.lock`), or Python `>= 3.11` with `uv` on `PATH` when assembling runtimes. The packaged release embeds standalone CPython `3.12.10`.
@@ -77,8 +77,8 @@ To compile a standalone binary without the Vite dev server:
 
 ```bash
 cd client
-pnpm exec tauri build --no-bundle --debug -- --locked   # debug: client/src-tauri/target/debug/mxu
-pnpm run build:app                                      # release: client/src-tauri/target/release/mxu
+pnpm exec tauri build --no-bundle --debug -- --locked   # debug: target/debug/mxu
+pnpm run build:app                                      # release: target/release/mxu
 ```
 
 ### Known limitations and troubleshooting
@@ -126,7 +126,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Action Package
 `Package` is the default `-Action`. It executes the full pipeline in order:
 
 1. Verifies host Python `>= 3.11` and runs `python scripts/release.py check` (lockfiles, three-file client version parity, OCR model byte sizes and SHA-256 hashes, `interface.json` imports/locales, JSON syntax, Python `compile()` syntax, and GitHub `< 100 MiB` file limit).
-2. Verifies Node `v24.13.0` and `pnpm@10.28.0`, runs `pnpm install --frozen-lockfile`, and compiles the frontend (`client/dist`) plus Tauri release executable (`client/src-tauri/target/release/mxu.exe`) via `pnpm build:app`.
+2. Verifies Node `v24.13.0` and `pnpm@10.28.0`, runs `pnpm install --frozen-lockfile`, and compiles the frontend (`client/dist`) plus Tauri release executable (`target/release/mxu.exe`) via `pnpm build:app`.
 3. Downloads CPython `3.12.10` into `.build/downloads/` (SHA-256 verified against `build/runtime.lock.json`), installs the locked Windows x64 wheels via `uv export --frozen --no-default-groups` + `uv pip install --target --require-hashes`, and moves MaaFramework native libraries and `MaaAgentBinary` directly from the installed wheels into `maafw/`.
 4. Assembles a clean runtime staging tree, generates `maafw/integrity.json`, collects third-party npm and Cargo dependency licenses, and runs two isolated embedded-Python verification subprocesses (MaaFramework CPU bundle load + `agent/main.py` custom action/recognition registration).
 5. Emits release archives, optional installer and checksums under `artifacts/` (where `{version}` comes from `interface.json`):
@@ -142,7 +142,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Action Package
 | --- | --- |
 | `python scripts/release.py check` (or `-Action Check`) | Fast static check of manifests, lockfiles, three client versions, OCR hashes, JSON, and Python syntax |
 | `pwsh -NoProfile -File scripts/build.ps1 -Action Runtime` | Prepares and verifies a standalone runtime under `.build/runtime/` (cleaned before rebuild) without compiling the Rust/React client |
-| `pwsh -NoProfile -File scripts/build.ps1 -Action Build` | Compiles `client/dist` and `client/src-tauri/target/release/mxu.exe` without assembling release zip archives |
+| `pwsh -NoProfile -File scripts/build.ps1 -Action Build` | Compiles `client/dist` and `target/release/mxu.exe` without assembling release zip archives |
 | `pwsh -NoProfile -File scripts/build.ps1 -Action Package` | Full client build + runtime assembly + `artifacts/` zip and checksum packaging |
 | `pwsh -NoProfile -File scripts/build.ps1 -Action Native` | Builds a local Windows x64 desktop with the Rust Agent at `.build/native/<timestamp>/MaaPetit.exe` |
 
@@ -176,7 +176,7 @@ Optional parameters on `scripts/build.ps1`:
 ### Version Alignment Rules
 
 - **Application & resource version**: `version` in `interface.json`.
-- **Desktop client version**: declared in `client/package.json`, `client/src-tauri/Cargo.toml`, and `client/src-tauri/tauri.conf.json`. All three files must carry the exact same version string or `scripts/release.py check` fails immediately.
+- The desktop client version in `client/package.json` must match `[workspace.package].version` in the root `Cargo.toml`. Tauri reads `../package.json`. Release checks verify the desktop packages in `Cargo.lock` and leave shared library versions independent.
 
 ## Locked Runtime Dependencies & Models
 
@@ -225,7 +225,7 @@ Release packaging (scripts/release.py, scripts/release_macos.py, scripts/package
 ## Build Caches, Licenses & Clean-Machine Prerequisites
 
 - **Ignored build workspaces**: `.build/` (including `.build/downloads/` and `.build/runtime/`) and `artifacts/` are excluded by `.gitignore`. Packaging staging directories are removed automatically on completion.
-- **Third-party license collection**: `collect_dependency_licenses()` walks installed packages under `client/node_modules/.pnpm` and compiled registry crates from `client/src-tauri/Cargo.lock` (via `CARGO_HOME/registry`), copying all `LICENSE*`, `LICENCE*`, `NOTICE*`, `COPYRIGHT*`, and `COPYING*` files into `licenses/dependencies/{npm,cargo}/` alongside Python, wheel, and MaaFramework notices.
+- **Third-party license collection**: `collect_dependency_licenses()` walks installed packages under `client/node_modules/.pnpm` and compiled registry crates from `Cargo.lock` (via `CARGO_HOME/registry`), copying all `LICENSE*`, `LICENCE*`, `NOTICE*`, `COPYRIGHT*`, and `COPYING*` files into `licenses/dependencies/{npm,cargo}/` alongside Python, wheel, and MaaFramework notices.
 - **Target user machine prerequisites**: Windows WebView2 uses the system-installed runtime (the client prompts and bootstraps installation if missing). End-user systems also require the Microsoft Visual C++ Redistributable (`vcruntime140` / `msvcp140`); final startup verification should be tested on a clean Windows environment, and actual task behavior must be verified inside the game.
 
 ## Public Source Scope & Licensing

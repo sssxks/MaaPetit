@@ -1,5 +1,7 @@
 # MaaPetit 共享核心
 
+[根工作区](../../Cargo.toml) 同时包含[桌面宿主](../../client/src-tauri/README.md)、共享核心和各平台绑定。以下命令从仓库根目录执行，按包名选择构建范围，产物写入 `target/`。
+
 桌面 Agent 和 Android 样例都在本机运行 Rust。共享代码不启动游戏，也不要求 Python、MaaFramework、Android SDK 或桌面窗口。调用方负责取帧、执行输入、等待画面稳定、保存进度和响应用户停止操作。
 
 | 目录 | 职责 | 入口 |
@@ -49,14 +51,14 @@
 ```sh
 uv sync --frozen
 uv run --frozen pytest tests/test_flower_placement.py -q
-uv run --frozen cargo test --manifest-path src/native/Cargo.toml --workspace --locked
-cargo clippy --manifest-path src/native/Cargo.toml --workspace --all-targets --locked -- -D warnings
+uv run --frozen cargo test -p 'petit-*' -p maapetit-native --locked
+cargo clippy -p 'petit-*' -p maapetit-native --all-targets --locked -- -D warnings
 ```
 
 单独构建 C 库只需要 Rust。下列命令生成当前主机的动态库。
 
 ```sh
-cargo build --manifest-path src/native/Cargo.toml --locked --release -p petit-agent
+cargo build --locked --release -p petit-agent
 ```
 
 ## C ABI v1
