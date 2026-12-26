@@ -27,11 +27,49 @@ fn reject_hud_player_pier_and_out_of_reach() {
             fish(650., 399.),
             fish(1200., 300.),
             fish(800., 460.),
+            fish(156., 355.),
+            fish(500., 129.5),
         ],
         mask,
         Scene::Coast,
     );
-    assert_eq!(scene.points(), [[500., 300., 140.0f32.hypot(120.)]]);
+    assert_eq!(
+        scene.points(),
+        [
+            [500., 300., 140.0f32.hypot(120.)],
+            [800., 460., 160.0f32.hypot(40.)],
+            [156., 355., 484.0f32.hypot(65.)],
+        ]
+    );
+}
+
+#[test]
+fn shore_buffer_keeps_shallow_fish_but_never_the_pier_or_a_small_pool() {
+    let mut mask = vec![0; hud::AREA];
+    for row in mask.chunks_exact_mut(320) {
+        row[..120].fill(1);
+    }
+    mask[80 * 320 + 125] = 2;
+    let wet = scan(
+        vec![
+            Fish {
+                bounds: [489., 295., 21., 10.],
+                ..fish(500., 300.)
+            },
+            fish(500., 270.),
+            fish(504., 270.),
+        ],
+        mask,
+        Scene::Coast,
+    );
+    assert_eq!(wet.fish.len(), 1);
+    assert_eq!(wet.fish[0].center(), [500., 270.]);
+
+    let mut pool = vec![0; hud::AREA];
+    pool[80 * 320 + 125] = 1;
+    assert!(scan(vec![fish(500., 300.)], pool, Scene::Coast)
+        .fish
+        .is_empty());
 }
 
 #[test]
@@ -111,7 +149,7 @@ fn recorded_fish(vision: &mut Vision, root: &Path) {
                 image.resize(1280, 720)?;
             }
             vision.prepare_bgr(image.raw_data().unwrap())?;
-            let raw = vision.shadows()?;
+            let raw = vision.shadows(hud::detect_fish)?;
             let scan = vision.observe(if key.starts_with("bz") {
                 Scene::Bazaar
             } else if key.starts_with("rv") {

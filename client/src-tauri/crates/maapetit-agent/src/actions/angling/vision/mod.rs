@@ -91,6 +91,9 @@ fn unobstructed(bgra: &[u8], fish: &Fish) -> bool {
 }
 
 fn scan(mut fish: Vec<Fish>, mask: Vec<u8>, scene: Scene) -> Scan {
+    if matches!(scene, Scene::Coast) && !fish.is_empty() && !water::open_sea(&mask) {
+        fish.clear();
+    }
     fish.retain(|fish| {
         let [x, y, d] = point(fish);
         if !(0.0..1280.).contains(&x) || !(0.0..720.).contains(&y) {
@@ -100,7 +103,15 @@ fn scan(mut fish: Vec<Fish>, mask: Vec<u8>, scene: Scene) -> Scan {
             return false;
         }
         match scene {
-            Scene::Coast => hud::reachable_fish(&mask, &[[x, y]]).next().is_some(),
+            // The desktop camera can see a wider strip of shallow water
+            // than the touch controller. Round once at the reference
+            // resolution before looking up the segmented pier.
+            Scene::Coast => {
+                (130.0..=665.).contains(&y)
+                    && d <= 515.
+                    && water::at(&mask, x.round_ties_even().min(1279.), y.round_ties_even()) != 2
+                    && water::near_sea(&mask, fish.center())
+            }
             Scene::Inland => {
                 y >= 115.
                     && d <= 560.
@@ -209,8 +220,8 @@ impl Vision {
         Ok(())
     }
 
-    fn shadows(&mut self) -> Result<Vec<Fish>> {
-        let mut fish = self.detector.fish(&self.view, hud::detect_fish)?;
+    fn shadows(&mut self, decode: fn(&hud::FishOutput) -> Vec<Fish>) -> Result<Vec<Fish>> {
+        let mut fish = self.detector.fish(&self.view, decode)?;
         fish.retain(|f| unobstructed(&self.view, f));
         Ok(fish)
     }
@@ -219,11 +230,10 @@ impl Vision {
     /// casting zone. Do not apply walking, pier or player-distance gates.
     pub(super) fn near_float(&mut self, bgr: &[u8], drop: [i32; 2]) -> Result<bool> {
         self.prepare_bgr(bgr)?;
-        let mut shadows = self.detector.fish(&self.view, hud::coastal_shadows)?;
+        let mut shadows = self.shadows(hud::coastal_shadows)?;
         shadows.retain(|fish| {
             let [x, y] = fish.center();
             (x - f64::from(drop[0])).powi(2) + (y - f64::from(drop[1])).powi(2) <= 185.0 * 185.0
-                && unobstructed(&self.view, fish)
         });
         if shadows.is_empty() {
             return Ok(false);
@@ -243,7 +253,7 @@ impl Vision {
         held: bool,
     ) -> Result<(Vec<Fish>, Option<ReticleCandidate>)> {
         self.prepare(frame)?;
-        let fish = self.shadows()?;
+        let fish = self.shadows(hud::detect_fish)?;
         let ring = if held { self.locate()? } else { None };
         Ok((fish, ring))
     }
@@ -273,7 +283,11 @@ impl Vision {
             }
             Scene::Bazaar => water::bazaar::<4>(&self.view),
         };
-        Ok(scan(self.shadows()?, mask, scene))
+        let fish = self.shadows(match scene {
+            Scene::Coast => hud::coastal_shadows,
+            Scene::Inland | Scene::Bazaar => hud::detect_fish,
+        })?;
+        Ok(scan(fish, mask, scene))
     }
 
     /// Candidate centers include the template's vertical correction.
