@@ -69,7 +69,7 @@ impl Page {
         let mut candidates = Vec::new();
         for i in (0..self.slots.len()).step_by(4) {
             let n = self.slots.len() - i;
-            if n > next.slots.len() || (n % 4 != 0 && n != next.slots.len()) {
+            if n > next.slots.len() || (!n.is_multiple_of(4) && n != next.slots.len()) {
                 continue;
             }
             let mut shifts = Vec::new();
@@ -122,7 +122,7 @@ fn match_icon(icon: &[u8], area: &[u8]) -> (f32, f32) {
     for y in 0..=24 {
         for x in 0..=24 {
             let mut error = 0;
-            for (i, line) in icon.chunks_exact(96).enumerate() {
+            for (i, line) in icon.as_chunks::<96>().0.iter().enumerate() {
                 let start = ((i + y) * 56 + x) * 3;
                 for (&a, &b) in line.iter().zip(&area[start..start + 96]) {
                     let d = a as i32 - b as i32;

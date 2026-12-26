@@ -96,28 +96,30 @@ pub(super) struct Frames {
 
 impl Drop for Frames {
     fn drop(&mut self) {
-        eprintln!("Glenn WGC frames={} quiet={}", self.count, self.quiet);
+        if self.quiet != 0 {
+            eprintln!("Glenn WGC frames={} quiet={}", self.count, self.quiet);
+        }
     }
 }
 
 impl Shop<'_> {
+    fn connect(&self) -> Option<Frames> {
+        let controller = self.session.tasker.controller()?;
+        let info = controller.info().ok()?;
+        let name = info.get("frame_stream")?.as_str()?;
+        let source = controller.resolution().ok()?;
+        let reader = maapetit_hdr::FrameReader::subscribe(name, source, (1280, 720))
+            .map_err(|e| eprintln!("Glenn WGC subscribe: {e}"))
+            .ok()?;
+        Some(Frames {
+            reader,
+            pixels: vec![],
+            count: 0,
+            quiet: 0,
+        })
+    }
     fn subscribe(&self) {
-        let connect = || {
-            let controller = self.session.tasker.controller()?;
-            let info = controller.info().ok()?;
-            let name = info.get("frame_stream")?.as_str()?;
-            let source = controller.resolution().ok()?;
-            let reader = maapetit_hdr::FrameReader::subscribe(name, source, (1280, 720))
-                .map_err(|e| eprintln!("Glenn WGC subscribe: {e}"))
-                .ok()?;
-            Some(Frames {
-                reader,
-                pixels: vec![],
-                count: 0,
-                quiet: 0,
-            })
-        };
-        *self.stream.borrow_mut() = connect();
+        *self.stream.borrow_mut() = self.connect();
         if self.stream.borrow().is_none() {
             eprintln!("Glenn WGC unavailable, using controller snapshots");
         }
@@ -142,7 +144,9 @@ impl Shop<'_> {
                             .map(|v| v as usize);
                     for row in frames
                         .pixels
-                        .chunks_exact_mut(1280 * 3)
+                        .as_chunks_mut::<{ 1280 * 3 }>()
+                        .0
+                        .iter_mut()
                         .take(bottom)
                         .skip(top)
                     {
