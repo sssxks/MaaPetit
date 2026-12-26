@@ -2,49 +2,14 @@
 use super::{CatchKind, Event, Rarity};
 use maapetit_account::Catch;
 use petit_task::{
-    creature::{handbook, Catalog, Creature, Kind},
-    FishRarity, FishSpecies,
+    creature::{compact, Catalog, Creature, Kind},
+    FishRarity,
 };
 use regex::Regex;
 use serde::Deserialize;
-use std::{
-    collections::{HashMap, HashSet},
-    sync::LazyLock,
-};
+use std::{collections::HashSet, sync::LazyLock};
 
 static BOOK: LazyLock<Catalog> = LazyLock::new(Catalog::desktop);
-
-fn fold(text: &str) -> String {
-    super::super::zh::normalize(text)
-        .chars()
-        .filter(|c| c.is_alphanumeric())
-        .map(|c| c.to_ascii_lowercase())
-        .collect()
-}
-
-// Desktop OCR joins split words. Preserve handbook spellings on conflicts
-// (notably Sheepshead Wrasse) before falling back to fish aliases.
-static JOINED: LazyLock<HashMap<String, &'static str>> = LazyLock::new(|| {
-    let mut names = HashMap::new();
-    for entry in handbook() {
-        for spelling in entry.names.values() {
-            let key = fold(spelling);
-            if !key.is_empty() {
-                names.insert(key, entry.names["zh-CN"].as_str());
-            }
-        }
-    }
-    for fish in FishSpecies::all() {
-        for alias in fish.aliases() {
-            names.entry(fold(alias)).or_insert(fish.name);
-        }
-    }
-    names
-});
-
-fn lookup(key: &str) -> Option<Creature<'static>> {
-    BOOK.lookup(JOINED.get(key).copied().unwrap_or(key))
-}
 
 // A crop such as 仙人掌 can be an otherwise unique suffix of 海仙人掌.
 static MATERIALS: LazyLock<HashSet<String>> = LazyLock::new(|| {
@@ -70,7 +35,7 @@ static MATERIALS: LazyLock<HashSet<String>> = LazyLock::new(|| {
         .into_iter()
         .filter(|i| Kind::material(&i.category).is_none())
         .chain(dishes)
-        .map(|i| fold(&i.name))
+        .map(|i| compact(&super::super::zh::normalize(&i.name)))
         .collect()
 });
 
@@ -112,8 +77,8 @@ pub(super) fn toast(line: &str, badge: Option<Rarity>) -> Option<Event> {
     let name = QUANTITY.replace(&name, "");
     // Match the complete row after joining OCR fragments. In particular,
     // "海胆" + "龙虾汤" is a dish, not a sea urchin.
-    let key = fold(&name);
-    let species = lookup(&key).or_else(|| {
+    let key = compact(&name);
+    let species = BOOK.lookup(&key).or_else(|| {
         if MATERIALS.contains(&key) {
             return None;
         }
@@ -167,7 +132,7 @@ pub(super) fn dialogue(raw: &str) -> Option<Event> {
                 if candidate.len() > 64 {
                     break;
                 }
-                if let Some(species) = lookup(&candidate) {
+                if let Some(species) = BOOK.lookup(&candidate) {
                     if best.is_none_or(|(len, _)| candidate.len() > len) {
                         best = Some((candidate.len(), species))
                     }
@@ -188,14 +153,12 @@ pub(super) fn dialogue(raw: &str) -> Option<Event> {
     {
         return None;
     }
-    let name = fold(&RADIANT.replace(clause, ""));
-    // Prefer a full long species over a shorter suffix such as 草鱼.
-    let species = name
-        .char_indices()
-        .map(|(i, _)| &name[i..])
-        .take_while(|tail| !tail.is_ascii())
-        .find_map(lookup)?;
-    Some(event(species, radiant, is_new))
+    let name = compact(&RADIANT.replace(clause, ""));
+    // English requires a word boundary and a matching cue above.
+    if name.ends_with(|c: char| c.is_ascii()) {
+        return None;
+    }
+    Some(event(BOOK.tail(&name, |_| true)?, radiant, is_new))
 }
 
 #[cfg(test)]
@@ -203,7 +166,7 @@ mod tests {
     use super::*;
     #[test]
     fn all_species_round_trip_and_english_aliases_keep_their_category() {
-        for e in handbook() {
+        for e in petit_task::creature::handbook() {
             let name = &e.names["zh-CN"];
             let expected = toast(name, None).unwrap();
             assert_eq!(expected.catch.name.as_ref(), Some(name));

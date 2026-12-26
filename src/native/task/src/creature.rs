@@ -100,6 +100,14 @@ fn simplify(text: &str) -> Cow<'_, str> {
     Cow::Owned(output)
 }
 
+/// Join OCR pieces after desktop UI translation.
+pub fn compact(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
 fn english(text: &str) -> String {
     let mut result = String::with_capacity(text.len());
     let mut space = false;
@@ -158,6 +166,8 @@ pub fn harvest_aliases() -> &'static AliasesByLanguage {
 
 pub struct Catalog {
     entries: HashMap<String, (Kind, Rarity)>,
+    // Extra spellings for clients joining split OCR words.
+    joined: Aliases,
     // Only inspect spans that can start at the current character.
     widths: HashMap<char, Vec<usize>>,
 }
@@ -200,12 +210,30 @@ impl Catalog {
         Self::new(entries)
     }
 
+    /// The desktop ledger follows the handbook even where a fish alias
+    /// points elsewhere (Sheepshead Wrasse). Keep seasonal fish as well.
     pub fn desktop() -> Self {
         let mut entries = Self::fish();
+        let mut joined = Aliases::new();
         for e in handbook() {
-            entries.insert(e.names["zh-CN"].clone(), (e.kind, tier(e.rank)));
+            let name = e.names["zh-CN"].as_str();
+            entries.insert(name.to_owned(), (e.kind, tier(e.rank)));
+            for spelling in e.names.values() {
+                let key = compact(&simplify(spelling));
+                if !key.is_empty() {
+                    joined.insert(key, name);
+                }
+            }
         }
-        Self::new(entries)
+        for fish in FishSpecies::all() {
+            for alias in fish.aliases() {
+                joined.entry(compact(&simplify(alias))).or_insert(fish.name);
+            }
+        }
+        let mut catalog = Self::new(entries);
+        joined.retain(|key, name| catalog.lookup(key).is_none_or(|e| e.name != *name));
+        catalog.joined = joined;
+        catalog
     }
 
     fn new(entries: HashMap<String, (Kind, Rarity)>) -> Self {
@@ -226,7 +254,11 @@ impl Catalog {
                 index(key);
             }
         }
-        Self { entries, widths }
+        Self {
+            entries,
+            widths,
+            joined: Aliases::new(),
+        }
     }
 
     pub fn entries(&self) -> impl Iterator<Item = Creature<'_>> {
@@ -247,6 +279,9 @@ impl Catalog {
 
     pub fn lookup(&self, raw: &str) -> Option<Creature<'_>> {
         let raw = raw.trim();
+        if let Some(name) = self.joined.get(raw) {
+            return self.get(name);
+        }
         if let Some(entry) = self.chinese(raw) {
             return Some(entry);
         }
@@ -255,6 +290,9 @@ impl Catalog {
             && let Some(entry) = self.chinese(&simplified)
         {
             return Some(entry);
+        }
+        if raw.is_ascii() && raw.bytes().all(|b| b.is_ascii_lowercase()) {
+            return english_target(raw).and_then(|n| self.get(n));
         }
         if !raw.chars().all(is_cjk)
             && let Some(entry) = english_target(&english(raw)).and_then(|n| self.get(n))
