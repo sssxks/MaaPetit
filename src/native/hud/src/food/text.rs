@@ -140,7 +140,21 @@ impl FoodView<'_> {
     }
 
     pub fn bill(self, reader: &mut dyn LineReader) -> Option<(usize, u64)> {
-        let count = number(&reader.read(self.line([839, 351, 862, 379])?, 0.83)?)?;
+        // The number follows the slider along its arc after adjusting
+        // individual servings. Locate its gold bubble, excluding the track.
+        let mut bubbles = self
+            .blobs([680, 349, 882, 410], |[r, g, b]| {
+                r > 203 && (128..205).contains(&g) && b < 95
+            })
+            .into_iter()
+            .filter(|b| (27..=36).contains(&b.width) && (23..=33).contains(&b.height));
+        let bubble = bubbles.next()?;
+        if bubbles.next().is_some() {
+            return None;
+        }
+        let x = bubble.x + bubble.width / 2;
+        let y = bubble.y;
+        let count = number(&reader.read(self.line([x - 11, y - 1, x + 12, y + 27])?, 0.83)?)?;
         let total = number(&reader.read(self.line([815, 322, 886, 346])?, 0.83)?)?;
         (count <= 99).then_some((count as usize, u64::from(total)))
     }
