@@ -219,3 +219,43 @@ fn seasonal_name_survives_split_ocr_and_radiant_upgrade() {
     assert_eq!(upgrades[0].catch.name, events[0].catch.name);
     assert!(upgrades[0].upgrade && upgrades[0].catch.radiant && upgrades[0].catch.is_new);
 }
+
+#[test]
+fn failed_bottom_ocr_retries_without_dropping_the_previous_stack() {
+    let mut watcher = Watcher::default();
+    let start = Instant::now();
+    let mut frame = canvas();
+    toast(&mut frame, 411, 90, false);
+    let first = watcher.sample(&frame, false, start, |_| Some(vec![gain(411, "草莓蟹")]));
+    assert_eq!(first.len(), 1);
+    toast(&mut frame, 355, 90, false);
+    toast(&mut frame, 411, 125, false);
+    let mut reads = 0;
+    for (ms, response) in [
+        (180, None),
+        (360, Some(vec![])),
+        (540, Some(vec![gain(355, "草莓蟹")])),
+        (720, Some(vec![gain(355, "草莓蟹"), gain(411, "獨角仙")])),
+    ] {
+        let mut response = response;
+        let events = watcher.sample(&frame, false, start + Duration::from_millis(ms), |_| {
+            reads += 1;
+            response.take()
+        });
+        if ms == 720 {
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].catch.name.as_deref(), Some("独角仙"));
+        } else {
+            assert!(events.is_empty());
+        }
+    }
+    assert_eq!(reads, 4);
+    assert!(watcher
+        .sample(
+            &frame,
+            false,
+            start + Duration::from_millis(900),
+            |_| panic!("committed toast re-read")
+        )
+        .is_empty());
+}

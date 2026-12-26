@@ -398,3 +398,6 @@ impl<'a> Desktop<'a> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;
