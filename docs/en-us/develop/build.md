@@ -109,6 +109,12 @@ pnpm run dev:app
 
 Debug builds resolve the repository root automatically and fall back to `.venv/` for both MaaFramework libraries (`maa/bin`) and the Python interpreter. On Windows, run from an elevated shell (or `sudo pnpm run dev:app`) if the game itself runs elevated.
 
+### Develop with the Rust Agent (Windows x64)
+
+After installing the client dependencies, run `sudo -D client pnpm dev:native` from the repository root. This requires PowerShell 7.2+ and Rust. You can skip `uv sync`. The first launch downloads and verifies the framework, then caches it for later runs.
+
+Each launch incrementally builds the Rust Agent and generates the supported tasks and options before starting Tauri. Settings and logs live in `.build/native-dev/`. Resources come directly from the repository's `resource/` directory. Frontend changes use Vite HMR. After editing the Agent, task definitions or options, press Ctrl+C and rerun the command. Both development modes use port 1420. Stop the current session before switching back with `sudo -D client pnpm dev:app`.
+
 ## Building From a Clean Checkout
 
 Run `scripts/build.ps1` from the repository root:

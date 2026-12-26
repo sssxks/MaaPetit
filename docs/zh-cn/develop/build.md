@@ -22,6 +22,12 @@ pnpm run dev:app
 - Windows 下若《星布谷地》以管理员权限运行，请从管理员终端（或 `sudo pnpm run dev:app`）启动以获取截屏与输入权限。
 - 离线验证：Python `uv run --frozen ty check` 与 `uv run --frozen pytest` · 前端 `cd client && pnpm test` · Rust `cargo test --manifest-path client/src-tauri/Cargo.toml --lib` · 清单校验 `uv run --no-project python scripts/release.py check`。
 
+### 使用 Rust Agent 调试（Windows x64）
+
+安装前端依赖后，在仓库根目录运行 `sudo -D client pnpm dev:native`。需要 PowerShell 7.2+ 和 Rust，无需运行 `uv sync`。首次启动会下载并校验框架，随后复用本地缓存。
+
+每次启动都会增量编译 Rust Agent，生成当前支持的任务与选项，再启动 Tauri。配置与日志保存在 `.build/native-dev/`，资源直接使用仓库的 `resource/`。前端支持 Vite 热更新。修改 Agent、任务清单或选项后，请按 Ctrl+C 退出并重新运行命令。两个开发入口共用 1420 端口，切换到常规版前先退出，再运行 `sudo -D client pnpm dev:app`。
+
 ### 无头模式
 
 在 `client/` 下运行 `pnpm run dev:daemon`，会一并启动 Vite 和 Rust 守护进程。打开终端打印的 MaaPetit Web 地址，输入一次性配对码。可信局域网内可使用 `pnpm run dev:daemon --allow-lan`。修改 Rust 后需要重新启动命令。
