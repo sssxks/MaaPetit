@@ -131,6 +131,40 @@ impl<'a> Frame<'a> {
 
     /// Use Maa's loaded image resources and OpenCV TM_CCOEFF_NORMED.
     pub(super) fn find_template(&self, name: &str, roi: [i32; 4], threshold: f64) -> Option<Rect> {
+        let detail = self.match_template(name, roi, threshold)?;
+        detail.hit.then_some(detail.box_rect)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn find_templates(
+        &self,
+        name: &str,
+        roi: [i32; 4],
+        threshold: f64,
+    ) -> Option<Vec<Rect>> {
+        #[derive(Deserialize)]
+        struct Hit {
+            #[serde(rename = "box")]
+            rect: Rect,
+        }
+        #[derive(Deserialize)]
+        struct Matches {
+            filtered: Vec<Hit>,
+        }
+        let detail = self.match_template(name, roi, threshold)?;
+        if !detail.hit {
+            return Some(Vec::new());
+        }
+        let hits: Matches = serde_json::from_value(detail.detail).ok()?;
+        Some(hits.filtered.into_iter().map(|h| h.rect).collect())
+    }
+
+    fn match_template(
+        &self,
+        name: &str,
+        roi: [i32; 4],
+        threshold: f64,
+    ) -> Option<RecognitionDetail> {
         #[derive(Serialize)]
         struct Query<'a> {
             template: &'a str,
@@ -141,7 +175,7 @@ impl<'a> Frame<'a> {
         if !(0.0..=1.0).contains(&threshold) {
             return None;
         }
-        let detail = self.recognize(
+        self.recognize(
             "TemplateMatch",
             Query {
                 template: name,
@@ -149,7 +183,6 @@ impl<'a> Frame<'a> {
                 threshold,
                 method: 5,
             },
-        )?;
-        detail.hit.then_some(detail.box_rect)
+        )
     }
 }
