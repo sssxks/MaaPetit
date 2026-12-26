@@ -72,7 +72,7 @@ pub(crate) fn infer(step: &Step, values: &[Shape]) -> Result<Shape> {
             );
             return Shape::new(Float, dims.clone());
         }
-        QuantAdd(_) | Binary(_) => ensure!(ids.len() == 2, "expected two inputs"),
+        QuantAdd(_) | ChannelScale(_) | Binary(_) => ensure!(ids.len() == 2, "expected two inputs"),
         Concat { .. } | Distribution(_) => ensure!(!ids.is_empty(), "expected inputs"),
         _ => ensure!(ids.len() == 1, "expected one input"),
     }
@@ -168,6 +168,19 @@ pub(crate) fn infer(step: &Step, values: &[Shape]) -> Result<Shape> {
         Lookup(table) => {
             x.expect(Byte)?;
             ensure!(table.len() == 256, "lookup table size");
+            Ok(x.clone())
+        }
+        ChannelScale(q) => {
+            x.expect(Byte)?;
+            let y = &values[ids[1]];
+            y.expect(Byte)?;
+            ensure!(
+                rank == 4 && dims[0] == 1 && y.dims == [1, 1, 1, dims[3]],
+                "invalid channel gate"
+            );
+            for v in q {
+                v.validate()?;
+            }
             Ok(x.clone())
         }
         QuantAdd(q) => {

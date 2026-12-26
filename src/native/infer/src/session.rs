@@ -252,6 +252,16 @@ fn dispatch(
         Op::Lookup(table) => {
             kernels::lookup(x.bytes(0), table, &mut bytemuck::cast_slice_mut(out)[..n])
         }
+        Op::ChannelScale(q) => {
+            let channels = dims[3];
+            frame.chunks(
+                &mut bytemuck::cast_slice_mut(out)[..n],
+                32768usize.next_multiple_of(channels),
+                |i, out, _| {
+                    kernels::channel_scale(&x.bytes(0)[i..i + out.len()], x.bytes(1), *q, out)
+                },
+            );
+        }
         Op::QuantAdd(q) => {
             frame.chunks(
                 &mut bytemuck::cast_slice_mut(out)[..n],

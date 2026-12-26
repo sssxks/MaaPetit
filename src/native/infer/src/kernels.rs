@@ -47,6 +47,38 @@ pub(crate) fn dequantize(x: &[u8], q: Quant, y: &mut [f32]) {
     }
 }
 
+/// Scale a packed pixel by its squeeze/excitation vector. Preserve the order
+/// of float operations at the quantization boundary without unpacking images.
+pub(crate) fn channel_scale(src: &[u8], weights: &[u8], q: [Quant; 3], dst: &mut [u8]) {
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2") {
+        // SAFETY: runtime feature check above.
+        return unsafe { scale_avx2(src, weights, q, dst) };
+    }
+    scale_pixels(src, weights, q, dst)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn scale_avx2(src: &[u8], weights: &[u8], q: [Quant; 3], dst: &mut [u8]) {
+    scale_pixels(src, weights, q, dst)
+}
+
+#[inline(always)]
+fn scale_pixels(src: &[u8], weights: &[u8], [a, b, q]: [Quant; 3], dst: &mut [u8]) {
+    let channels = weights.len();
+    for (pixel, out) in src
+        .chunks_exact(channels)
+        .zip(dst.chunks_exact_mut(channels))
+    {
+        for ((v, &x), &weight) in out.iter_mut().zip(pixel).zip(weights) {
+            let x = (x as f32 - a.zero as f32) * a.scale;
+            let weight = (weight as f32 - b.zero as f32) * b.scale;
+            *v = ((x * weight / q.scale).round_ties_even() + q.zero as f32) as u8;
+        }
+    }
+}
+
 pub(crate) fn add(lhs: &[u8], rhs: &[u8], q: [Quant; 3], dst: &mut [u8]) {
     #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("avx2") {
@@ -123,6 +155,36 @@ pub(crate) fn global_mean(src: &[u8], [input, output]: [Quant; 2], out: &mut [u8
 #[cfg(test)]
 mod pooling_tests {
     use super::*;
+    #[test]
+    fn channel_gate_matches_broadcast_multiplication_with_asymmetric_zero_points() {
+        let a = Quant {
+            zero: 126,
+            scale: 0.02,
+        };
+        let b = Quant {
+            zero: 9,
+            scale: 0.004,
+        };
+        let q = Quant {
+            zero: 93,
+            scale: 0.007,
+        };
+        let src: Vec<_> = (0..19 * 43).map(|i| (i * 31) as u8).collect();
+        let w: Vec<_> = (0..43).map(|i| (i * 11) as u8).collect();
+        let mut out = vec![0; src.len()];
+        channel_scale(&src, &w, [a, b, q], &mut out);
+        let mut real = vec![0.; src.len()];
+        let mut scale = vec![0.; w.len()];
+        dequantize(&src, a, &mut real);
+        dequantize(&w, b, &mut scale);
+        for (v, &factor) in real.iter_mut().zip(scale.iter().cycle()) {
+            *v *= factor;
+        }
+        let mut expected = vec![0; src.len()];
+        quantize(&real, q, &mut expected);
+        assert_eq!(out, expected);
+    }
+
     #[test]
     fn max_pool_respects_channels_and_drops_unpaired_edges() {
         let x = [

@@ -306,6 +306,16 @@ impl Calibrator {
                         quant: v(0).quant,
                     }
                 }
+                Op::Binary(Binary::Mul)
+                    if v(0).quant.is_some()
+                        && v(1).quant.is_some()
+                        && dims.len() == 4
+                        && model.shapes[inputs[0]].dims == *dims
+                        && model.shapes[inputs[1]].dims == [1, dims[1], 1, 1] =>
+                {
+                    let gate = Op::ChannelScale([v(0).quant.unwrap(), v(1).quant.unwrap(), q]);
+                    packed(plan.push(&name, vec![v(0).id, v(1).id], gate)?, q)
+                }
                 Op::Binary(Binary::Add)
                     if v(0).quant.is_some()
                         && v(1).quant.is_some()
