@@ -1,4 +1,6 @@
 mod actions;
+#[cfg(windows)]
+mod start_game;
 
 use maa_framework::{agent_server::AgentServer, custom::FnAction};
 use std::{
@@ -15,13 +17,13 @@ fn data_dir() -> PathBuf {
         .map_or_else(|| PathBuf::from("."), PathBuf::from)
 }
 
-fn load_server() -> Result<(), Box<dyn Error>> {
+fn load_library(name: &str) -> Result<(), Box<dyn Error>> {
     let dir = match env::var_os("MAAFW_BINARY_PATH").filter(|dir| !dir.is_empty()) {
         Some(dir) => PathBuf::from(dir),
         None => env::current_exe()?.with_file_name("maafw"),
     };
     let library = dir.join(format!(
-        "{}MaaAgentServer{}",
+        "{}{name}{}",
         env::consts::DLL_PREFIX,
         env::consts::DLL_SUFFIX
     ));
@@ -38,9 +40,19 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut args = env::args().skip(1);
     let socket = args
         .next()
-        .filter(|id| !id.is_empty() && args.next().is_none())
         .ok_or("Usage: maapetit-agent <socket_id> | --list-actions")?;
-    load_server()?;
+    #[cfg(windows)]
+    if socket == "-m" && args.next().as_deref() == Some("maapetit.agent.start_game") {
+        let json = args
+            .next()
+            .filter(|_| args.next().is_none())
+            .ok_or("Expected startup options")?;
+        return start_game::run(&json);
+    }
+    if socket.is_empty() || socket == "-m" || args.next().is_some() {
+        return Err("Invalid agent arguments".into());
+    }
+    load_library("MaaAgentServer")?;
     let list = socket == "--list-actions";
     if !list {
         let logs = data_dir().join("debug/agent");
