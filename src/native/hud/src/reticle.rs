@@ -6,6 +6,8 @@ use std::f64::consts::PI;
 mod color;
 #[cfg(target_arch = "aarch64")]
 mod dot;
+#[cfg(target_arch = "x86_64")]
+mod x86;
 
 const W: usize = 1280;
 const H: usize = 720;
@@ -256,7 +258,14 @@ impl Detector {
         } else {
             self.extract(pixels);
         }
-        #[cfg(not(target_arch = "aarch64"))]
+        #[cfg(target_arch = "x86_64")]
+        if is_x86_feature_detected!("avx2") {
+            // SAFETY: runtime check above.
+            unsafe { x86::extract(self, pixels) };
+        } else {
+            self.extract(pixels);
+        }
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
         self.extract(pixels);
         blur(&self.small, &mut self.blurred, 1, &self.gaussian);
         blur(&self.blurred, &mut self.small, HALF, &self.gaussian);
