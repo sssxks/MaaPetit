@@ -10,7 +10,7 @@ from typing import Any
 
 from maa.custom_action import CustomAction
 
-from maapetit._native import dish_checks
+from maapetit._native import dish_checks, scan_inventory
 from maapetit.agent.client_config import parse_custom_param
 from maapetit.agent.client_events import emit_task_progress
 from maapetit.agent.daily.runtime import Runtime
@@ -30,7 +30,7 @@ from maapetit.agent.glenn_food import (
     selected,
 )
 from maapetit.agent.glenn_food_view import ShopView
-from maapetit.agent.glenn_sell_vision import is_glenn_sell_screen
+from maapetit.agent.glenn_sell_vision import GridSlot, is_glenn_sell_screen
 from maapetit.agent.image_ocr import OCRWorker, ocr_worker
 from maapetit.agent.img_types import Frame
 from maapetit.agent.registration import agent_action
@@ -158,40 +158,41 @@ def _scan(
     targets: dict[int, tuple[Dish, set[int]]],
     names: dict[str, str],
 ) -> tuple[list[dict[str, Any]], int]:
-    runtime = rt.runtime
     selecting = "sell" in params
     cursor = None if selecting else ScanCursor(rt.worker)
     filter_food(rt)
-    dishes = []
-    skipped = 0
-    for index, slot, upcoming in grid(rt, cursor, targets if selecting else None):
+
+    def progress(slot: int, verified: int) -> None:
+        emit_task_progress(params.get("request"), slot, verified)
+
+    def read(index: int, slot: GridSlot, upcoming: GridSlot | None) -> dict[str, Any] | None:
         if cursor:
             cursor.upcoming = upcoming
-        emit_task_progress(params.get("request"), index + 1, len(dishes))
-        for attempt in range(2):
-            try:
-                operation = cursor if cursor is not None else Selection(rt.worker, *targets[index], upcoming)
-                dish = inspect(rt, index, slot, names, operation)
-                if dish is None:
-                    require(not selecting, "料理名称已变化")
-                    skipped += 1
-                else:
-                    dishes.append(asdict(dish))
-                break
-            except Unreadable:
-                runtime.check_stopped()
-                frame = rt.capture()
-                if selecting or rt.panel != "shop" or picker_open(frame) or not is_glenn_sell_screen(rt, frame):
-                    raise
-                if cursor:
-                    cursor.clear(rt)
-                if selected(rt.capture(), slot):
-                    raise
-                if attempt:
-                    raise
-        if selecting and len(dishes) == len(targets):
-            break
-    return dishes, skipped
+        operation = cursor if cursor is not None else Selection(rt.worker, *targets[index], upcoming)
+        dish = inspect(rt, index, slot, names, operation)
+        return asdict(dish) if dish is not None else None
+
+    def recover(slot: GridSlot, error: BaseException) -> bool:
+        if not isinstance(error, Unreadable):
+            return False
+        rt.runtime.check_stopped()
+        frame = rt.capture()
+        if rt.panel != "shop" or picker_open(frame) or not is_glenn_sell_screen(rt, frame):
+            return False
+        if cursor:
+            cursor.clear(rt)
+        return not selected(rt.capture(), slot)
+
+    required = set(targets) if selecting else None
+    # The grid needs the same selection to hover over the next eligible
+    # slot even when several stacks between the two are fully retained.
+    slots = iter(grid(rt, cursor, required))
+    try:
+        return scan_inventory(slots, required, progress, read, recover)
+    except (TaskStopped, Unreadable):
+        raise
+    except ValueError as error:
+        raise Unreadable(str(error)) from error
 
 
 def register(prepared: OCRWorker | None) -> None:

@@ -1,4 +1,4 @@
-use pyo3::{exceptions::PyValueError, prelude::*};
+use pyo3::{exceptions::PyValueError, prelude::*, types::PyIterator};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[pyfunction]
@@ -36,6 +36,69 @@ fn dish_amount(prices: Vec<u32>, keep: BTreeSet<usize>) -> (usize, u64) {
 #[pyfunction]
 fn dish_stamina(text: &str) -> Option<u32> {
     petit_hud::dish_stamina(text)
+}
+
+struct DesktopInventory<'py> {
+    slots: Bound<'py, PyIterator>,
+    progress: Bound<'py, PyAny>,
+    read: Bound<'py, PyAny>,
+    recover: Bound<'py, PyAny>,
+}
+
+impl<'py> petit_task::DishInventory for DesktopInventory<'py> {
+    type Slot = (Bound<'py, PyAny>, Bound<'py, PyAny>);
+    type Dish = Bound<'py, PyAny>;
+    type Error = PyErr;
+
+    fn next_slot(&mut self) -> PyResult<Option<(usize, Self::Slot)>> {
+        let Some(next) = self.slots.next() else {
+            return Ok(None);
+        };
+        let (index, slot, upcoming) = next?.extract()?;
+        Ok(Some((index, (slot, upcoming))))
+    }
+
+    fn progress(&mut self, slot: usize, verified: usize) -> PyResult<()> {
+        self.progress.call1((slot, verified))?;
+        Ok(())
+    }
+
+    fn inspect(
+        &mut self,
+        index: usize,
+        (slot, upcoming): &Self::Slot,
+    ) -> PyResult<Option<Self::Dish>> {
+        let dish = self.read.call1((index, slot, upcoming))?;
+        Ok((!dish.is_none()).then_some(dish))
+    }
+
+    fn recover(&mut self, (slot, _): &Self::Slot, error: &PyErr) -> PyResult<bool> {
+        self.recover
+            .call1((slot, error.value(self.recover.py())))?
+            .extract()
+    }
+
+    fn invalid(message: &'static str) -> PyErr {
+        PyValueError::new_err(message)
+    }
+}
+
+#[pyfunction]
+fn scan_inventory<'py>(
+    slots: Bound<'py, PyIterator>,
+    targets: Option<BTreeSet<usize>>,
+    progress: Bound<'py, PyAny>,
+    read: Bound<'py, PyAny>,
+    recover: Bound<'py, PyAny>,
+) -> PyResult<(Vec<Bound<'py, PyAny>>, usize)> {
+    let mut view = DesktopInventory {
+        slots,
+        progress,
+        read,
+        recover,
+    };
+    let scan = petit_task::scan_inventory(&mut view, targets)?;
+    Ok((scan.dishes, scan.skipped))
 }
 
 struct DesktopPicker<'py> {
@@ -91,6 +154,7 @@ fn scan_servings(
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(scan_inventory, m)?)?;
     m.add_function(wrap_pyfunction!(scan_servings, m)?)?;
     m.add_function(wrap_pyfunction!(dish_stamina, m)?)?;
     m.add_function(wrap_pyfunction!(dish_checks, m)?)?;

@@ -35,7 +35,7 @@ from maapetit.agent.glenn_sell_vision import (
 )
 from maapetit.agent.image_ocr import ImageOCR, worker_ocr
 from maapetit.agent.img_types import F32Array, Frame, MaskBool
-from maapetit.agent.task_control import task_time
+from maapetit.agent.task_control import TaskStopped, task_time
 
 
 class Unreadable(ValueError):
@@ -346,7 +346,7 @@ def scan_prices(
         del frame
         try:
             return _native.scan_servings(adapter, count, total, keep or set(), expected)
-        except Unreadable:
+        except (TaskStopped, Unreadable):
             raise
         except (ValueError, OverflowError) as error:
             raise Unreadable(str(error)) from error

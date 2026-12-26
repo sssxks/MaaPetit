@@ -1,4 +1,4 @@
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import Future
 from typing import Literal, Protocol
 
@@ -23,6 +23,13 @@ class _ServingPicker(Protocol):
     def advance(self, remaining: int) -> None: ...
     def dismiss(self) -> None: ...
 
+def scan_inventory[S, T](
+    slots: Iterator[tuple[int, S, S | None]],
+    targets: set[int] | None,
+    progress: Callable[[int, int], None],
+    read: Callable[[int, S, S | None], T | None],
+    recover: Callable[[S, BaseException], bool],
+) -> tuple[list[T], int]: ...
 def scan_servings(
     adapter: _ServingPicker, count: int, total: int, keep: set[int], expected: list[int] | None,
 ) -> list[int]: ...
