@@ -4,10 +4,19 @@ mod input;
 mod key;
 mod message;
 mod movement;
+mod template;
 
 use maa_framework::{context::Context, custom::ActionArgs};
 
 type Action = fn(&Context, &ActionArgs<'_>) -> bool;
+
+pub(super) fn register_recognition() -> maa_framework::MaaResult<()> {
+    use maa_framework::{agent_server::AgentServer, custom::FnRecognition};
+    AgentServer::register_custom_recognition(
+        "maapetit.ui_template",
+        Box::new(FnRecognition::new(|_, args| template::recognize(args))),
+    )
+}
 
 pub(super) const ACTIONS: &[(&str, Action)] = &[
     #[cfg(windows)]
