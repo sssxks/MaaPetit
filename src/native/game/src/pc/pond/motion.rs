@@ -106,7 +106,8 @@ impl PondMotion {
         };
         let span = if speed != 0. {
             let margin = device.map_or(0., PondResponse::margin);
-            base + base.min(margin / speed)
+            let extra = margin / speed;
+            base + if extra < base { extra } else { base }
         } else {
             base
         };
@@ -130,9 +131,9 @@ impl PondMotion {
             return Ok(());
         }
         self.pre_hold_velocity = Some(velocity);
-        let horizon = self
-            .forecast_time(device, dt, speed, true)?
-            .min(max_lead / speed);
+        let forecast = self.forecast_time(device, dt, speed, true)?;
+        let cap = max_lead / speed;
+        let horizon = if cap < forecast { cap } else { forecast };
         self.ahead = velocity.map(|v| v * horizon);
         Ok(())
     }

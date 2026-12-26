@@ -30,8 +30,7 @@ impl<T: Copy, const N: usize> Window<T, N> {
     }
 }
 
-fn median(values: &mut [f64]) -> f64 {
-    values.sort_unstable_by(|a, b| a.total_cmp(b));
+fn sorted_median(values: &[f64]) -> f64 {
     let mid = values.len() / 2;
     if values.len().is_multiple_of(2) {
         (values[mid - 1] + values[mid]) / 2.
@@ -50,7 +49,7 @@ impl PondCurve {
     fn gain(self, packet: f64) -> f64 {
         let [lo, hi] = self.packets;
         let [a, b] = self.gains;
-        let weight = ((packet - lo) / (hi - lo)).clamp(0., 1.);
+        let weight = 1_f64.min((packet - lo) / (hi - lo)).max(0.);
         a + weight * (b - a)
     }
 }
@@ -112,7 +111,32 @@ impl PondResponse {
         if self.latencies.len == 0 {
             fallback
         } else {
-            median(&mut timing[..self.latencies.len])
+            let values = &mut timing[..self.latencies.len];
+            // Match Python's stable short-list sort. NaNs compare neither
+            // less nor greater, so a total ordering can change the median.
+            if values.len() > 1 {
+                let descending = values[1] < values[0];
+                let mut run = 2;
+                while run < values.len() && (values[run] < values[run - 1]) == descending {
+                    run += 1;
+                }
+                if descending {
+                    values[..run].reverse();
+                }
+                for i in run..values.len() {
+                    let (mut low, mut high) = (0, i);
+                    while low < high {
+                        let mid = (low + high) / 2;
+                        if values[i] < values[mid] {
+                            high = mid;
+                        } else {
+                            low = mid + 1;
+                        }
+                    }
+                    values[low..=i].rotate_right(1);
+                }
+            }
+            sorted_median(values)
         }
     }
 
@@ -180,18 +204,18 @@ impl PondResponse {
             gains[i] = g;
         }
         let (slow, fast) = gains[..n].split_at_mut(split);
+        slow.sort_unstable_by(f64::total_cmp);
+        fast.sort_unstable_by(f64::total_cmp);
         // Overlapping ranges also fit a linear device with measurement noise.
-        if slow.iter().copied().fold(f64::INFINITY, f64::min)
-            <= fast.iter().copied().fold(f64::NEG_INFINITY, f64::max)
-        {
+        if slow[0] <= fast[fast.len() - 1] {
             return None;
         }
         Some(PondCurve {
             packets: [
-                median(&mut packets[..split]),
-                median(&mut packets[split..n]),
+                sorted_median(&packets[..split]),
+                sorted_median(&packets[split..n]),
             ],
-            gains: [median(slow), median(fast)],
+            gains: [sorted_median(slow), sorted_median(fast)],
         })
     }
 
