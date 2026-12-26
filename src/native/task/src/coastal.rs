@@ -12,7 +12,8 @@ impl Default for CastTiming {
     fn default() -> Self {
         Self {
             bite: Duration::from_secs(24),
-            reel: Duration::from_secs(30),
+            // Strong fish can still be pulling after half a minute.
+            reel: Duration::from_secs(45),
         }
     }
 }
