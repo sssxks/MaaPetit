@@ -186,6 +186,15 @@ class ReticleCalibration:
         self, gains: _Vector, sent: _Point, travel: _Point, flick: bool, direct: bool, red: bool,
     ) -> tuple[float | None, float | None]: ...
 
+def verified_center(
+    offset: _Vector,
+    earlier: int,
+    tracked: bool,
+    thresholds: _Vector,
+    lead: _Vector | None,
+    pond_lead: _Vector | None,
+    pond_scale: _Vector | None,
+) -> tuple[_Vector | None, float, bool]: ...
 def split_reticle_move(
     dx: int, dy: int, *, max_dy_chunk: int = ..., max_dx_chunk: int | None = ...,
 ) -> list[_Point]: ...

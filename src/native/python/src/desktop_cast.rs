@@ -1,7 +1,8 @@
 use std::num::NonZeroU32;
 
 use petit_game::{
-    Escape, GainObservation, ReticleCalibration, ReticleResponse, Verify, reticle_chunks,
+    CenterNudge, CenterTarget, Centering, Escape, GainObservation, ReticleCalibration,
+    ReticleResponse, Verify, reticle_chunks,
 };
 use petit_task::{Reporting, Target, TargetAction, TargetOutcome};
 use pyo3::{buffer::PyBuffer, exceptions::PyValueError, prelude::*};
@@ -319,7 +320,36 @@ impl Camera {
     }
 }
 
+type Nudge = (Option<(f64, f64)>, f64, bool);
+
+#[pyfunction]
+fn verified_center(
+    offset: [f64; 2],
+    earlier: u32,
+    tracked: bool,
+    thresholds: [f64; 2],
+    lead: Option<[f64; 2]>,
+    pond_lead: Option<[f64; 2]>,
+    pond_scale: Option<[f64; 2]>,
+) -> Nudge {
+    let target = match (lead, tracked) {
+        (Some(offset), _) => CenterTarget::Moving(offset),
+        (None, true) => CenterTarget::Stationary,
+        _ => CenterTarget::Untracked,
+    };
+    let policy = Centering {
+        thresholds,
+        pond_scale,
+    };
+    match policy.plan(offset, target, earlier, pond_lead) {
+        CenterNudge::Move { offset, fraction } => (Some(offset.into()), fraction, false),
+        CenterNudge::KeepMoving => (None, 0., true),
+        CenterNudge::Keep => (None, 0., false),
+    }
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(verified_center, m)?)?;
     m.add_class::<Camera>()?;
     m.add_class::<Control>()?;
     m.add_class::<Calibration>()?;

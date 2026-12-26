@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from maapetit import _native
 from maapetit.agent.img_types import Frame
 from maapetit.agent.flick_calibration import FlickObservation, FlickTrial, plan_z
 from maapetit.agent import debug_hud
@@ -21,11 +22,7 @@ from .cast_settings import (
     _COASTAL_CAST_CENTER_MIN_OFFSET,
     _COASTAL_CAST_CENTER_SECOND_MIN_OFFSET,
     _COASTAL_CAST_CENTER_MAX_STEP,
-    _COASTAL_CAST_CENTER_STEP_FRACTION,
-    _COASTAL_CAST_CENTER_SECOND_STEP_FRACTION,
-    _COASTAL_CAST_CENTER_MAX_NUDGES,
     _COASTAL_CAST_SAFE_RELEASE_MAX_OFFSET,
-    _COASTAL_CAST_MOVING_SKIP_MAX_OFFSET,
     _POND_RELEASE_TOLERANCE_PX,
     _COASTAL_CAST_CENTER_RECHECK_HEADROOM_S,
     _CAST_AIM_STEP_SETTLE_S,
@@ -544,62 +541,17 @@ def _plan_verified_center_nudge(
 
     Returns ``(nudge_vector_px_or_None, step_fraction, skipped_moving)``.
     """
-    edge_dist = math.hypot(edge_x, edge_y)
-    # A bank can veto the offset while the tracked fish is still moving.
-    first_min = _COASTAL_CAST_CENTER_MIN_OFFSET if first_min_offset is None else float(first_min_offset)
-    second_min = _COASTAL_CAST_CENTER_SECOND_MIN_OFFSET if second_min_offset is None else float(second_min_offset)
-    is_moving = tracked is not None and tracked.moving
-    # Pond direct casts already move the full offset, so each recentre is a
-    # second recheck (~0.3s). Pond logs caught every release within 40px of the
-    # fish centre and lost ~1 in 5 between 40 and 60px.
-    skip_offset = _POND_RELEASE_TOLERANCE_PX if full_pond_move else _COASTAL_CAST_MOVING_SKIP_MAX_OFFSET
-    if pond_lead is not None and (is_moving or pond_lead != (0.0, 0.0)):
-        # Keep a good lock when the fish is approaching. Correct once when
-        # its projected position would leave the near-centre tolerance.
-        ax, ay = edge_x + pond_lead[0], edge_y + pond_lead[1]
-        distance = math.hypot(ax, ay)
-        judged = _ref_dist(ax, ay, view_scale) if full_pond_move else distance
-        if center_nudges_done or judged <= skip_offset:
-            return None, 0.0, True
-        if full_pond_move:
-            return (ax, ay), 1.0, False
-        step = min(_COASTAL_CAST_CENTER_STEP_FRACTION, _COASTAL_CAST_CENTER_MAX_STEP / distance)
-        return (ax * step, ay * step), step, False
-    if is_moving:
-        assert tracked is not None
-        lead_x, lead_y = tracked.lead_offset(enabled=predictive_lead)
-        aim_x, aim_y = edge_x + lead_x, edge_y + lead_y
-        aim_dist = math.hypot(aim_x, aim_y)
-        close_moving = (
-            edge_dist <= _COASTAL_CAST_MOVING_SKIP_MAX_OFFSET
-            and aim_dist <= _COASTAL_CAST_MOVING_SKIP_MAX_OFFSET + 12.0
-        )
-        converging_moving = aim_dist <= first_min + 8.0
-        if center_nudges_done >= 1 or close_moving or converging_moving:
-            return (None, 0.0, edge_dist >= first_min)
-        step = min(_COASTAL_CAST_CENTER_STEP_FRACTION, _COASTAL_CAST_CENTER_MAX_STEP / max(1.0, aim_dist))
-        return ((aim_x * step, aim_y * step), step, False)
-
-    # A tracked stationary fish gets at most one recenter calibration (the PR #937
-    # accuracy fix); untracked solid locks keep main's two-nudge tiered policy.
-    max_nudges = _COASTAL_CAST_CENTER_MAX_NUDGES if tracked is None else 1
-    if center_nudges_done >= max_nudges:
-        return (None, 0.0, False)
-    min_offset = first_min if center_nudges_done == 0 else second_min
-    if full_pond_move:
-        min_offset = _POND_RELEASE_TOLERANCE_PX
-        edge_dist = _ref_dist(edge_x, edge_y, view_scale)
-    if edge_dist < min_offset:
-        return (None, 0.0, False)
-    if full_pond_move:
-        return (edge_x, edge_y), 1.0, False
-    base_frac = (
-        _COASTAL_CAST_CENTER_STEP_FRACTION
-        if center_nudges_done == 0
-        else _COASTAL_CAST_CENTER_SECOND_STEP_FRACTION
+    thresholds = (
+        _COASTAL_CAST_CENTER_MIN_OFFSET if first_min_offset is None else float(first_min_offset),
+        _COASTAL_CAST_CENTER_SECOND_MIN_OFFSET if second_min_offset is None else float(second_min_offset),
     )
-    step = min(base_frac, _COASTAL_CAST_CENTER_MAX_STEP / edge_dist)
-    return ((edge_x * step, edge_y * step), step, False)
+    lead = None
+    if tracked is not None and tracked.moving:
+        lead = tracked.lead_offset(enabled=predictive_lead) if pond_lead is None else (0.0, 0.0)
+    return _native.verified_center(
+        (edge_x, edge_y), center_nudges_done, tracked is not None, thresholds, lead, pond_lead,
+        view_scale if full_pond_move else None,
+    )
 
 
 def _pond_recheck_targets(
