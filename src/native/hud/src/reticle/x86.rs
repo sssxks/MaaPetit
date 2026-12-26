@@ -1,4 +1,4 @@
-//! AVX2 kernels for the desktop detector.
+//! AVX2 and AVX-512 kernels for the desktop detector.
 use super::{Detector, H, HALF, SCALES, Template, W, clear_hud};
 use std::arch::x86_64::*;
 
@@ -152,10 +152,10 @@ unsafe fn vnni(data: &[u8], a: &Template, b: &Template) -> Moments {
     (sum as u32, restore(squares), restore(miss), restore(hit))
 }
 
-// Same patch preconditions as vnni. Widen before multiplication to
+// Widen before multiplication to
 // avoid signed byte products and saturating pair sums.
 #[target_feature(enable = "avx2")]
-unsafe fn avx2(data: &[u8], a: &Template, b: &Template) -> Moments {
+fn avx2(data: &[u8], a: &Template, b: &Template) -> Moments {
     let zero = _mm256_setzero_si256();
     let (mut sum, mut squares, mut miss, mut hit) = (zero, zero, zero, zero);
     let width = a.width;
@@ -164,14 +164,22 @@ unsafe fn avx2(data: &[u8], a: &Template, b: &Template) -> Moments {
         _mm_setr_epi8(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16),
         _mm_set1_epi8((16 - tail) as i8),
     );
-    for y in 0..a.height {
-        // SAFETY: all 16-byte blocks end within width. Mask repeated
-        // pixels from the overlapping final block before accumulating.
-        let mut block = |x: usize, mask| unsafe {
-            let load = |s: &[u8], i: usize| _mm_loadu_si128(s.as_ptr().add(i).cast());
-            let p = _mm256_cvtepu8_epi16(_mm_and_si128(load(data, y * W + x), mask));
-            let m = _mm256_cvtepu8_epi16(load(&a.weights, y * width + x));
-            let h = _mm256_cvtepu8_epi16(load(&b.weights, y * width + x));
+    let weights = a
+        .weights
+        .chunks_exact(width)
+        .zip(b.weights.chunks_exact(width));
+    for (row, (m, h)) in data.chunks(W).zip(weights) {
+        // All 16-byte blocks end within width. Mask repeated pixels
+        // from the overlapping final block before accumulating.
+        let mut block = |x: usize, mask| {
+            let load = |s: &[u8]| {
+                let bytes: [u8; 16] = s[x..x + 16].try_into().unwrap();
+                // SAFETY: both are 16 bytes and all bit patterns are valid.
+                unsafe { std::mem::transmute::<[u8; 16], __m128i>(bytes) }
+            };
+            let p = _mm256_cvtepu8_epi16(_mm_and_si128(load(row), mask));
+            let m = _mm256_cvtepu8_epi16(load(m));
+            let h = _mm256_cvtepu8_epi16(load(h));
             sum = _mm256_add_epi32(sum, _mm256_madd_epi16(p, _mm256_set1_epi16(1)));
             squares = _mm256_add_epi32(squares, _mm256_madd_epi16(p, p));
             miss = _mm256_add_epi32(miss, _mm256_madd_epi16(p, m));
