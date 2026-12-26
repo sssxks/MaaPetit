@@ -1,6 +1,8 @@
 """Verified 《星布谷地》(Petit Planet) daily task constants from ed.obb."""
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from collections.abc import Sequence
 from dataclasses import dataclass
 import re
@@ -345,28 +347,10 @@ def check_dialogue_speaker(
             return ("other", cleaned)
     return ("unknown", "")
 
+_labels = json.loads(Path(__file__).with_name("labels.json").read_text(encoding="utf-8"))
+
 # Official phone app labels (BMobilePhoneCfg slot 397 + BOpenStateCfg slot 525)
-PHONE_APPS: dict[str, tuple[str, ...]] = {
-    "lemi_footprints": ("络米足迹", "每日足迹"),
-    "activity_center": ("活动中心", "活动"),
-    "little_corner": ("小街角",),
-    "star_express": ("星订单",),
-    "curio_shop": ("奇物商城", "商城"),
-    "curio_gacha": ("奇物礼盒",),
-    "map": ("地图",),
-    "stellar_bay": ("星湾",),
-    "friend_social": ("友呼",),
-    "memo": ("备忘录",),
-    "camera": ("相机",),
-    "photo_album": ("相册",),
-    "planet_build": ("星球建设",),
-    "appearance": ("穿搭盒子",),
-    "diy_handbook": ("创想卡集",),
-    "codex": ("拾光收藏",),
-    "homi_decor": ("米友家装",),
-    "life_guide": ("生活指南",),
-    "unstuck": ("脱离",),
-}
+PHONE_APPS: dict[str, tuple[str, ...]] = {name: tuple(labels) for name, labels in _labels["phone_apps"]}
 
 # Known daily/sign-in activity tabs (BActivityUICfg, slot 16)
 ACTIVITY_DAILY_TABS: tuple[str, ...] = (
@@ -410,64 +394,7 @@ DAILY_MISSION_TIERS: dict[str, tuple[str, ...]] = {
         "装饰家园",
         "种植鲜花",
         "鲜花收获",
-        "收获鲜花",
-        "建桥专家",
-        "通达之路",
-        "海景微观",
-        "虫景微观",
-        "鱼景微观",
-    ),
-    "C": (
-        "友邻赠礼",
-        "友邻闲聊",
-        "友邻合拍",
-        "友邻农展",
-        "友邻鱼展",
-        "友邻虫展",
-        "街市巡展",
-        "街市鱼秀",
-        "街市海秀",
-        "赠花余香",
-        "街乐果冻",
-    ),
-    "D": (
-        "钓鱼生涯",
-        "捕虫生涯",
-        "稀有的虫",
-        "赶海生涯",
-        "伐木生涯",
-        "挖矿生涯",
-        "工匠收集",
-        "贝壳收获",
-        "惊喜土包",
-        "飞的流星",
-        "漂流的星",
-        "星海登陆",
-        "星海钓鱼",
-        "拜访星球",
-        "拜访惊喜",
-    ),
-}
-
-# Route map from rotating daily mission title -> automated handler hint
-DAILY_MISSION_ROUTES: dict[str, str] = {
-    "好运转盘": "galactic_bazaar",
-    "积极靠岸": "daily_shop",
-    "摄影达人": "quick_photo",
-    "送货达人": "star_express",
-    "送货生涯": "star_express",
-    "种子购物": "crop_market",
-    "街乐果冻": "galactic_bazaar",
-}
-
-
-def classify_daily_mission(title: str) -> str | None:
-    """Return automation tier ('A'/'B'/'C'/'D') if title matches a known daily mission."""
-    normalized = normalize_zh_ocr(title)
-    for tier, names in DAILY_MISSION_TIERS.items():
-        for name in names:
-            if name in normalized:
-                return tier
+{name: tuple(labels) for name, labels in _labels["daily_mission_tiers"]}               return tier
     return None
 
 
