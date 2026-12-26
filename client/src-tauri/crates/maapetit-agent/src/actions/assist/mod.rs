@@ -1,6 +1,7 @@
 mod catch;
 mod dialogue;
 mod fishing;
+mod food;
 mod jump;
 mod pickup;
 mod regions;
@@ -71,6 +72,7 @@ pub(super) fn run(context: &Context, args: &ActionArgs<'_>) -> bool {
 fn monitor(session: &input::Session<'_>) -> Result<(), &'static str> {
     let context = session.context;
     let talk = enabled(context, "MaaPetit_Assist_Dialogue");
+    let eat = enabled(context, "MaaPetit_Assist_AutoEat");
     let fishing = enabled(context, "MaaPetit_Assist_Fishing");
     let sprint = enabled(context, "MaaPetit_Assist_AutoSprint");
     let jump = enabled(context, "MaaPetit_Assist_AutoJump");
@@ -84,6 +86,7 @@ fn monitor(session: &input::Session<'_>) -> Result<(), &'static str> {
     if ![
         talk,
         fishing,
+        eat,
         sprint,
         jump,
         shore,
@@ -98,6 +101,7 @@ fn monitor(session: &input::Session<'_>) -> Result<(), &'static str> {
     {
         return Err("未开启支持的辅助功能。");
     }
+    let mut food = food::Food::new(context, eat)?;
     let mut dialogue = dialogue::Dialogue::new(context, talk)?;
     let mut bench = (cooking || crafting)
         .then(|| workshop::Workshop::new(cooking, crafting).ok_or("无法读取制作过场图标。"))
@@ -147,6 +151,7 @@ fn monitor(session: &input::Session<'_>) -> Result<(), &'static str> {
             }
         }
         if talking
+            || food.tick(session, &frame)?
             || bench
                 .as_mut()
                 .map(|b| b.tick(session, &frame))
