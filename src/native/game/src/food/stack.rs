@@ -4,16 +4,19 @@ use petit_task::{dish_amount, verify_prices};
 impl FoodShop<'_> {
     fn remove(&mut self, slot: &FoodSlot) -> Result<()> {
         let [x, y] = slot.center;
-        let f = view(&self.frame);
-        if !f.shop() || f.filter() || !f.selected(slot) {
-            return Err("请检查待售列表，未能确认选中标记".into());
+        // The picker fade can swallow the first tap. Retry only on a
+        // fresh shop frame that still shows this stack's minus badge.
+        for _ in 0..2 {
+            let f = view(&self.frame);
+            if !f.shop() || f.filter() || !f.selected(slot) || !f.details() {
+                return Err("请检查待售列表，未能确认选中标记".into());
+            }
+            self.tap([x + 12, y - 21])?;
+            if self.wait(124, |f| f.shop() && !f.filter() && !f.selected(slot))? {
+                return Ok(());
+            }
         }
-        self.tap([x + 12, y - 21])?;
-        if self.wait(124, |f| f.shop() && !f.filter() && !f.selected(slot))? {
-            Ok(())
-        } else {
-            Err("未能取消当前选择，请检查待售列表".into())
-        }
+        Err("未能取消当前选择，请检查待售列表".into())
     }
 
     fn details<'a>(&'a self, slot: &FoodSlot) -> Result<FoodView<'a>> {
