@@ -1,6 +1,8 @@
 //! Observe desktop gain toasts and catch dialogue without sending inputs.
 mod catalog;
 mod screen;
+#[cfg(test)]
+mod tests;
 
 use super::vision::{Frame, TextHit};
 use maapetit_account::{Catch, CatchKind, Rarity};
