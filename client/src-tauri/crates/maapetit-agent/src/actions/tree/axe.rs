@@ -1,0 +1,248 @@
+//! The action icon is bright on dark. The radial menu uses the inverse polarity.
+use super::super::{
+    color_template::Template,
+    template::{hsv, Binary},
+    vision::Frame,
+};
+use image::{
+    imageops::{resize, FilterType},
+    GrayImage,
+};
+use std::path::Path;
+
+pub(super) struct Axe {
+    tab: Template,
+    action: Vec<Binary>,
+    wheel: Vec<GrayImage>,
+}
+
+fn scales(path: &Path, scales: &[f64]) -> Option<Vec<GrayImage>> {
+    let image = image::open(path).ok()?.into_luma8();
+    Some(
+        scales
+            .iter()
+            .map(|&s| {
+                resize(
+                    &image,
+                    (image.width() as f64 * s).round_ties_even() as u32,
+                    (image.height() as f64 * s).round_ties_even() as u32,
+                    if s > 1. {
+                        FilterType::CatmullRom
+                    } else {
+                        FilterType::Triangle
+                    },
+                )
+            })
+            .collect(),
+    )
+}
+
+impl Axe {
+    pub(super) fn load(root: &Path) -> Option<Self> {
+        let actions = scales(
+            &root.join("exploration/axe_action_icon.png"),
+            &[1., 0.95, 0.9, 0.85],
+        )?;
+        Some(Self {
+            tab: Template::load(&root.join("fishing/tool_tab.png"))?,
+            action: actions
+                .iter()
+                .map(|g| {
+                    Binary::new(g.width() as usize, g.height() as usize, |x, y| {
+                        g[(x as u32, y as u32)][0] >= 128
+                    })
+                })
+                .collect(),
+            wheel: scales(
+                &root.join("exploration/wheel_axe_icon.png"),
+                &[1.05, 1., 0.95, 0.90, 0.85],
+            )?,
+        })
+    }
+    pub(super) fn visible(&self, f: &Frame<'_>) -> bool {
+        self.tab.found(
+            f.bgr().as_chunks::<3>().0,
+            [1160, 519, 110, 127],
+            0.75,
+            0.75,
+        ) || f.ocr([1160, 519, 110, 127]).is_some_and(|hits| {
+            hits.iter()
+                .any(|hit| hit.text.to_lowercase().contains("tab"))
+        })
+    }
+    pub(super) fn equipped(&self, f: &Frame<'_>) -> bool {
+        self.matches(f.bgr(), 195, 0.62) || (self.visible(f) && self.matches(f.bgr(), 170, 0.80))
+    }
+    fn matches(&self, bgr: &[u8], floor: u8, cc: f64) -> bool {
+        const W: usize = 108;
+        const H: usize = 114;
+        let p = bgr.as_chunks::<3>().0;
+        let mut values = [0; W * H];
+        let mut sat = [0; W * H];
+        let mut count = 0;
+        let initial = Binary::new(W, H, |x, y| {
+            let [b, g, r] = p[(598 + y) * 1280 + 1104 + x].map(i32::from);
+            let [_, s, v] = hsv(r, g, b);
+            sat[y * W + x] = s;
+            values[y * W + x] = v;
+            let on = v >= floor && s <= 60;
+            count += usize::from(on);
+            on
+        });
+        let hit = |mask: &Binary| self.action.iter().any(|icon| mask.contains(icon, cc));
+        if count >= 80 && hit(&initial) {
+            return true;
+        }
+        if count * 100 < 14 * W * H {
+            return false;
+        }
+        if hit(&Binary::new(W, H, |x, y| {
+            values[y * W + x] >= 225 && sat[y * W + x] <= 55
+        })) {
+            return true;
+        }
+        let base = ellipse(&ellipse(&values, W, 4, false), W, 4, true);
+        hit(&Binary::new(W, H, |x, y| {
+            let i = y * W + x;
+            values[i] >= floor && sat[i] <= 65 && values[i].saturating_sub(base[i]) >= 12
+        }))
+    }
+    pub(super) fn slot(&self, bgr: &[u8]) -> Option<(i32, i32)> {
+        const W: usize = 500;
+        const H: usize = 485;
+        let p = bgr.as_chunks::<3>().0;
+        let values: Vec<u8> = (115..600)
+            .flat_map(|y| {
+                p[y * 1280 + 390..y * 1280 + 890]
+                    .iter()
+                    .map(|&[b, g, r]| b.max(g).max(r))
+            })
+            .collect();
+        let mut mask = ellipse(&values, W, 7, true);
+        let mut sums = vec![0u32; (W + 1) * (H + 1)];
+        for y in 0..H {
+            let mut row = 0;
+            for x in 0..W {
+                let i = y * W + x;
+                mask[i] = u8::from(values[i] < 135 && mask[i] >= 170);
+                row += u32::from(mask[i]);
+                sums[(y + 1) * (W + 1) + x + 1] = row + sums[y * (W + 1) + x + 1];
+            }
+        }
+        if sums[H * (W + 1) + W] < 120 {
+            return None;
+        }
+        let mut best = 0.62;
+        let mut slot = None;
+        for tpl in &self.wheel {
+            let (w, h) = (tpl.width() as usize, tpl.height() as usize);
+            let n = (w * h) as f64;
+            let mut sum = 0.;
+            let mut sq = 0.;
+            let mut ink = Vec::new();
+            for (x, y, v) in tpl.enumerate_pixels() {
+                let v = u32::from(v[0]);
+                if v > 0 {
+                    ink.push((y as usize * W + x as usize, v));
+                }
+                sum += f64::from(v);
+                sq += f64::from(v * v);
+            }
+            let var = n * sq - sum * sum;
+            for y in 0..=H - h {
+                for x in 0..=W - w {
+                    let a = y * (W + 1) + x;
+                    let b = a + h * (W + 1);
+                    let count = f64::from(sums[b + w] + sums[a] - sums[b] - sums[a + w]);
+                    let norm = var * count * (n - count);
+                    // No overlap can contribute more than 255 per foreground pixel.
+                    let bound = n * sum.min(255. * count) - count * sum;
+                    if bound * bound <= best * best * norm {
+                        continue;
+                    }
+                    let dot = ink
+                        .iter()
+                        .map(|&(offset, value)| value * u32::from(mask[y * W + x + offset]))
+                        .sum::<u32>();
+                    let score = (n * f64::from(dot) - count * sum) / norm.sqrt();
+                    if score > best {
+                        best = score;
+                        slot = Some((390 + (x + w / 2) as i32, 115 + (y + h / 2) as i32));
+                    }
+                }
+            }
+        }
+        slot
+    }
+}
+
+pub(super) fn highlighted(bgr: &[u8], (cx, cy): (i32, i32)) -> bool {
+    let p = bgr.as_chunks::<3>().0;
+    let mut gold = 0;
+    for y in cy - 48..cy + 48 {
+        for x in cx - 48..cx + 48 {
+            let [b, g, r] = p[(y * 1280 + x) as usize].map(i32::from);
+            let [h, s, v] = hsv(r, g, b);
+            gold += usize::from((14..=36).contains(&h) && s >= 95 && v >= 185);
+        }
+    }
+    gold >= 900
+}
+
+// OpenCV's MORPH_ELLIPSE rounds the horizontal radius on each scanline.
+fn ellipse(input: &[u8], w: usize, r: usize, dilate: bool) -> Vec<u8> {
+    let mut out = vec![if dilate { 0 } else { 255 }; input.len()];
+    let height = input.len() / w;
+    for k in 0..=2 * r {
+        let dx = ((r * r - k.abs_diff(r).pow(2)) as f64).sqrt().round() as usize;
+        for y in r.saturating_sub(k)..height - (k.saturating_sub(r)) {
+            let row = (y + k - r) * w;
+            for x in 0..w {
+                let mut acc = out[y * w + x];
+                for &v in &input[row + x.saturating_sub(dx)..row + (x + dx + 1).min(w)] {
+                    acc = if dilate { acc.max(v) } else { acc.min(v) };
+                }
+                out[y * w + x] = acc;
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn replay_hud() {
+        let Some(path) = std::env::var_os("TREE_ORACLE") else {
+            return;
+        };
+        let dir = Path::new(&path).parent().unwrap();
+        let root = crate::test_support::resources().join("image");
+        let axe = Axe::load(&root).unwrap();
+        let pickup = super::super::pickup::Pickup::load(&root.join("exploration")).unwrap();
+        type Signals = (bool, Option<(i32, i32)>, bool, bool);
+        let cases: Vec<Signals> =
+            serde_json::from_slice(&std::fs::read(dir.join("vision.json")).unwrap()).unwrap();
+        let mut times = [std::time::Duration::ZERO; 4];
+        for (i, want) in cases.into_iter().enumerate() {
+            let bgr = std::fs::read(dir.join(format!("frame{}.bgr", i + 1))).unwrap();
+            let mut t = std::time::Instant::now();
+            let equipped = axe.matches(&bgr, 195, 0.62);
+            times[0] += t.elapsed();
+            t = std::time::Instant::now();
+            let slot = axe.slot(&bgr);
+            times[1] += t.elapsed();
+            t = std::time::Instant::now();
+            let highlight = highlighted(&bgr, (784, 444));
+            times[2] += t.elapsed();
+            t = std::time::Instant::now();
+            let pick = pickup
+                .locate(bgr.as_chunks::<3>().0)
+                .is_some_and(|(_, bare)| bare);
+            times[3] += t.elapsed();
+            assert_eq!((equipped, slot, highlight, pick), want, "frame {}", i + 1);
+        }
+        eprintln!("axe, wheel, highlight, pickup: {times:?}");
+    }
+}

@@ -53,5 +53,7 @@ trait Host {
         Ok(())
     }
 }
+mod axe;
+mod pickup;
 #[cfg(test)]
 mod tests;
