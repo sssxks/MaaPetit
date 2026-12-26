@@ -40,6 +40,10 @@ impl Session {
                     cpu.prepare(c);
                     Some(cpu.scratch(c))
                 }
+                Op::Dense(c) => {
+                    cpu.prepare(c);
+                    Some(cpu.tile() * c.depth())
+                }
                 Op::Distribution(p) => {
                     p.prepare();
                     None
@@ -341,6 +345,21 @@ fn dispatch(
             gain,
             bias,
         } => kernels::layer_norm(x.words(0), *epsilon, gain, bias, out),
+        Op::Dense(c) => {
+            let tokens = n / c.outputs;
+            let rows = if n * c.channels < 512 * 1024 {
+                tokens
+            } else {
+                tokens
+                    .div_ceil(frame.threads() * 2)
+                    .next_multiple_of(cpu.tile())
+            };
+            frame.chunks(out, rows * c.outputs, |offset, dst, scratch| {
+                let base = offset / c.outputs * c.channels;
+                let len = dst.len() / c.outputs * c.channels;
+                cpu.project(c, &x.words(0)[base..base + len], dst, scratch);
+            });
+        }
         Op::MatMul => kernels::matmul(x.words(0), x.dims(0), x.words(1), dims[dims.len() - 1], out),
         Op::Softmax(axis) => kernels::softmax(x.words(0), dims, *axis, out),
         Op::Sigmoid => {

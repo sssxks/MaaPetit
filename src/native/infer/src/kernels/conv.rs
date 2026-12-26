@@ -182,6 +182,61 @@ impl Cpu {
         self.tile
     }
 
+    /// Quantize each token independently. Restore the per-token and per-output
+    /// scales only after the integer product, keeping the CTC logits in FP32.
+    pub(crate) fn project(self, c: &Conv, x: &[f32], out: &mut [f32], scratch: &mut [u8]) {
+        let depth = c.depth();
+        let mut scales = [0.; 8];
+        let patch = &mut scratch[..self.tile * depth];
+        for (rows, dst) in x
+            .chunks(self.tile * c.channels)
+            .zip(out.chunks_mut(self.tile * c.outputs))
+        {
+            let count = rows.len() / c.channels;
+            for (i, row) in rows.chunks_exact(c.channels).enumerate() {
+                let scale = (row.iter().fold(0.0f32, |m, v| m.max(v.abs())) / 127.).max(1e-12);
+                scales[i] = scale;
+                let input = &mut patch[i * depth..(i + 1) * depth];
+                for (&v, d) in row.iter().zip(&mut *input) {
+                    *d = ((v / scale).round_ties_even() + 128.) as u8;
+                }
+                input[c.channels..].fill(128);
+            }
+            self.dense_tile(c, patch, &scales[..count], dst);
+        }
+    }
+
+    fn dense_tile(self, c: &Conv, patch: &[u8], scales: &[f32], out: &mut [f32]) {
+        let depth = c.depth();
+        for ((input, &scale), dst) in patch
+            .chunks_exact(depth)
+            .zip(scales)
+            .zip(out.chunks_exact_mut(c.outputs))
+        {
+            for (block, row) in dst.chunks_mut(16).enumerate() {
+                let o = block * 16;
+                let mut sums = [0i32; 16];
+                sums.copy_from_slice(&c.bias[o..o + 16]);
+                let weights = &c.weights[o * depth..(o + 16) * depth];
+                for (a, w) in input
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(weights.as_chunks::<64>().0)
+                {
+                    for (v, b) in sums.iter_mut().zip(w.as_chunks::<4>().0) {
+                        for k in 0..4 {
+                            *v += (i32::from(a[k]) - self.center) * i32::from(b[k] as i8);
+                        }
+                    }
+                }
+                for (j, v) in row.iter_mut().enumerate() {
+                    *v = sums[j] as f32 * c.scale[o + j] * scale;
+                }
+            }
+        }
+    }
+
     pub(crate) fn convolve(
         self,
         c: &Conv,
@@ -250,6 +305,46 @@ impl Cpu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn token_scales_and_dense_channel_tails_agree_across_kernels() {
+        for outputs in [3usize, 11, 16, 23, 120, 18710] {
+            let channels = 17usize;
+            let n = outputs.next_multiple_of(16);
+            let x: Vec<_> = (0..13 * channels)
+                .map(|i| {
+                    if i < channels {
+                        0.
+                    } else {
+                        ((i * 97) as i8 as f32) * (i / channels) as f32 / 51.
+                    }
+                })
+                .collect();
+            let run = |cpu: Cpu| {
+                let mut c = Conv {
+                    kernel: 1,
+                    stride: 1,
+                    channels,
+                    outputs,
+                    zero: 0,
+                    pad_value: 128,
+                    weights: (0..20 * n).map(|k| (k * 137) as u8).collect(),
+                    bias: vec![17; n],
+                    scale: (0..n).map(|i| 0.007 + 0.001 * (i % 17) as f32).collect(),
+                    activation: vec![],
+                };
+                c.validate_dense().unwrap();
+                cpu.prepare(&mut c);
+                let mut out = vec![0.; 13 * outputs];
+                cpu.project(&c, &x, &mut out, &mut vec![0; 20 * cpu.tile()]);
+                out
+            };
+            let reference = run(Cpu::portable());
+            for cpu in Cpu::available() {
+                assert_eq!(reference, run(cpu), "{} outputs={outputs}", cpu.name());
+            }
+        }
+    }
 
     #[test]
     fn dispatched_dot_products_match_scalar_on_borders_and_channel_tails() {

@@ -323,6 +323,17 @@ pub(crate) fn infer(step: &Step, values: &[Shape]) -> Result<Shape> {
             );
             Ok(x.clone())
         }
+        Dense(c) => {
+            x.expect(Float)?;
+            c.validate_dense()?;
+            ensure!(
+                rank >= 2 && dims[rank - 1] == c.channels,
+                "invalid dense features"
+            );
+            let mut out = dims.clone();
+            out[rank - 1] = c.outputs;
+            Shape::new(Float, out)
+        }
         MatMul => {
             x.expect(Float)?;
             let rhs = &values[ids[1]];

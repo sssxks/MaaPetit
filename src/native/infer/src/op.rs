@@ -104,8 +104,24 @@ impl Conv {
     }
 
     pub fn validate(&self) -> Result<()> {
+        self.validate_packed(4096)
+    }
+
+    pub fn validate_dense(&self) -> Result<()> {
         ensure!(
-            (1..=4096).contains(&self.channels) && (1..=4096).contains(&self.outputs),
+            self.kernel == 1
+                && self.stride == 1
+                && self.activation.is_empty()
+                && self.pad_value == 128
+                && self.zero == 0,
+            "invalid dense projection"
+        );
+        self.validate_packed(65536)
+    }
+
+    fn validate_packed(&self, max_outputs: usize) -> Result<()> {
+        ensure!(
+            (1..=4096).contains(&self.channels) && (1..=max_outputs).contains(&self.outputs),
             "invalid channels"
         );
         ensure!(
@@ -200,6 +216,7 @@ pub(crate) enum Op {
     ChannelScale([Quant; 3]),
     Mean3x2([Quant; 2]),
     MatMul,
+    Dense(Box<Conv>),
     LayerNorm {
         epsilon: f32,
         gain: Vec<f32>,
@@ -233,6 +250,7 @@ impl Op {
             Self::Resize { .. } => "Resize",
             Self::PadLast(_) => "Pad",
             Self::LayerNorm { .. } => "LayerNorm",
+            Self::Dense(_) => "DenseInt8",
             Self::MatMul => "MatMul",
             Self::Softmax(_) => "Softmax",
             Self::Sigmoid => "Sigmoid",

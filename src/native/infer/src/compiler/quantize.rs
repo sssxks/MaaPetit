@@ -65,6 +65,48 @@ fn weight_scale(row: &[f32]) -> f32 {
     best_scale
 }
 
+// ONNX MatMul stores constant weights by input feature. Reuse the
+// pointwise packer; the runtime supplies the activation scale per token.
+fn projection(data: &[f32], dims: &[usize]) -> Result<Op> {
+    let [channels, outputs] = dims[..] else {
+        bail!("expected matrix weights")
+    };
+    ensure!(
+        (1..=4096).contains(&channels) && (1..=65536).contains(&outputs),
+        "unsupported projection size"
+    );
+    let mut weights = Vec::with_capacity(data.len());
+    let mut scales = Vec::with_capacity(outputs);
+    let mut row = vec![0.; channels];
+    for out in 0..outputs {
+        for (v, src) in row.iter_mut().zip(data.chunks_exact(outputs)) {
+            *v = src[out];
+        }
+        ensure!(
+            row.iter().all(|v| v.is_finite()),
+            "non-finite projection weight"
+        );
+        let scale = weight_scale(&row).max(1e-12);
+        scales.push(scale);
+        weights.extend(
+            row.iter()
+                .map(|&v| (v / scale).round_ties_even().clamp(-127., 127.) as i8 as u8),
+        );
+    }
+    let c = pack(
+        [outputs, channels, 1, 1],
+        &weights,
+        &vec![0; outputs],
+        &scales,
+        Quant {
+            zero: 128,
+            scale: 1.,
+        },
+        Quant { zero: 0, scale: 1. },
+    )?;
+    Ok(Op::Dense(Box::new(c)))
+}
+
 impl Filter {
     fn quantize(&self, x: Quant, y: Quant) -> Result<Op> {
         let mut scales = Vec::with_capacity(self.outputs);
@@ -337,6 +379,17 @@ impl Calibrator {
                         .collect();
                     let ids = inputs.iter().map(|&j| values[j].id).collect();
                     packed(plan.push(&name, ids, Op::Concat { axis: 3, tables })?, q)
+                }
+                Op::MatMul if matches!(plan.steps[v(1).id].op, Op::Constant { .. }) => {
+                    let Op::Constant { dims, data } = &plan.steps[v(1).id].op else {
+                        unreachable!()
+                    };
+                    let op = projection(data, dims)?;
+                    let input = plan.float(v(0))?;
+                    Value {
+                        id: plan.push(&name, vec![input], op)?,
+                        quant: None,
+                    }
                 }
                 other => {
                     let ids = inputs
