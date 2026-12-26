@@ -30,7 +30,6 @@ from PIL import Image, ImageOps
 SOURCE = Path("resource/model/fish/fish_det.onnx")
 FRAMES = Path(".build/riir-android")
 OUT = FRAMES / "q8" / "mixed"
-CANDIDATE = OUT / SOURCE.name
 
 
 def tensor(path: Path):
@@ -55,7 +54,60 @@ class Screenshots(CalibrationDataReader):
         return next(self.frames, None)
 
 
-def replace_resize(model):
+def spatial_gather(graph, resize, shape):
+    """Copy whole channel vectors using one 2-D nearest-neighbour index map."""
+    source, target = resize.input[0], resize.output[0]
+    (producer,) = (n for n in graph.node if source in n.output)
+    (consumer,) = (n for n in graph.node if target in n.input)
+    batch, channels, h, w = shape
+    if (
+        producer.op_type != "DequantizeLinear"
+        or consumer.op_type != "QuantizeLinear"
+        or list(producer.input[1:]) != list(consumer.input[1:])
+        or len(producer.input) != 3
+        or not any(
+            t.name == producer.input[1] and not t.dims for t in graph.initializer
+        )
+        or batch != 1
+        or min(channels, h, w) <= 0
+        or h % 2
+        or w % 2
+        or any(o.name == target for o in graph.output)
+    ):
+        raise ValueError(
+            f"Expected static 2x resize with identical per-tensor scales: {resize.name}"
+        )
+
+    # Repeating a byte and then dequantizing it gives the same value as
+    # repeating the float. Keep the preceding DQ if other branches use it.
+    def constant(label, values):
+        name = f"{resize.name}/{label}"
+        graph.initializer.append(
+            onnx.numpy_helper.from_array(np.asarray(values, dtype=np.int64), name)
+        )
+        return name
+
+    nodes = []
+
+    def emit(op, value, *extra, **attrs):
+        name = f"{resize.name}/{op}{len(nodes)}"
+        nodes.append(
+            onnx.helper.make_node(op, [value, *extra], [name], name=name, **attrs)
+        )
+        return name
+
+    y, x = np.ogrid[:h, :w]
+    indices = (y // 2) * (w // 2) + x // 2
+    vectors = emit("Transpose", producer.input[0], perm=[0, 2, 3, 1])
+    flat = emit("Reshape", vectors, constant("flat", [-1, channels]))
+    enlarged = emit("Gather", flat, constant("nearest", indices), axis=0)
+    chw = emit("Transpose", enlarged, perm=[2, 0, 1])
+    emit("Reshape", chw, constant("shape", shape))
+    nodes[-1].output[0] = consumer.output[0]
+    return nodes, consumer.output[0]
+
+
+def replace_resize(model, *, spatial=False):
     """Avoid ORT's slow NHWC nearest resize by repeating rows and columns."""
     removed = set()
     graph = model.graph
@@ -65,7 +117,10 @@ def replace_resize(model):
         for v in graph.value_info
     }
     nodes = []
+    replaced = set()
     for node in graph.node:
+        if any(output in replaced for output in node.output):
+            continue
         if node.op_type != "Resize":
             nodes.append(node)
             continue
@@ -80,6 +135,11 @@ def replace_resize(model):
         ):
             raise ValueError(f"Unsupported resize: {node.name}")
         removed.add(node.input[2])
+        if spatial:
+            ops, output = spatial_gather(graph, node, shapes[node.output[0]])
+            nodes.extend(ops)
+            replaced.add(output)
+            continue
         source = node.input[0]
         for axis in (2, 3):
             name = f"{node.name}/repeat{axis}"
@@ -97,14 +157,19 @@ def replace_resize(model):
     used = {name for node in nodes for name in node.input}
     for name in removed - used:
         graph.initializer.remove(scales[name])
+    if spatial:
+        for info in list(graph.value_info):
+            if info.name not in used:
+                graph.value_info.remove(info)
 
 
-def quantize(paths):
-    OUT.mkdir(parents=True, exist_ok=True)
+def quantize(paths, candidate, *, spatial=False):
+    directory = candidate.parent
+    directory.mkdir(parents=True, exist_ok=True)
     # Fold the fp16 storage casts into float initializers before QDQ insertion.
-    folded = OUT / "folded.onnx"
+    folded = directory / "folded.onnx"
     quant_pre_process(str(SOURCE), str(folded), skip_symbolic_shape=True)
-    plain = OUT / "plain.onnx"
+    plain = directory / "plain.onnx"
     # The final concat joins pixel coordinates with class probabilities.
     # Sharing a quantization scale across those ranges erased all detections.
     excluded = [
@@ -135,26 +200,27 @@ def quantize(paths):
         nodes_to_exclude=excluded,
     )
     model = onnx.load(plain)
-    replace_resize(model)
+    replace_resize(model, spatial=spatial)
     onnx.checker.check_model(model)
-    onnx.save(model, CANDIDATE)
+    onnx.save(model, candidate)
     print(Counter(n.op_type for n in model.graph.node))
 
 
-def session(model, threads, profile=False):
+def session(model, threads, profile_dir=None):
     options = ort.SessionOptions()
     options.intra_op_num_threads = threads
     options.inter_op_num_threads = 1
     options.add_session_config_entry("session.intra_op.allow_spinning", "0")
-    options.enable_profiling = profile
-    options.profile_file_prefix = str(
-        OUT / ("int8" if model == CANDIDATE else "original")
-    )
+    if profile_dir is not None:
+        options.enable_profiling = True
+        options.profile_file_prefix = str(
+            profile_dir / ("original" if model == SOURCE else "int8")
+        )
     return ort.InferenceSession(str(model), options, providers=["CPUExecutionProvider"])
 
 
-def profile_ops(model, threads, frames):
-    runtime = session(model, threads, True)
+def profile_ops(model, threads, frames, profile_dir):
+    runtime = session(model, threads, profile_dir)
     for frame in frames:
         runtime.run(None, frame)
     trace = Path(runtime.end_profiling())
@@ -172,8 +238,8 @@ def profile_ops(model, threads, frames):
         )
 
 
-def benchmark(threads, frames):
-    models = (SOURCE, CANDIDATE)
+def benchmark(threads, frames, candidate):
+    models = (SOURCE, candidate)
     runtimes = [session(m, threads) for m in models]
     samples = [[], []]
     for i in range(12):
@@ -193,17 +259,17 @@ def benchmark(threads, frames):
             "runs p50/p95 ms",
             np.percentile(times, [50, 95]),
         )
-        profile_ops(model, threads, frames)
+        profile_ops(model, threads, frames, candidate.parent)
 
 
-def decisions(dll, threads, calibration, validation):
+def decisions(dll, threads, calibration, validation, candidate):
     # Use the same NMS, score gates and nearest-first order as CoastalModels.
     decode = ctypes.CDLL(str(dll.resolve())).maapetit_fish_boxes_v1
     array = np.ctypeslib.ndpointer(dtype=np.float32, flags="C_CONTIGUOUS")
     decode.argtypes = [array, ctypes.c_uint32, array, ctypes.c_uint32]
     decode.restype = ctypes.c_int32
     boxes = np.empty((5040, 6), np.float32)
-    runtimes = [session(m, threads) for m in (SOURCE, CANDIDATE)]
+    runtimes = [session(m, threads) for m in (SOURCE, candidate)]
     report = {}
     for split, images in (("validation", validation), ("calibration", calibration)):
         for path, frame in images.items():
@@ -218,7 +284,9 @@ def decisions(dll, threads, calibration, validation):
                 rows.append(boxes[:count].tolist())
             report[str(path)] = {"split": split, "original": rows[0], "int8": rows[1]}
             print(split, path.name, *[np.round(row, 3).tolist() for row in rows])
-    (OUT / "decisions.json").write_text(json.dumps(report, indent=2), encoding="utf8")
+    (candidate.parent / "decisions.json").write_text(
+        json.dumps(report, indent=2), encoding="utf8"
+    )
 
 
 def main():
@@ -230,24 +298,31 @@ def main():
     )
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument(
+        "--spatial-gather",
+        action="store_true",
+        help="Experiment with a single spatial gather in the quantized domain",
+    )
+    parser.add_argument(
         "--reuse", action="store_true", help="Evaluate the existing candidate"
     )
     args = parser.parse_args()
     if {p.resolve() for p in args.calibration} & {p.resolve() for p in args.validation}:
         parser.error("Calibration and validation paths overlap")
+    directory = OUT.with_name("spatial") if args.spatial_gather else OUT
+    candidate = directory / SOURCE.name
     if not args.reuse:
-        quantize(args.calibration)
+        quantize(args.calibration, candidate, spatial=args.spatial_gather)
     validation = {p: tensor(p) for p in args.validation}
     calibration = {p: tensor(p) for p in args.calibration}
     if not args.reuse:
-        plain = session(OUT / "plain.onnx", args.threads)
-        optimized = session(CANDIDATE, args.threads)
+        plain = session(directory / "plain.onnx", args.threads)
+        optimized = session(candidate, args.threads)
         for frame in (calibration | validation).values():
             np.testing.assert_array_equal(
                 plain.run(None, frame)[0], optimized.run(None, frame)[0]
             )
-    decisions(args.dll, args.threads, calibration, validation)
-    benchmark(args.threads, list(validation.values()))
+    decisions(args.dll, args.threads, calibration, validation, candidate)
+    benchmark(args.threads, list(validation.values()), candidate)
 
 
 if __name__ == "__main__":
