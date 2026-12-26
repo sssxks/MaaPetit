@@ -212,8 +212,13 @@ impl Run {
     /// call this before submitting an unconfirmed aim frame, then verify
     /// cancellation and wait for the rod selector to reappear.
     pub fn withdraw_miss(&mut self, now: u64) -> bool {
-        if self.mode != Mode::Patrol
-            || !matches!(&self.phase,Phase::Fishing(cast) if cast.aim_expired(now))
+        matches!(&self.phase, Phase::Fishing(cast) if cast.aim_expired(now)) && self.cancel_aim(now)
+    }
+
+    /// A completed sweep or an unreachable target can rule out the cast
+    /// before its deadline. The host must still verify a safe withdrawal.
+    pub fn cancel_aim(&mut self, now: u64) -> bool {
+        if self.mode != Mode::Patrol || !matches!(&self.phase, Phase::Fishing(Cast::Aiming { .. }))
         {
             return false;
         }
@@ -872,6 +877,33 @@ mod tests {
             run.summary(),
             Some((End::Rod(Action::NotReady), _))
         ));
+    }
+
+    #[test]
+    fn a_failed_sweep_can_end_a_held_patrol_aim_but_not_an_active_line() {
+        let mut run = Run::island();
+        face(&mut run, 0);
+        assert!(!run.cancel_aim(2));
+        let ready = || Observation {
+            fish: true,
+            ready: true,
+            ..Default::default()
+        };
+        assert_eq!(run.frame(20, ready(), false, 0), Some(Command::Aim));
+        assert!(!run.withdraw_miss(100));
+        assert!(run.cancel_aim(100));
+        assert_eq!(run.request(), Request::Scan);
+        assert!(!run.cancel_aim(200));
+        let mut active = Run::island();
+        face(&mut active, 0);
+        assert_eq!(active.frame(20, ready(), false, 0), Some(Command::Aim));
+        let hit = Observation {
+            hit: true,
+            ..Default::default()
+        };
+        assert_eq!(active.frame(100, hit, true, 80), Some(Command::Release));
+        assert!(!active.cancel_aim(110));
+        assert_eq!(active.request(), Request::Bite);
     }
 
     #[test]
