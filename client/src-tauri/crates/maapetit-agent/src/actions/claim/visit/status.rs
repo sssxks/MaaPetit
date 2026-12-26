@@ -95,7 +95,7 @@ fn token(text: &str) -> String {
         .collect()
 }
 
-fn skip(hits: &[TextHit]) -> bool {
+pub(in crate::actions) fn skip(hits: &[TextHit]) -> bool {
     let mut keys = Vec::new();
     let mut labels = Vec::new();
     for hit in hits {

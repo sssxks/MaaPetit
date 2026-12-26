@@ -118,6 +118,17 @@ impl<'a> Frame<'a> {
         result
     }
 
+    #[cfg(windows)]
+    pub(super) fn main_detected(&self) -> Option<bool> {
+        let id = self
+            .session
+            .context
+            .run_recognition("MaaPetit_MainDetected", "{}", &self.image)
+            .ok()?;
+        let detail = self.session.tasker.get_recognition_detail(id).ok()??;
+        Some(detail.hit)
+    }
+
     /// Coordinates are in the captured frame, including the ROI offset.
     pub(super) fn ocr(&self, roi: [i32; 4]) -> Option<Vec<TextHit>> {
         #[derive(Serialize)]

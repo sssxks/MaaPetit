@@ -66,6 +66,7 @@ struct Template {
 
 #[derive(Clone, Copy)]
 struct Hit {
+    score: f64,
     at: Point,
     mean: f64,
 }
@@ -123,6 +124,7 @@ impl Template {
                 let quality = if invert { score.abs() } else { score };
                 if quality > high {
                     best = Some(Hit {
+                        score: quality,
                         at: (x + dx + self.size.0 / 2, y + dy + self.size.1 / 2),
                         mean: f64::from(sum) / n,
                     });
@@ -135,10 +137,15 @@ impl Template {
 }
 
 pub(super) fn home(frame: &impl Screen) -> bool {
-    HOME.iter().any(|icon| {
-        icon.find(frame, [710, 0, 220, 88], false, 0.82)
-            .is_some_and(|hit| hit.mean >= 125.)
-    })
+    home_point(frame).is_some()
+}
+
+pub(in crate::actions) fn home_point(frame: &impl Screen) -> Option<Point> {
+    HOME.iter()
+        .filter_map(|icon| icon.find(frame, [710, 0, 220, 88], false, 0.82))
+        .filter(|hit| hit.mean >= 125.)
+        .max_by(|a, b| a.score.total_cmp(&b.score))
+        .map(|hit| hit.at)
 }
 
 pub(super) fn multiplayer(frame: &impl Screen) -> Option<Point> {

@@ -15,7 +15,7 @@ mod replay;
 mod resident;
 pub(super) use resident::Resident;
 #[cfg(windows)]
-mod visit;
+pub(super) mod visit;
 #[cfg(windows)]
 pub(super) use visit::run as star_visit;
 
@@ -30,19 +30,19 @@ use super::{
     zh,
 };
 
-type Roi = [i32; 4];
-type Point = (i32, i32);
-type Result<T = ()> = std::result::Result<T, &'static str>;
+pub(super) type Roi = [i32; 4];
+pub(super) type Point = (i32, i32);
+pub(super) type Result<T = ()> = std::result::Result<T, &'static str>;
 
 const DOCK: Roi = [100, 570, 390, 90];
 const APPS: Roi = [90, 140, 410, 440];
 const ESC: u8 = 27;
 
-fn center(rect: Rect) -> Point {
+pub(super) fn center(rect: Rect) -> Point {
     (rect.x + rect.width / 2, rect.y + rect.height / 2)
 }
 
-fn colors(frame: &impl Screen, [x, y, w, h]: Roi) -> impl Iterator<Item = [u8; 3]> + '_ {
+pub(super) fn colors(frame: &impl Screen, [x, y, w, h]: Roi) -> impl Iterator<Item = [u8; 3]> + '_ {
     frame
         .pixels()
         .as_chunks::<{ 1280 * 3 }>()
@@ -60,7 +60,7 @@ fn colors(frame: &impl Screen, [x, y, w, h]: Roi) -> impl Iterator<Item = [u8; 3
         .map(|&[b, g, r]| super::template::hsv(r.into(), g.into(), b.into()))
 }
 
-trait Screen {
+pub(super) trait Screen {
     fn read(&self, roi: Roi) -> Result<Vec<TextHit>>;
     #[cfg(windows)]
     fn masked_read(&self, bounds: [usize; 4], roi: Roi) -> Result<Vec<TextHit>>;
@@ -189,7 +189,7 @@ impl Screen for Frame<'_> {
 
 #[derive(Clone, Copy, PartialEq)]
 #[cfg_attr(test, derive(Debug))]
-enum Command {
+pub(super) enum Command {
     Click(Point),
     #[cfg(windows)]
     Character(u8),
@@ -203,7 +203,7 @@ enum Command {
     Wait,
 }
 
-trait Ui {
+pub(super) trait Ui {
     type Screen<'a>: Screen
     where
         Self: 'a;

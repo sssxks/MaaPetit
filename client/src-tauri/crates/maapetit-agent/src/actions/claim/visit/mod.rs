@@ -1,6 +1,7 @@
 //! Star codes stay local to this process, including the OCR verification step.
 mod panel;
 mod status;
+pub(in crate::actions) use {panel::home_point, status::skip};
 #[cfg(test)]
 mod tests;
 
@@ -26,13 +27,13 @@ impl LineReader for Reader {
 }
 
 // Avoid Debug and Display implementations for private input.
-struct Code {
+pub(in crate::actions) struct Code {
     region: Option<String>,
     body: [u8; 8],
 }
 
 impl Code {
-    fn parse(value: &str) -> Option<Self> {
+    pub(in crate::actions) fn parse(value: &str) -> Option<Self> {
         let normalized = value.nfkc().collect::<String>();
         let value = normalized.trim().to_ascii_uppercase();
         let (region, raw) = match value.split_once('-') {
@@ -86,6 +87,11 @@ pub(in crate::actions) fn run(context: &Context, args: &ActionArgs<'_>) -> bool 
         }
         result.is_ok()
     })
+}
+
+pub(in crate::actions) fn visit(ui: &impl Ui, code: &Code, log: impl Fn(&str)) -> Result {
+    let mut reader = Reader::load().ok_or("本地文字识别不可用，已取消拜访")?;
+    submit(ui, code, &mut reader, &|_, text| log(text))
 }
 
 fn open(ui: &impl Ui, reader: &mut impl LineReader) -> Result<Panel> {

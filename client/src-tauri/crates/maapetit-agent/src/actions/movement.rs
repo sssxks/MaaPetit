@@ -68,12 +68,12 @@ fn empty() -> Route {
 }
 
 #[derive(Debug, PartialEq)]
-enum Step {
+pub(super) enum Step {
     Wait(Duration),
     Hold(u8, Duration),
 }
 
-fn parse(param: &str) -> Result<Vec<Step>, String> {
+pub(super) fn parse(param: &str) -> Result<Vec<Step>, String> {
     let params: Option<Params> = serde_json::from_str(if param.is_empty() { "{}" } else { param })
         .map_err(|e| format!("移动步骤格式无效。{e}"))?;
     let Some(params) = params else {
