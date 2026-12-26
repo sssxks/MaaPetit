@@ -195,7 +195,7 @@ mod tests {
             }
         }
         assert!(prompt(&frame));
-        for p in frame.chunks_exact_mut(3) {
+        for p in frame.as_chunks_mut::<3>().0 {
             p.copy_from_slice(&[51, 191, 242]);
         }
         assert!(!prompt(&frame));

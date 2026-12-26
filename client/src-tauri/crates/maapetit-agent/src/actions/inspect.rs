@@ -149,7 +149,7 @@ fn save(frame: &Frame<'_>, report: &Report<'_>) -> Result<String, Box<dyn std::e
         report.tag
     );
     let mut rgb = frame.bgr().to_vec();
-    for pixel in rgb.chunks_exact_mut(3) {
+    for pixel in rgb.as_chunks_mut::<3>().0 {
         pixel.swap(0, 2);
     }
     let mut png = tempfile::NamedTempFile::new_in(&directory)?;
