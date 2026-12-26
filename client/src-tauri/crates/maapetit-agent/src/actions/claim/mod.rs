@@ -1,5 +1,6 @@
 //! Foreground reward tasks, calibrated for the 1280 × 720 game view.
 mod events;
+mod gifts;
 mod mail;
 #[cfg(test)]
 mod replay;

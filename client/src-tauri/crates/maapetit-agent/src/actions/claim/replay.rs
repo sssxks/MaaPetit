@@ -4,11 +4,16 @@ use super::{
     Command::{self, Click, Key, Wait},
     Point, Rect, Result, Roi, Screen, TextHit, Ui,
 };
-use std::cell::Cell;
+use std::{cell::Cell, sync::LazyLock};
 
 type Label = (&'static str, i32, i32);
 #[derive(Clone, Copy)]
-struct Snapshot(&'static [Label]);
+struct Snapshot(&'static [Label], Option<&'static LazyLock<Vec<u8>>>);
+impl Snapshot {
+    const fn text(labels: &'static [Label]) -> Self {
+        Self(labels, None)
+    }
+}
 impl Screen for Snapshot {
     fn read(&self, [left, top, width, height]: Roi) -> Result<Vec<TextHit>> {
         Ok(self
@@ -33,19 +38,19 @@ impl Screen for Snapshot {
         None
     }
     fn pixels(&self) -> &[u8] {
-        &[]
+        self.1.map_or(&[], |data| data.as_slice())
     }
 }
 
-struct Replay<'a> {
-    steps: &'a [(Snapshot, Command)],
+struct Replay {
+    steps: Vec<(Snapshot, Command)>,
     index: Cell<usize>,
     last: Snapshot,
 }
-impl<'a> Replay<'a> {
-    fn new(steps: &'a [(Snapshot, Command)], last: Snapshot) -> Self {
+impl Replay {
+    fn new(steps: &[(Snapshot, Command)], last: Snapshot) -> Self {
         Self {
-            steps,
+            steps: steps.to_vec(),
             index: Cell::new(0),
             last,
         }
@@ -54,7 +59,7 @@ impl<'a> Replay<'a> {
         assert_eq!(self.index.get(), self.steps.len());
     }
 }
-impl Ui for Replay<'_> {
+impl Ui for Replay {
     type Screen<'a>
         = Snapshot
     where
@@ -76,10 +81,10 @@ impl Ui for Replay<'_> {
     }
 }
 
-const HUD: Snapshot = Snapshot(&[("背包", 1200, 40)]);
-const PHONE: Snapshot = Snapshot(&[("星订单", 210, 210)]);
-const REWARD: Snapshot = Snapshot(&[("点击屏幕继续", 640, 635)]);
-const MAIL: Snapshot = Snapshot(&[
+const HUD: Snapshot = Snapshot::text(&[("背包", 1200, 40)]);
+const PHONE: Snapshot = Snapshot::text(&[("星订单", 210, 210)]);
+const REWARD: Snapshot = Snapshot::text(&[("点击屏幕继续", 640, 635)]);
+const MAIL: Snapshot = Snapshot::text(&[
     ("飛件箱", 90, 34),
     ("日常飛件", 120, 80),
     ("系統飛件", 320, 80),
@@ -92,8 +97,8 @@ fn delayed_phone_then_both_tabs_without_deletion() {
     let replay = Replay::new(
         &[
             (HUD, Key(27)),
-            (Snapshot(&[]), Wait),
-            (Snapshot(&[]), Wait),
+            (Snapshot::text(&[]), Wait),
+            (Snapshot::text(&[]), Wait),
             (PHONE, Click((368, 615))),
             (MAIL, Click((120, 80))),
             (MAIL, Click((300, 650))),
@@ -111,14 +116,14 @@ fn delayed_phone_then_both_tabs_without_deletion() {
 
 #[test]
 fn deletion_needs_opt_in_and_visible_controls() {
-    const SECOND: Snapshot = Snapshot(&[("パフポスト", 100, 40), ("一括受取", 292, 652)]);
+    const SECOND: Snapshot = Snapshot::text(&[("パフポスト", 100, 40), ("一括受取", 292, 652)]);
     let replay = Replay::new(
         &[
             (MAIL, Click((120, 80))),
             (MAIL, Click((300, 650))),
             (MAIL, Click((95, 650))),
             (
-                Snapshot(&[("是否删除所有已读飞件", 640, 340), ("确认", 751, 461)]),
+                Snapshot::text(&[("是否删除所有已读飞件", 640, 340), ("确认", 751, 461)]),
                 Click((751, 461)),
             ),
             (MAIL, Click((320, 80))),
@@ -139,7 +144,7 @@ fn unrelated_confirmation_aborts_deletion() {
             (MAIL, Click((300, 650))),
             (MAIL, Click((95, 650))),
         ],
-        Snapshot(&[("购买", 660, 325), ("确认", 751, 461)]),
+        Snapshot::text(&[("购买", 660, 325), ("确认", 751, 461)]),
     );
     assert!(mail::claim(&replay, r#"{"delete_read_mail":true}"#).is_err());
     replay.complete();
@@ -155,15 +160,15 @@ fn abort_if_mail_disappears_before_claim() {
 #[test]
 fn event_rewards_ignore_purchase_and_exchange_buttons() {
     const LIST: Snapshot =
-        Snapshot(&[("活动中心", 90, 45), ("签到", 135, 258), ("签到", 180, 259)]);
-    const ACTIVE: Snapshot = Snapshot(&[
+        Snapshot::text(&[("活动中心", 90, 45), ("签到", 135, 258), ("签到", 180, 259)]);
+    const ACTIVE: Snapshot = Snapshot::text(&[
         ("活动中心", 90, 45),
         ("购买领取", 475, 390),
         ("交換して一括受取", 500, 420),
         ("購入して受け取る", 550, 460),
         ("報酬を受け取る", 860, 545),
     ]);
-    const DONE: Snapshot = Snapshot(&[
+    const DONE: Snapshot = Snapshot::text(&[
         ("活动中心", 90, 45),
         ("受取済み", 610, 400),
         ("報酬受取条件", 600, 350),
@@ -181,4 +186,40 @@ fn event_rewards_ignore_purchase_and_exchange_buttons() {
     );
     events::claim(&replay).unwrap();
     replay.complete();
+}
+
+fn gifts(markers: &[(Point, u32)]) -> Vec<u8> {
+    let mut data = vec![48; 1280 * 720 * 3];
+    for &(point, side) in markers {
+        super::gifts::paste(&mut data, point, side);
+    }
+    data
+}
+
+#[test]
+fn gift_badges_and_chests_have_distinct_centers() {
+    static ART: LazyLock<Vec<u8>> = LazyLock::new(|| {
+        let mut data = gifts(&[((615, 200), 20), ((520, 628), 18), ((1120, 200), 41)]);
+        for row in data
+            .as_chunks_mut::<{ 1280 * 3 }>()
+            .0
+            .iter_mut()
+            .skip(430)
+            .take(60)
+        {
+            for pixel in row.as_chunks_mut::<3>().0.iter_mut().skip(300).take(300) {
+                *pixel = [40, 100, 220];
+            }
+        }
+        data
+    });
+    let page = Snapshot(&[], Some(&ART));
+    assert_eq!(
+        super::gifts::badges(&page, [10, 80, 1250, 620], 0.76),
+        [(625, 210), (529, 637)]
+    );
+    assert_eq!(
+        super::gifts::chests(&page, [1100, 82, 130, 540]),
+        [(1140, 220)]
+    );
 }
