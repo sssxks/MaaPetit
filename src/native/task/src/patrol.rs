@@ -1,5 +1,6 @@
 //! Coastal navigation. Vectors use screen axes, positive right and down.
-//! The host supplies observations only after movement has settled.
+//! Stream observations while walking. Stop and wait for the view to settle
+//! before confirming a target or observing the result of a camera turn.
 #[derive(Clone, Copy)]
 pub struct Shore {
     pub normal: [f32; 2],

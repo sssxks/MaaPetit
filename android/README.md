@@ -19,7 +19,7 @@
 
 体力显示为零时，默认停止巡逻。允许补给时，程序会连续确认两次再点击快捷食物，等待鱼竿就绪。没有恢复就停止。一次补给后，至少要再次检测到咬钩才允许下一次补给。结果中的补给次数按点击请求计，实际消耗请以背包为准。
 
-手机通过 Shizuku 启动调试包中的 [CoastalRun](src/debug/java/org/maapetit/agent/CoastalRun.java)。系统启动测试时会重启 MaaPetit 进程，花田演练中未保存的进度会丢失。截图、ONNX 推理、Rust 决策、触控和鱼名识别都在手机内完成。常规运行只在本地保存上次结果文字。获得提示中同一图鉴鱼名至少出现两帧才算确认，多个鱼名同时满足条件时保留待确认状态。小鱼可能没有卷线轮动画。
+手机通过 Shizuku 启动调试包中的 [CoastalRun](src/debug/java/org/maapetit/agent/CoastalRun.java)。系统启动测试时会重启 MaaPetit 进程，花田演练中未保存的进度会丢失。截图、ONNX 推理、Rust 决策、触控和鱼名识别都在手机内完成。常规运行只在本地保存上次结果文字。获得提示中同一图鉴鱼名至少出现两帧才算确认，多个鱼名同时满足条件时保留待确认状态。英文名称使用桌面端的 `ENGLISH_FISH_ALIASES` 换算为中文图鉴名。小鱼可能没有卷线轮动画。
 
 巡逻结果分开统计尝试、咬钩和确认渔获。开始瞄准就计一次尝试，检测到咬钩并开始提竿才计一次咬钩。咬钩后跑鱼或没读到鱼名，都不会增加确认数。切出游戏触发正常中断时，回到 MaaPetit 可以看到已经确认的鱼获。强行结束进程可能来不及写入结果。
 
@@ -36,7 +36,9 @@ adb shell am instrument -w -e mode patrol $runner
 
 巡逻命令可选参数为 `-e casts 12`、`-e seconds 720`、`-e meals 1`，分别设置尝试次数、时间和快捷食物上限。时间按秒传入，范围为 1 到 720。省略 `meals` 关闭补给。显式传入的参数必须是正整数。建议先在游戏前台跑不带参数的巡逻，确认当前布局匹配。
 
-只有在抛竿命令另加 `-e evidence yes` 时才写入一次获得提示的局部拼图。输出出现 `cache/coastal.png` 后，可以用 `adb exec-out run-as org.maapetit.flower.preview cat cache/coastal.png > result.png` 取回，Windows 使用 PowerShell 7.4 或更高版本以保留二进制数据。旧缓存可能在下次成功写入前保留。
+要单独测试路线，可运行 `adb shell am instrument -w -e mode survey -e seconds 30 $runner`。这会实际移动角色和转动镜头，需要装备鱼竿，允许零体力，沿用巡逻的受阻处理。必须指定 1 到 720 秒，不接受 `casts` 和 `meals`，不会抛竿或补给，不覆盖上次钓鱼报告。
+
+单竿或巡逻命令加 `-e evidence yes` 会在核对渔获时保存获得提示的局部拼图。每次保存会覆盖上一张。输出出现 `cache/coastal.png` 后，可以用 `adb exec-out run-as org.maapetit.flower.preview cat cache/coastal.png > result.png` 取回，Windows 使用 PowerShell 7.4 或更高版本以保留二进制数据。旧缓存可能在下次成功写入前保留。
 
 ### 离线回放
 
@@ -45,7 +47,7 @@ adb shell am instrument -w -e mode patrol $runner
 | 参数 | 输入与输出 |
 | --- | --- |
 | `-e mode replay` | 1280×576 的 `.jpg` 或 `.frame.png`，每帧输出 HUD 标志位。文件名以 `aim` 开头时也运行鱼影与准星模型，追加 `-e all yes` 对全部帧运行模型。 |
-| `-e mode catches` | 其他 `.png`，每个文件对应一竿，由若干张 240×90 的提示区域纵向拼接。输出鱼名或 `null`。 |
+| `-e mode catches` | 其他 `.png`，每个文件对应一竿，由若干张 416×90 的提示区域纵向拼接。兼容旧版 240×90 裁剪。输出鱼名或 `null`。 |
 
 要比较手机与电脑的模型输出，请先统一解码，使用 `.frame.png` 无损帧。两端各自解码 JPEG 可能导致临界分数和分类不同。`replay` 模式下追加 `-e format png -e all yes` 可只测无损帧。输出中 `hudUs`、`detectUs` 为微秒，前者含位图取像素和 HUD 识别，后者含视口转换、模型输入、推理和后处理，不含文件解码、截图和触控。追加 `-e threads 2` 可对比 ONNX Runtime 线程数，默认由运行时选择。`-e profile yes` 会在应用缓存生成 Android 方法采样文件 `coastal.trace`，采样可能改变耗时。
 
@@ -111,6 +113,10 @@ adb install -r android/build/outputs/apk/debug/MaaPetitFlower-debug.apk
 
 普通沿岸移动会保持摇杆按下，在下一帧截图和推理期间继续行走。看到候选鱼影后先松开摇杆，再停步复核。短步脱困、转镜头和瞄准仍使用有界手势。没有收到新的移动指令时，独立计时器会在 900 ms 后取消触摸。离开游戏会中断任务。
 
+Android 10 及以上的实机任务默认用 `-e capture auto`。仅在创建非安全虚拟显示时借用测试 shell 的 CAPTURE_VIDEO_OUTPUT 权限。显示输出直接缩放到 1280×576，ImageReader 只保留最新帧。触摸按下、抬起、取消和抛竿前复核会丢弃已排队的帧。镜像启动不支持时使用 UiAutomation 截图，行走中最多预取一帧，停车后丢弃。可指定 `-e capture ui` 或 `-e capture mirror` 固定路径。镜像模式已经持续取帧，实机巡逻不会再加预取线程。
+
+巡逻和路线测试默认使用 3 个鱼影推理线程。海岸分割默认 `-e shoreProvider auto`，Android 10 及以上优先尝试 NNAPI 并允许 FP16，启动时先试跑一次，无法初始化时退回串行 CPU。强制选择 `cpu`、`nnapi` 或 `nnapi16` 时不做应用层自动降级。`-e parallel yes` 让鱼影和海岸模型处理同一视口，实机自动模式仅在选用 NNAPI 时默认开启。要检查实际算子分配，请以 ORT 跟踪中的 provider 字段为准。
+
 用已有的 1280×576 回放帧测量巡逻。设置 $runner 为上文的 instrumentation 组件名。在 PowerShell 中分开运行普通计时和算子分析。
 
 ```powershell
@@ -119,7 +125,9 @@ adb shell am instrument -w -e mode replay -e scan yes -e threads 2 $runner
 adb shell am instrument -w -e mode replay -e scan yes -e threads 2 -e operators yes $runner
 ```
 
-第一轮的 hudUs、shoreUs、detectUs 分别覆盖 HUD、共享视口转换及海岸分割、鱼影检测。第二轮会输出 fishProfile 和 shoreProfile 路径。用 adb exec-out run-as org.maapetit.flower.preview cat 加上对应路径取回 JSON。按 Node 类别下以 _kernel_time 结尾的事件聚合 args.op_name 和 dur，单位为微秒。算子跟踪有额外开销，单独记录。实机巡逻加 -e timings yes 会记录 captureMs 和 processMs，实际操作会消耗体力。
+第一轮的 hudUs、shoreUs、detectUs 分别覆盖 HUD、共享视口转换及海岸分割、鱼影检测。第二轮会输出 fishProfile 和 shoreProfile 路径。用 adb exec-out run-as org.maapetit.flower.preview cat 加上对应路径取回 JSON。按 Node 类别下以 _kernel_time 结尾的事件聚合 args.op_name 和 dur，单位为微秒。算子跟踪有额外开销，单独记录。并行模式下模型耗时存在重叠。回放加 `-e scan yes -e masks yes` 可以将分割结果写入应用私有的 `cache/coast-masks.bin`。每个文件名对应 320×192 个行优先字节，顺序与日志一致，0、1、2 分别表示陆地、海水和码头。
+
+实机巡逻加 `-e timings yes` 记录取帧、处理、请求至决策、画面交付至决策、排队时间，以及预取状态和输入位移。计时单位为毫秒。实际抛竿会消耗体力。
 
 ### 试验性 INT8 模型
 
@@ -136,21 +144,24 @@ $env:MAAPETIT_COASTAL_INT8_DIR = $pair
 
 最后一行只影响从此终端新启动的桌面 CPU 任务。重启 Agent 以清空已缓存的会话。DirectML 继续使用原权重。关闭试验时清除该环境变量，Android 重新用默认参数构建。切换前应核对鱼影框、金边、海岸方向与码头判定，尤其是置信度接近阈值的目标。
 
+要只试验 INT8 鱼影并保留仓库原始海岸模型，构建时只传 `-PfishModel`。这样也可单独测量原始海岸模型的 NNAPI 推理。
+
 给上面的鱼影量化命令加 `--spatial-gather` 可以试验按空间位置一次读取全部通道的上采样。输出在 `.build/riir-android/q8/spatial`。桌面试验时把 `mixed/coastal_seg.onnx` 复制到该目录，并把环境变量指向该目录。Android 只需把 `-PfishModel` 改为该目录下的 `fish_det.onnx`。
 
 生成模型时，脚本逐帧核对改写前后的 INT8 输出。另一个检查把原始模型与 INT8 模型的检测框按 IoU 从高到低一对一匹配，阈值为 0.5。`decisions.json` 分别记录双方未匹配的框和匹配后类别不同的框。差异需要结合画面判断，不能直接当作错误率。检测框检查覆盖全部帧，性能采样最多取 12 帧。
 
 ### 真机只读基准
 
-在游戏前台运行。benchmark 不发触摸、不保存截图、不覆盖钓鱼结果。每组预热 5 帧，再记录 1 到 300 帧，默认 40 帧。threads 调整鱼影会话，0 由 ORT 自动选择，海岸分割固定 2 线程。对比时使用相同 APK 和场景。
+在游戏前台运行。benchmark 不发触摸、不保存截图、不覆盖钓鱼结果。每组预热 5 帧，再记录 1 到 300 帧，默认 40 帧。基准和回放默认使用 CPU 串行推理。`threads` 调整鱼影会话，0 由 ORT 自动选择。`shoreThreads` 调整海岸会话，默认 2 线程。`-e spin no` 可关闭 ORT 工作线程自旋。基准默认使用 UiAutomation 逐帧截图。对比时使用相同 APK 和场景。
 
 ```powershell
 $runner = 'org.maapetit.flower.preview/org.maapetit.agent.CoastalRun'
 adb shell am instrument -w -e mode benchmark -e frames 60 -e captureOnly yes $runner
 adb shell am instrument -w -e mode benchmark -e frames 60 -e threads 3 $runner
 adb shell am instrument -w -e mode benchmark -e frames 60 -e threads 3 -e overlap yes $runner
+adb shell am instrument -w -e mode benchmark -e frames 60 -e threads 3 -e capture mirror -e shoreProvider nnapi16 -e parallel yes $runner
 ```
 
-每行 bench 后前 12 列单位为微秒，顺序为前台检查、系统截图、缩放、软件位图转换、像素读取、HUD、海岸分割含视口转换、鱼影、相邻结果间隔、请求截图至结果、截图 API 返回至结果、读完像素至开始处理。末列为相邻结果之间的应用进程 CPU 毫秒数，累计后除以对应墙钟时间可估算平均占用核数。吞吐使用总帧数除以相邻结果间隔之和。截图返回时刻晚于游戏渲染，不能据此推算精确的游戏画面年龄。
+每行 bench 后前 12 列单位为微秒，顺序为前台检查、系统截图、缩放、软件位图转换、像素读取、HUD、海岸分割含视口转换、鱼影、相邻结果间隔、请求截图至结果、画面交付至结果、读完像素至开始处理。末列为相邻结果之间的应用进程 CPU 毫秒数，累计后除以对应墙钟时间可估算平均占用核数。吞吐使用总帧数除以相邻结果间隔之和。镜像用 ImageReader 收到画面的时间，普通截图用截图 API 返回时间。两者都晚于游戏渲染，不能据此推算精确的游戏画面年龄。
 
-overlap 只在基准中使用双缓冲，同时最多预取一帧。Perfetto 开启 linux.ftrace 的 sched/sched_switch，atrace_apps 选择 org.maapetit.flower.preview。对照 MaaPetit.capture 和 MaaPetit.scan 切片及线程状态，区分运行、就绪等待和睡眠时间。重叠时切片不能直接相加。
+overlap 控制应用层双缓冲，基准中最多预取一帧。Perfetto 开启 linux.ftrace 的 sched/sched_switch，atrace_apps 选择 org.maapetit.flower.preview。对照 MaaPetit.capture、MaaPetit.scan、MaaPetit.fish、MaaPetit.segment 和 MaaPetit.dispatch 切片及线程状态，区分运行、就绪等待和睡眠时间。重叠时切片不能直接相加。
