@@ -191,7 +191,8 @@ impl Aim {
         true
     }
 
-    fn adjust(&mut self, at: u64, age: u64, error: Center, direction: f64) -> Input {
+    fn adjust(&mut self, at: u64, age: u64, error: Center) -> Input {
+        let direction = self.facing.as_ref().map_or(0., |f| f.drag_direction(at));
         let lead = (age.min(120) + 150) as f64;
         // Camera follow can briefly reverse apparent velocity. With two
         // clear views of the head, put the bait a little ahead of it.
@@ -292,7 +293,7 @@ impl Session {
                 if let Some(correction) = correct {
                     self.aim.correction = Some(correction);
                 }
-                Some(self.aim.adjust(at, age, error, direction))
+                Some(self.aim.adjust(at, age, error))
             }
             (Command::Adjust, None) => Some(Input::Delay(60)),
             _ => Some(self.input(command)),
@@ -386,7 +387,7 @@ mod tests {
         assert!(!aim.lost_before_drag(932, &AimFrame { hit: true, ..far }));
         assert!(!aim.lost_before_drag(1010, &far));
         assert!(!aim.lost_before_drag(1275, &visible));
-        aim.adjust(1275, 40, [40., 50.], 0.);
+        aim.adjust(1275, 40, [40., 50.]);
         assert!(!aim.lost_before_drag(1810, &far));
     }
 
@@ -398,7 +399,7 @@ mod tests {
         for (at, x) in [(1688, 618.5), (1716, 620.), (1740, 622.)] {
             aim.observe(at, 0, &[[x, 220.]], None, false);
         }
-        aim.adjust(1740, 30, [50., 0.], 0.);
+        aim.adjust(1740, 30, [50., 0.]);
         assert!(aim.point[0] > drag_offset(ROD_BUTTON, [50., 0.])[0]);
     }
 
@@ -409,7 +410,7 @@ mod tests {
             for (t, cx) in [(200, 615.), (270, 620.), (at, x)] {
                 aim.observe(t, 0, &[[cx, 220.]], None, false);
             }
-            aim.adjust(at, 30, [50., 0.], 0.);
+            aim.adjust(at, 30, [50., 0.]);
             assert_eq!(aim.point, drag_offset(ROD_BUTTON, [50., 0.]));
         }
     }
@@ -536,6 +537,30 @@ mod tests {
         assert_eq!(
             s.aim(346, 346, 41, frame),
             Some(Input::Drag([2110, 777], 48))
+        );
+    }
+
+    #[test]
+    fn keep_a_confirmed_left_turn_over_an_ambiguous_first_drag() {
+        let mut s = held();
+        for (now, age, fish) in [
+            (237, 42, [576.5, 241.5]),
+            (286, 46, [579.5, 250.5]),
+            (346, 39, [588.5, 269.]),
+        ] {
+            let frame = AimFrame {
+                heading: Some(Heading::Left),
+                fish: &[fish],
+                ..Default::default()
+            };
+            s.aim(now, now, age, frame).unwrap();
+        }
+        // Against a left-facing fish the opening zoom suggested 26 px
+        // to the right. Stay 18 px to its left instead.
+        let frame = scene(false, Some([544., 250.]), &[[596., 282.]]);
+        assert_eq!(
+            s.aim(407, 386, 46, frame),
+            Some(Input::Drag([2155, 810], 48))
         );
     }
 

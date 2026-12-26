@@ -70,6 +70,17 @@ impl Facing {
         (travel * horizon / dt as f64).min(32.)
     }
 
+    /// Camera follow can reverse motion on screen just as the tail
+    /// disappears under the ring. An established heading can still
+    /// constrain this drag. A new vote is required to delay release.
+    pub(super) fn drag_direction(&self, at: u64) -> f64 {
+        if self.confirmed && at.saturating_sub(self.last.0) <= 180 {
+            heading_x(self.heading)
+        } else {
+            0.
+        }
+    }
+
     pub(super) fn direction(&self) -> f64 {
         if self.confirmed && !self.interrupted {
             heading_x(self.heading)
