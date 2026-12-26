@@ -96,7 +96,11 @@ fn glow(frame: &[u8]) -> bool {
 }
 
 pub(super) fn walking(frame: &[u8]) -> bool {
-    has_runner(frame) && !glow(frame)
+    running(frame) == Some(false)
+}
+
+pub(in crate::actions) fn running(frame: &[u8]) -> Option<bool> {
+    (frame.len() == 1280 * 720 * 3 && has_runner(frame)).then(|| glow(frame))
 }
 
 #[cfg(test)]
