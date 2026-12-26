@@ -28,6 +28,7 @@ final class NativeRun implements AutoCloseable {
         int maapetit_run_aim_v1(Pointer p, long now, long since, long age, int flags, double rx,
                 double ry, double[] centers, int count, int[] out);
         int maapetit_run_bite_hud_v1(Pointer p, int[] image, int bytes, long elapsed, int[] dip);
+        int maapetit_run_bobber_rest_v1(Pointer p, double[] center);
         int maapetit_run_landed_v1(Pointer p, long now, byte[] name, int len, int[] out);
         int maapetit_run_search_profile_v1(Pointer p, byte[] output, int capacity);
         int maapetit_run_result_v1(Pointer p, byte[] output, int capacity);
@@ -100,7 +101,13 @@ final class NativeRun implements AutoCloseable {
         return flags;
     }
 
-    int firstDipMs() { return dip[0]; }
+    String contact(long waitMs, boolean hooked) {
+        double[] center = new double[2];
+        int found = API.maapetit_run_bobber_rest_v1(handle, center);
+        if (found < 0) throw new IllegalStateException("Bobber position unavailable");
+        return "firstDipMs=" + dip[0] + " waitMs=" + waitMs + " hooked=" + hooked
+                + (found == 1 ? " floatX=" + center[0] + " floatY=" + center[1] : "");
+    }
 
     Input evidence(long now, String name) {
         byte[] fish = name == null ? null : name.getBytes(StandardCharsets.UTF_8);

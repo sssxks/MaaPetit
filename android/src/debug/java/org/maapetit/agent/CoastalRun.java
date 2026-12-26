@@ -329,6 +329,8 @@ public final class CoastalRun extends Instrumentation {
         int lastFlags = -1;
         boolean timings = "yes".equals(args.getString("timings"));
         boolean contacts = "yes".equals(args.getString("contacts")) && game instanceof TouchGame;
+        boolean splash = contacts && "yes".equals(args.getString("splash"));
+        boolean sampleSplash = false;
         boolean traceShore = "yes".equals(args.getString("traceShore"));
         boolean verbose = !"launcher".equals(args.getString("source"));
         long nextMask = 0;
@@ -338,8 +340,7 @@ public final class CoastalRun extends Instrumentation {
         while (true) {
             var request = task.request();
             if (lastRequest == NativeRun.Request.BITE && request != lastRequest) {
-                if (contacts) report("firstDipMs=" + task.firstDipMs() + " waitMs=" + waitMs
-                        + " hooked=" + (request == NativeRun.Request.REEL));
+                if (contacts) report(task.contact(waitMs, request == NativeRun.Request.REEL));
                 if (trace != null) trace.afterBite(request);
             }
             if (request == NativeRun.Request.DONE) return task.result(mask != null);
@@ -383,6 +384,17 @@ public final class CoastalRun extends Instrumentation {
                             - live.timing().delivered()) / 1_000_000);
                     waitMs = Math.max(0, game.now() - releasedAt - ageMs);
                     flags = task.biteHud(core.pixels(), waitMs);
+                    if (sampleSplash && waitMs >= 700) {
+                        // A single diagnostic inference on the delivered frame. Never feed
+                        // the result back to the task or delay a visible hook prompt.
+                        sampleSplash = false;
+                        if (waitMs <= 950 && (flags & CoastalCore.BITE) == 0) {
+                            long started = SystemClock.elapsedRealtimeNanos();
+                            var water = models.detect(core, false);
+                            long cost = (SystemClock.elapsedRealtimeNanos() - started) / 1000;
+                            report("splashMs=" + waitMs + " detectUs=" + cost + " " + water.json());
+                        }
+                    }
                 } else {
                     flags = core.hud();
                 }
@@ -461,6 +473,7 @@ public final class CoastalRun extends Instrumentation {
                 task.dispatch(input, game, core, scene);
                 if (contacts && request == NativeRun.Request.AIM && input == NativeRun.Input.RELEASE) {
                     releasedAt = game.changedAt();
+                    sampleSplash = splash;
                     report("search=" + task.searchProfile());
                     report("releaseMs=" + (releasedAt - start) + " aimMs=" + (releasedAt - game.downAt())
                             + " flags=" + flags + " " + scene.json());
