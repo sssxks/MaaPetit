@@ -29,7 +29,7 @@ public final class CoastalRun extends Instrumentation {
         CoastalCore core = new CoastalCore();
         try (CoastalModels models = new CoastalModels(getTargetContext().getAssets(), threads(), profile("fish"))) {
             String status = switch (mode) {
-                case "probe", "cast", "patrol" -> live(core, models, mode, patrol(mode));
+                case "probe", "cast", "patrol", "benchmark" -> live(core, models, mode, patrol(mode));
                 case "sequence" -> {
                     File dir = new File(getTargetContext().getFilesDir(), "coastal-sequence");
                     try (var recording = new RecordedCast(dir, this::report)) {
@@ -38,7 +38,7 @@ public final class CoastalRun extends Instrumentation {
                 }
                 case "replay" -> replay(core, models);
                 case "catches" -> replayCatches();
-                default -> throw new IllegalArgumentException("Expected probe, cast, patrol, replay, sequence or catches");
+                default -> throw new IllegalArgumentException("Expected benchmark, probe, cast, patrol, replay, sequence or catches");
             };
             result.putString("result", status);
             if (field) remember(status);
@@ -72,7 +72,7 @@ public final class CoastalRun extends Instrumentation {
     }
 
     private int threads() {
-        if (!"replay".equals(args.getString("mode"))) return 0;
+        if (!"replay".equals(args.getString("mode")) && !"benchmark".equals(args.getString("mode"))) return 0;
         int count = Integer.parseInt(args.getString("threads", "0"));
         if (count < 0 || count > 8) throw new IllegalArgumentException("Expected 0 to 8 threads");
         return count;
@@ -166,6 +166,11 @@ public final class CoastalRun extends Instrumentation {
                 game.requireGame();
                 SystemClock.sleep(1200);
             }
+            if ("benchmark".equals(mode)) {
+                try (var mask = new CoastMask(getTargetContext())) {
+                    return benchmark(game, core, models, mask);
+                }
+            }
             if ("probe".equals(mode)) {
                 Bitmap frame = game.frame();
                 try {
@@ -182,6 +187,57 @@ public final class CoastalRun extends Instrumentation {
                 return drive(game, core, models, mask, patrol);
             }
         }
+    }
+
+    // Read-only. Same image path as patrol. No screenshot leaves the device.
+    private String benchmark(TouchGame game, CoastalCore core, CoastalModels models, CoastMask mask)
+            throws Exception {
+        int frames = args.containsKey("frames") ? limit("frames") : 40;
+        if (frames > 300) throw new IllegalArgumentException("Maximum 300 frames");
+        boolean captureOnly = "yes".equals(args.getString("captureOnly"));
+        StringBuilder rows = new StringBuilder();
+        for (int i = -5; i < frames; ++i) {
+            long cpuStart = android.os.Process.getElapsedCpuTime();
+            android.os.Trace.beginSection("MaaPetit.capture");
+            long read;
+            try {
+                Bitmap bitmap = game.frame();
+                try {
+                    core.read(bitmap);
+                    read = SystemClock.elapsedRealtimeNanos();
+                } finally {
+                    bitmap.recycle();
+                }
+            } finally {
+                android.os.Trace.endSection();
+            }
+            long cpuRead = android.os.Process.getElapsedCpuTime();
+            var t = game.timing();
+            core.hud();
+            long hud = SystemClock.elapsedRealtimeNanos();
+            android.os.Trace.beginSection("MaaPetit.scan");
+            long shore;
+            try {
+                shore = captureOnly ? hud : models.scan(core, mask).segmentedAtNs();
+            } finally {
+                android.os.Trace.endSection();
+            }
+            long end = SystemClock.elapsedRealtimeNanos();
+            if (i >= 0) {
+                long cpuEnd = android.os.Process.getElapsedCpuTime();
+                rows.append("sample ").append((t.checked()-t.start())/1000).append(' ')
+                    .append((t.acquired()-t.checked())/1000).append(' ')
+                    .append((t.scaled()-t.acquired())/1000).append(' ')
+                    .append((t.readable()-t.scaled())/1000).append(' ')
+                    .append((read-t.readable())/1000).append(' ')
+                    .append((hud-read)/1000).append(' ')
+                    .append((shore-hud)/1000).append(' ')
+                    .append((end-shore)/1000).append(' ')
+                    .append(cpuRead-cpuStart).append(' ').append(cpuEnd-cpuRead).append('\n');
+            }
+        }
+        report(rows.toString());
+        return frames + " frames";
     }
 
     /** Execute the native task until it stops. Each request selects only the required sensors. */

@@ -26,11 +26,19 @@ final class CoastalCore {
     int[] pixels() { return pixels; }
 
     int observe(Bitmap frame) {
+        read(frame);
+        return hud();
+    }
+
+    void read(Bitmap frame) {
         if (frame.getWidth() != 1280 || frame.getHeight() != 576 ||
                 ByteOrder.nativeOrder() != ByteOrder.LITTLE_ENDIAN) {
             throw new IllegalArgumentException("Expected 1280x576 little-endian ARGB pixels");
         }
         frame.getPixels(pixels, 0, 1280, 0, 0, 1280, 576);
+    }
+
+    int hud() {
         int flags = AGENT.maapetit_coastal_observe_v2(pixels, pixels.length * 4);
         if (flags < 0) throw new IllegalStateException("HUD detection failed");
         return flags;

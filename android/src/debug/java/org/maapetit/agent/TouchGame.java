@@ -46,21 +46,34 @@ final class TouchGame extends CastSession {
         }
     }
 
+    record Capture(long start, long checked, long acquired, long scaled, long readable) {}
+    private Capture timing;
+
+    Capture timing() { return timing; }
+
     @Override Bitmap frame() {
+        long start = SystemClock.elapsedRealtimeNanos();
         requireGame();
+        long checked = SystemClock.elapsedRealtimeNanos();
         Bitmap image = ui.takeScreenshot();
+        long acquired = SystemClock.elapsedRealtimeNanos();
         if (image == null) throw new IllegalStateException("截图失败");
         try {
             if (image.getWidth() != 2400 || image.getHeight() != 1080) {
                 throw new IllegalStateException("需要 2400×1080 横屏画面");
             }
             Bitmap small = Bitmap.createScaledBitmap(image, 1280, 576, true);
-            if (small.getConfig() != Bitmap.Config.HARDWARE) return small;
-            try {
-                return small.copy(Bitmap.Config.ARGB_8888, false);
-            } finally {
-                small.recycle();
+            long scaled = SystemClock.elapsedRealtimeNanos();
+            if (small.getConfig() == Bitmap.Config.HARDWARE) {
+                Bitmap hardware = small;
+                try {
+                    small = hardware.copy(Bitmap.Config.ARGB_8888, false);
+                } finally {
+                    hardware.recycle();
+                }
             }
+            timing = new Capture(start, checked, acquired, scaled, SystemClock.elapsedRealtimeNanos());
+            return small;
         } finally {
             image.recycle();
         }
