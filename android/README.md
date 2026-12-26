@@ -162,6 +162,22 @@ $env:MAAPETIT_COASTAL_INT8_DIR = $pair
 
 生成模型时，脚本逐帧核对改写前后的 INT8 输出。另一个检查把原始模型与 INT8 模型的检测框按 IoU 从高到低一对一匹配，阈值为 0.5。`decisions.json` 分别记录双方未匹配的框和匹配后类别不同的框。差异需要结合画面判断，不能直接当作错误率。检测框检查覆盖全部帧，性能采样最多取 12 帧。
 
+### 移动时用小模型搜索
+
+先按上面的步骤生成 `--spatial-gather` 鱼影模型，再沿用同一组校准和验证图片运行以下命令。搜索版本复用量化权重，基准及检测框比较的参考模型是 640×384 空间上采样版。
+
+```powershell
+uv run --no-project tools/quantize_fish.py --calibration @cal --validation @val --threads 3 --search
+$q8 = "$PWD/.build/riir-android/q8"
+gradle -p android assembleDebug "-PfishModel=$q8/spatial/fish_det.onnx" "-PsearchModel=$q8/search/fish_search.onnx"
+```
+
+搜索模型只用于触屏巡逻。它从填充后的 640×384 输入中取顶部居中的 512×288 区域，覆盖[可抛竿范围](../src/native/hud/src/targets.rs)并留出边缘。卷积在 320×192 图上运行，三个检测尺度合计 1260 个候选位置。输出恢复到原视口坐标，其余位置补零，沿用同一套筛选规则。该区域没有覆盖整个画面，搜索模型不能代替常规鱼影模型。
+
+巡逻与路线测试默认使用 `-e search auto`。打包了搜索模型时，连续行走期间使用它。距上一次完整扫描满 300 毫秒后，下一帧改用原模型，降低持续漏掉小鱼的风险。初始扫描、停步复核、瞄准和单竿始终使用原模型。省略 `-PsearchModel` 时全程使用原模型。
+
+回放和只读基准默认 `-e search full`，可改用 `auto` 模拟连续行走或 `fast` 单测搜索模型。回放需要 `-e scan yes`。每帧 `fast` 表示实际是否使用搜索模型，`scanUs` 包含读取像素、HUD、视口转换和两个模型运行到汇合的时间，不含图片解码。自动模式的刷新间隔按实际时间计算，包含帧间解码。比较算子时分别跑 full 和 fast，跟踪文件各记录一个模型。
+
 ### 真机只读基准
 
 在游戏前台运行。benchmark 不发触摸、不保存截图、不覆盖钓鱼结果。每组预热 5 帧，再记录 1 到 300 帧，默认 40 帧。基准和回放默认使用 CPU 串行推理。`threads` 调整鱼影会话，0 由 ORT 自动选择。`shoreThreads` 调整海岸会话，默认 2 线程。`-e spin no` 可关闭 ORT 工作线程自旋。基准默认使用 UiAutomation 逐帧截图。对比时使用相同 APK 和场景。

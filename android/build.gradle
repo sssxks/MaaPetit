@@ -89,6 +89,10 @@ def coastalModels = tasks.register('coastalModels', Sync) {
     from(providers.gradleProperty('fishModel').orElse('../resource/model/fish/fish_det.onnx')) {
         rename { 'fish_det.onnx' }
     }
+    def search = providers.gradleProperty('searchModel')
+    if (search.present) {
+        from(search) { rename { 'fish_search.onnx' } }
+    }
     from '../resource/model/coastal/reticle_cls.onnx'
     from '../resource/model/ocr/rec.onnx', '../resource/model/ocr/keys.txt'
     from '../resource/image/fishing/cast_bobber_miss.png', '../resource/image/fishing/cast_bobber_hit.png'

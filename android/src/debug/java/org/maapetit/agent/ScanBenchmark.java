@@ -17,7 +17,7 @@ final class ScanBenchmark {
                 long begin = now();
                 frame.core().hud();
                 long hud = now();
-                var scan = captureOnly ? null : models.scan(frame.core(), mask);
+                var scan = captureOnly ? null : models.scan(frame.core(), mask, true);
                 long shore = scan == null ? hud : scan.segmentedAtNs();
                 long fish = scan == null ? 0 : scan.detectNs();
                 long end = now();

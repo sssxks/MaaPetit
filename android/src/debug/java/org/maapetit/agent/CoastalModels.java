@@ -36,7 +36,10 @@ public final class CoastalModels implements AutoCloseable {
     private final float[] fishOutput = new float[6 * 5040];
     private float[] boxes = new float[BOX_FIELDS * 16];
     private final int[] pixels = new int[W * H];
-    private final Model fish, reticle;
+    enum Search { FULL, AUTO, FAST }
+    private final Model fish, reticle, search;
+    private final Search policy;
+    private long lastFullScan;
     private final CoastalCore.Finder finder;
     private boolean closed;
 
@@ -76,15 +79,24 @@ public final class CoastalModels implements AutoCloseable {
         }
     }
 
-    CoastalModels(AssetManager assets, ScanOptions tuning, String profile) throws IOException, OrtException {
+    CoastalModels(AssetManager assets, ScanOptions tuning, String profile, Search policy) throws IOException, OrtException {
+        this.policy = policy;
+        boolean fastSearch = policy == Search.FAST || (policy == Search.AUTO
+                && java.util.Arrays.asList(assets.list("")).contains("fish_search.onnx"));
         byte[] miss = loadPattern(assets, "cast_bobber_miss.png");
         byte[] hit = loadPattern(assets, "cast_bobber_hit.png");
-        fish = new Model(assets, "fish_det.onnx", 640, 384, tuning, profile);
+        fish = new Model(assets, "fish_det.onnx", 640, 384, tuning, fastSearch ? null : profile);
         try {
             reticle = new Model(assets, "reticle_cls.onnx", 96, 96, tuning, null);
             try {
-                finder = new CoastalCore.Finder(miss, hit);
-            } catch (RuntimeException | LinkageError error) {
+                search = fastSearch ? new Model(assets, "fish_search.onnx", 640, 384, tuning, profile) : null;
+                try {
+                    finder = new CoastalCore.Finder(miss, hit);
+                } catch (RuntimeException | LinkageError error) {
+                    if (search != null) search.close();
+                    throw error;
+                }
+            } catch (IOException | OrtException | RuntimeException | LinkageError error) {
                 reticle.close();
                 throw error;
             }
@@ -97,11 +109,8 @@ public final class CoastalModels implements AutoCloseable {
     @Override public synchronized void close() throws OrtException {
         if (closed) return;
         closed = true;
-        finder.close();
-        try {
-            fish.close();
-        } finally {
-            reticle.close();
+        try (fish; reticle; search; finder) {
+            // All resources are owned by this instance.
         }
     }
 
@@ -118,35 +127,41 @@ public final class CoastalModels implements AutoCloseable {
     synchronized Detection detect(CoastalCore core) throws OrtException {
         if (closed) throw new IllegalStateException("CoastalModels closed");
         core.desktopView(pixels);
-        return new Detection(detectFish(), detectReticle());
+        return new Detection(detectFish(fish), detectReticle());
     }
 
     // Segmentation and fish detection consume the exact same viewport.
-    record Scan(byte[] mask, Detection detection, long segmentedAtNs, long detectNs) {}
+    record Scan(byte[] mask, Detection detection, long segmentedAtNs, long detectNs, boolean fast) {}
 
-    synchronized Scan scan(CoastalCore core, CoastMask mask) throws Exception {
+    synchronized Scan scan(CoastalCore core, CoastMask mask, boolean moving) throws Exception {
         if (closed) throw new IllegalStateException("CoastalModels closed");
         android.os.Trace.beginSection("MaaPetit.scan");
         try {
             core.desktopView(pixels);
             var pending = mask.segment(pixels);
             long start = android.os.SystemClock.elapsedRealtimeNanos();
-            Detection fish;
-            android.os.Trace.beginSection("MaaPetit.fish");
+            // Small silhouettes can disappear at half resolution. Refresh the
+            // full view periodically and on every stationary confirmation.
+            long now = android.os.SystemClock.uptimeMillis();
+            boolean fast = moving && search != null && (policy == Search.FAST
+                    || (lastFullScan != 0 && now - lastFullScan < 300));
+            if (!fast) lastFullScan = now;
+            Detection detection;
+            android.os.Trace.beginSection(fast ? "MaaPetit.search" : "MaaPetit.fish");
             try {
-                fish = new Detection(detectFish(), null);
+                detection = new Detection(detectFish(fast ? search : fish), null);
             } finally {
                 android.os.Trace.endSection();
             }
             long detectNs = android.os.SystemClock.elapsedRealtimeNanos() - start;
             var result = pending.get();
-            return new Scan(result.mask(), fish, result.completedNs(), detectNs);
+            return new Scan(result.mask(), detection, result.completedNs(), detectNs, fast);
         } finally {
             android.os.Trace.endSection();
         }
     }
 
-    String finishProfile() throws OrtException { return fish.session.endProfiling(); }
+    String finishProfile() throws OrtException { return (search == null ? fish : search).session.endProfiling(); }
 
     record Box(float x, float y, float w, float h, float score, boolean gold) {
         double cx() { return Math.rint(x) + Math.max(1, Math.rint(w)) / 2; }
@@ -163,7 +178,7 @@ public final class CoastalModels implements AutoCloseable {
         }
     }
 
-    private List<Box> detectFish() throws OrtException {
+    private List<Box> detectFish(Model fish) throws OrtException {
         CoastalCore.fillTensor(pixels, -1, -1, fish.input);
         FloatBuffer output = fish.run();
         if (output.remaining() != fishOutput.length) throw new IllegalStateException("Unexpected fish_det output");

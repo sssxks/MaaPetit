@@ -24,7 +24,21 @@ public final class CoastalRun extends Instrumentation {
 
     private CoastalModels openModels(String mode) throws Exception {
         options = ScanOptions.parse(mode, args);
-        return new CoastalModels(getTargetContext().getAssets(), options, profile("fish"));
+        boolean route = "patrol".equals(mode) || "survey".equals(mode);
+        boolean scanTest = "benchmark".equals(mode)
+                || ("replay".equals(mode) && "yes".equals(args.getString("scan")));
+        var search = switch (args.getString("search", route ? "auto" : "full")) {
+            case "full" -> CoastalModels.Search.FULL;
+            case "auto" -> CoastalModels.Search.AUTO;
+            case "fast" -> {
+                if (!scanTest) throw new IllegalArgumentException("Fast-only search requires benchmark or scan replay");
+                yield CoastalModels.Search.FAST;
+            }
+            default -> throw new IllegalArgumentException("Expected auto, fast or full search");
+        };
+        if (!route && !scanTest && search != CoastalModels.Search.FULL)
+            throw new IllegalArgumentException("Search requires a scan");
+        return new CoastalModels(getTargetContext().getAssets(), options, profile("fish"), search);
     }
 
     @Override public void onStart() {
@@ -146,7 +160,7 @@ public final class CoastalRun extends Instrumentation {
                 long start = SystemClock.elapsedRealtimeNanos();
                 int flags = core.observe(frame);
                 long hud = SystemClock.elapsedRealtimeNanos();
-                var scan = mask != null ? models.scan(core, mask) : null;
+                var scan = mask != null ? models.scan(core, mask, true) : null;
                 long coast = scan != null ? scan.segmentedAtNs() : hud;
                 boolean detect = mask != null || "yes".equals(args.getString("all")) || file.getName().startsWith("aim");
                 var scene = scan != null ? scan.detection() : detect ? models.detect(core) : null;
@@ -156,7 +170,11 @@ public final class CoastalRun extends Instrumentation {
                 if (scene != null) {
                     var result = scene.json();
                     result.put("hudUs", (hud - start) / 1000);
-                    if (mask != null) result.put("shoreUs", (coast - hud) / 1000);
+                    if (scan != null) {
+                        result.put("shoreUs", (coast - hud) / 1000);
+                        result.put("scanUs", (end - start) / 1000);
+                        result.put("fast", scan.fast());
+                    }
                     result.put("detectUs", (scan != null ? scan.detectNs() : end - coast) / 1000);
                     if (scene.reticle() != null && scene.reticle().state() == CoastalModels.State.MISS) {
                         int[] point = CoastalCore.rodButton();
@@ -280,7 +298,7 @@ public final class CoastalRun extends Instrumentation {
             long begin = SystemClock.elapsedRealtimeNanos();
             if (scan != null) {
                 flags = scan.core().hud();
-                var observation = models.scan(scan.core(), mask);
+                var observation = models.scan(scan.core(), mask, previous == NativeRun.Input.MOVE);
                 map = observation.mask();
                 scene = observation.detection();
             } else {
