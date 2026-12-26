@@ -97,6 +97,14 @@ pub extern "C" fn maapetit_run_island_v1() -> *mut Session {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn maapetit_run_timed_island_v1(now: u64, seconds: u32) -> *mut Session {
+    let Some(task) = Run::timed_island(now, seconds) else {
+        return ptr::null_mut();
+    };
+    Box::into_raw(Box::new(Session::continuous(task)))
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn maapetit_run_survey_v1(now: u64, seconds: u32) -> *mut Session {
     let Some(task) = Run::survey(now, seconds) else {
         return ptr::null_mut();

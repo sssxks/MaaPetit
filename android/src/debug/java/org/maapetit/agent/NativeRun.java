@@ -12,6 +12,7 @@ final class NativeRun implements AutoCloseable {
     enum Input { DELAY, SWIPE, AIM, ADJUST, RELEASE, HOLD, REST, STOP, MOVE }
     interface Agent extends Library {
         Pointer maapetit_run_island_v1();
+        Pointer maapetit_run_timed_island_v1(long now, int seconds);
         Pointer maapetit_run_new_v1(int patrol, long now);
         int maapetit_run_validate_patrol_v2(int casts, int seconds, int meals);
         Pointer maapetit_run_survey_v1(long now, int seconds);
@@ -32,8 +33,11 @@ final class NativeRun implements AutoCloseable {
         Pointer start(long now);
     }
 
-    record Island() implements Route {
-        @Override public Pointer start(long now) { return API.maapetit_run_island_v1(); }
+    record Island(int seconds) implements Route {
+        @Override public Pointer start(long now) {
+            return seconds == 0 ? API.maapetit_run_island_v1()
+                    : API.maapetit_run_timed_island_v1(now, seconds);
+        }
     }
 
     record Survey(int seconds) implements Route {

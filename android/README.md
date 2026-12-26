@@ -44,7 +44,7 @@ adb shell am instrument -w -e mode cast $runner
 adb shell am instrument -w -e mode patrol $runner
 ```
 
-命令行的 `-e mode patrol` 默认用于短测，最多 3 竿、180 秒，不补给。加 `-e route island` 才会像首页一样持续巡逻并自动补给，不能同时指定上限。短测可选参数为 `-e casts 12`、`-e seconds 720`、`-e meals 1`，分别设置尝试次数、时间和快捷食物上限。时间按秒传入，范围为 1 到 720。省略 `meals` 关闭补给。显式传入的参数必须是正整数。建议先在游戏前台跑不带参数的巡逻，确认当前布局匹配。
+命令行的 `-e mode patrol` 默认用于短测，最多 3 竿、180 秒，不补给。加 `-e route island` 走首页的单向环岛路线，默认持续巡逻并自动补给。命令行做环岛计时测试时可以额外传 `-e seconds 3600`，到期后完成已开始的单竿，不再抛新竿。环岛模式不接受 `casts` 或 `meals`。不指定路线的短测可选参数为 `-e casts 12`、`-e seconds 720`、`-e meals 1`，分别设置尝试次数、时间和快捷食物上限。时间按秒传入，范围为 1 到 720。省略 `meals` 关闭补给。显式传入的参数必须是正整数。建议先在游戏前台跑不带参数的巡逻，确认当前布局匹配。
 
 要单独测试路线，可运行 `adb shell am instrument -w -e mode survey -e seconds 30 $runner`。这会实际移动角色和转动镜头，需要装备鱼竿，允许零体力，沿用巡逻的受阻处理。必须指定 1 到 720 秒，不接受 `casts` 和 `meals`，不会抛竿或补给，不覆盖上次钓鱼报告。
 

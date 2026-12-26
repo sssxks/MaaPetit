@@ -142,6 +142,8 @@ int32_t maapetit_run_validate_patrol_v2(uint32_t casts, uint32_t seconds, uint32
 petit_run *maapetit_run_patrol_v3(uint64_t now, uint32_t casts, uint32_t seconds, uint32_t meals);
 /* One direction until interrupted or unable to proceed. Uses equipped food automatically. */
 petit_run *maapetit_run_island_v1(void);
+/* Same route for a measurement window. Requires positive seconds. */
+petit_run *maapetit_run_timed_island_v1(uint64_t now, uint32_t seconds);
 /* Navigation only. Requires an explicit 1..720 second duration. Uses
  * continuous joystick input like patrol_v3, never casts or eats. */
 petit_run *maapetit_run_survey_v1(uint64_t now, uint32_t seconds);

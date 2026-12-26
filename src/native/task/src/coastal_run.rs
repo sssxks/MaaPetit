@@ -192,6 +192,15 @@ impl Run {
         &self.report
     }
 
+    /// Run the full-island route for a measurement window. Keep the same
+    /// direction, replenishment and in-flight cast policy as an open-ended run.
+    pub fn timed_island(now: u64, seconds: u32) -> Option<Self> {
+        (seconds > 0).then(|| Self {
+            deadline: Some(now.saturating_add(u64::from(seconds) * 1000)),
+            ..Self::island()
+        })
+    }
+
     pub fn survey(now: u64, seconds: u32) -> Option<Self> {
         let limits = PatrolLimits::new(None, Some(seconds))?;
         Some(Self::start(Mode::Survey, now, limits))
@@ -510,6 +519,33 @@ mod tests {
         )
         .unwrap()
     }
+    #[test]
+    fn island_measurement_keeps_its_heading_and_respects_the_window() {
+        assert!(Run::timed_island(500, 0).is_none());
+        let mut run = Run::timed_island(500, 3600).unwrap();
+        let pier = |run: &mut Run, now| {
+            run.scan(
+                now,
+                Scan {
+                    gear: Gear::Ready,
+                    shore: Some(Shore {
+                        normal: [0., -1.],
+                        distance: 0.15,
+                        pier_offset: Some(0.2),
+                    }),
+                    target: None,
+                    stalled: false,
+                },
+            )
+            .unwrap()
+        };
+        for now in [500, 3599500, 3600499] {
+            assert!(matches!(pier(&mut run, now), Command::Walk([x,y], _) if x<0. && y>0.));
+        }
+        assert_eq!(pier(&mut run, 3600500), Command::Stop);
+        assert_eq!(run.summary().unwrap().0, End::Deadline);
+    }
+
     #[test]
     fn survey_ignores_targets_and_empty_stamina_but_requires_the_rod_and_deadline() {
         let mut run = Run::survey(100, 2).unwrap();
