@@ -1,0 +1,247 @@
+//! Windows recovery runs inside the caller's existing task and input session.
+mod cards;
+mod drag;
+mod friends;
+mod home;
+mod list;
+#[cfg(test)]
+mod tests;
+
+use super::{
+    claim::{
+        center, colors,
+        visit::{self, Code},
+        Command, Point, Result, Roi, Screen, Ui,
+    },
+    input::{self, Session},
+    message,
+    movement::{self, Step},
+    vision::TextHit,
+    zh,
+};
+use maa_framework::{context::Context, custom::ActionArgs};
+use std::time::{Duration, Instant};
+
+const DEFAULT_ROUTE: [Step; 4] = [
+    Step::Hold(b'S', Duration::from_secs(2)),
+    Step::Hold(b'D', Duration::from_millis(700)),
+    Step::Hold(b'S', Duration::from_millis(2500)),
+    Step::Hold(b'D', Duration::from_secs(2)),
+];
+
+struct Plan {
+    code: Option<Code>,
+    steps: Vec<Step>,
+}
+
+fn plan(param: &str) -> Result<Plan> {
+    let value: serde_json::Value =
+        serde_json::from_str(if param.is_empty() { "{}" } else { param })
+            .map_err(|_| "自动复位参数格式无效。")?;
+    if !value.is_object() && !value.is_null() {
+        return Err("自动复位参数必须是对象。");
+    }
+    let steps = match value.get("custom_movement").map(|v| v.as_bool()) {
+        Some(None) => return Err("回家后自定义移动开关无效。"),
+        Some(Some(false)) => Vec::new(),
+        _ if value.get("movements").is_none() => DEFAULT_ROUTE.into(),
+        _ => movement::parse(param)
+            .map_err(|_| "移动步骤无效，请检查方向及 0.01 到 30 秒的时长。")?,
+    };
+    let code = match value.get("use_star_code").map(|v| v.as_bool()) {
+        None | Some(Some(false)) => None,
+        Some(None) => return Err("使用指定星空码复位开关无效。"),
+        Some(Some(true)) => Some(
+            value["star_code"]
+                .as_str()
+                .and_then(Code::parse)
+                .ok_or("请填写有效的星空码，国际服请保留区服前缀。")?,
+        ),
+    };
+    Ok(Plan { code, steps })
+}
+
+trait Host: Ui {
+    fn stopped(&self) -> bool;
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+    fn main(&self, frame: &Self::Screen<'_>) -> Result<bool>;
+    fn door(&self, frame: &Self::Screen<'_>) -> Option<Point> {
+        visit::home_point(frame)
+    }
+    fn drag(&self, from: i32, to: i32, deadline: Option<Instant>) -> Result;
+}
+
+impl Host for Session<'_> {
+    fn stopped(&self) -> bool {
+        self.stopping()
+    }
+    fn main(&self, frame: &Self::Screen<'_>) -> Result<bool> {
+        frame.main_detected().ok_or("主界面识别失败。")
+    }
+    fn drag(&self, from: i32, to: i32, deadline: Option<Instant>) -> Result {
+        drag::drag(self, from, to, deadline)
+    }
+}
+
+struct Task<'a, H> {
+    host: &'a H,
+    deadline: Option<Instant>,
+    report: &'a dyn Fn(&str),
+}
+
+// The same cancellation boundary applies to every star-code character and click.
+impl<H: Host> Ui for Task<'_, H> {
+    type Screen<'b>
+        = H::Screen<'b>
+    where
+        Self: 'b;
+    fn capture(&self) -> Result<Self::Screen<'_>> {
+        self.check()?;
+        let frame = self.host.capture()?;
+        self.check()?;
+        Ok(frame)
+    }
+    fn perform(&self, command: Command, delay: u64) -> Result {
+        self.check()?;
+        let remaining = self.deadline.map_or(u64::MAX, |d| {
+            d.saturating_duration_since(self.host.now()).as_millis() as u64
+        });
+        let command = match command {
+            Command::Hold(key, ms) => Command::Hold(key, ms.min(remaining)),
+            other => other,
+        };
+        if remaining == 0 {
+            return Err("任务已到时。");
+        }
+        self.host.perform(command, delay.min(remaining))?;
+        self.check()
+    }
+}
+
+fn inside(hit: &TextHit, [x, y, w, h]: Roi) -> bool {
+    let (cx, cy) = center(hit.rect);
+    (x..x + w).contains(&cx) && (y..y + h).contains(&cy)
+}
+
+fn unique(hits: &[TextHit], label: &str, roi: Roi) -> Option<Point> {
+    let mut found = hits.iter().filter(|h| h.text == label && inside(h, roi));
+    let point = center(found.next()?.rect);
+    found.next().is_none().then_some(point)
+}
+
+impl<H: Host> Task<'_, H> {
+    fn check(&self) -> Result {
+        if self.host.stopped() || self.deadline.is_some_and(|d| self.host.now() >= d) {
+            return Err("任务已停止或到时。");
+        }
+        Ok(())
+    }
+    fn log(&self, text: &str) {
+        if self.check().is_ok() {
+            (self.report)(text);
+        }
+    }
+    fn wait(&self, ms: u64) -> Result {
+        self.perform(Command::Wait, ms)
+    }
+    fn poll(&self, until: Instant, ms: u64, timeout: &'static str) -> Result {
+        let left = until.saturating_duration_since(self.host.now());
+        if left.is_zero() {
+            return Err(timeout);
+        }
+        self.wait(ms.min(left.as_millis().max(1) as u64))
+    }
+    fn labels(&self, frame: &impl Screen, roi: Roi) -> Result<Vec<TextHit>> {
+        self.check()?;
+        let mut hits = frame.read(roi)?;
+        self.check()?;
+        hits.retain_mut(|h| {
+            if h.rect.width <= 0 || h.rect.height <= 0 || !inside(h, roi) {
+                return false;
+            }
+            h.text = zh::normalize(&h.text);
+            h.text.retain(|c| !c.is_whitespace());
+            !h.text.is_empty()
+        });
+        Ok(hits)
+    }
+    fn recover(&self, code: Option<&Code>, steps: &[Step], for_fishing: bool) -> Result {
+        self.check()?;
+        if let Some(code) = code {
+            self.log("正在使用指定星空码拜访。");
+            visit::visit(self, code, |text| self.log(text))?;
+        } else {
+            self.friends()?;
+        }
+        self.home()?;
+        for step in steps {
+            match *step {
+                Step::Hold(key, time) => {
+                    self.perform(Command::Hold(key, time.as_millis() as u64), 0)
+                }
+                Step::Wait(time) => self.wait(time.as_millis() as u64),
+            }
+            .map_err(|_| "回家后移动失败，停止任务。")?;
+        }
+        self.check()?;
+        self.log(if steps.is_empty() {
+            "已回家，留在落地点。"
+        } else {
+            "已完成回家后的移动。"
+        });
+        if for_fishing {
+            self.perform(Command::Hold(b'W', 1000), 0)?;
+            for _ in 0..3 {
+                self.perform(Command::Turn(240, 0), 60)
+                    .map_err(|_| "向右转动视角失败，停止任务。")?;
+            }
+            self.log("已向前走 1 秒，视角右转约 90°。");
+        }
+        self.check()
+    }
+}
+
+/// Other native actions may reuse their session and supply an absolute deadline.
+pub(super) fn recover_position(
+    session: &Session<'_>,
+    node: &str,
+    deadline: Option<Instant>,
+    code: Option<&Code>,
+    steps: &[Step],
+    for_fishing: bool,
+) -> bool {
+    let task = Task {
+        host: session,
+        deadline,
+        report: &|text| message::notify(session.context, node, &format!("自动复位：{text}")),
+    };
+    match task.recover(code, steps, for_fishing) {
+        Ok(()) => true,
+        Err(reason) => {
+            task.log(reason);
+            false
+        }
+    }
+}
+
+pub(super) fn run(context: &Context, args: &ActionArgs<'_>) -> bool {
+    let plan = match plan(args.param) {
+        Ok(plan) => plan,
+        Err(reason) => {
+            message::notify(context, args.node_name, &format!("自动复位：{reason}"));
+            return false;
+        }
+    };
+    input::run(context, |session| {
+        recover_position(
+            session,
+            args.node_name,
+            None,
+            plan.code.as_ref(),
+            &plan.steps,
+            false,
+        )
+    })
+}
