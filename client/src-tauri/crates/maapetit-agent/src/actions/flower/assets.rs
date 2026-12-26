@@ -1,43 +1,6 @@
 use super::Result;
-use npyz::{NpyFile, Order};
-use petit_flower::{Atlas, Digits};
-use std::{fs::File, io::BufReader, path::Path};
-use zip::ZipArchive;
-
-struct Archive(ZipArchive<File>);
-
-impl Archive {
-    fn open(path: &Path) -> Result<Self> {
-        let file =
-            File::open(path).map_err(|e| format!("无法打开花卉资源 {}：{e}", path.display()))?;
-        Ok(Self(
-            ZipArchive::new(file).map_err(|e| format!("花卉资源损坏：{e}"))?,
-        ))
-    }
-
-    fn read<T: npyz::Deserialize>(&mut self, name: &str, shape: &[u64]) -> Result<Vec<T>> {
-        let entry = self
-            .0
-            .by_name(&format!("{name}.npy"))
-            .map_err(|e| format!("缺少花卉资源 {name}：{e}"))?;
-        let array =
-            NpyFile::new(BufReader::new(entry)).map_err(|e| format!("无法读取 {name}：{e}"))?;
-        // The first dimension of a collection grows as new samples are added.
-        if array.order() != Order::C
-            || array.shape().len() != shape.len()
-            || array
-                .shape()
-                .iter()
-                .zip(shape)
-                .any(|(&got, &expected)| got == 0 || (expected != 0 && got != expected))
-        {
-            return Err(format!("花卉资源 {name} 尺寸不符。"));
-        }
-        array
-            .into_vec()
-            .map_err(|e| format!("花卉资源 {name} 数据无效：{e}"))
-    }
-}
+use petit_flower::{npz::Tables, Atlas, Digits};
+use std::path::Path;
 
 pub(super) struct Icon {
     pub width: usize,
@@ -60,28 +23,19 @@ pub(super) struct Assets {
 
 impl Assets {
     pub fn load(dir: &Path) -> Result<Self> {
-        let mut inventory = Archive::open(&dir.join("flower_inventory.npz"))?;
-        let names = inventory.read::<String>("names", &[0])?;
-        let icons = inventory.read("icons", &[2 * names.len() as u64, 32, 32, 3])?;
-        let atlas = Atlas::new(&icons)?;
-        let mut ui = Archive::open(&dir.join("flower_ui.npz"))?;
-        let labels = ui
-            .read::<i32>("labels", &[0])?
-            .into_iter()
-            .map(u8::try_from)
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(|_| "花卡数量标签无效。")?;
-        let digits = Digits::new(&ui.read("digits", &[labels.len() as u64, 12, 8])?, &labels)?;
-        let mut icon = |name, shape: &[u64]| -> Result<Icon> {
-            let pixels = ui.read(name, shape)?;
+        let (tables, mut ui) = Tables::load(dir)?;
+        let atlas = Atlas::new(&tables.icons)?;
+        let digits = Digits::new(&tables.digits, &tables.labels)?;
+        let mut icon = |name, shape: &[usize]| -> Result<Icon> {
+            let pixels = ui.pixels(name, shape)?;
             Ok(Icon {
-                width: shape[1] as usize,
-                height: shape[0] as usize,
+                width: shape[1],
+                height: shape[0],
                 pixels,
             })
         };
         Ok(Self {
-            names,
+            names: tables.names,
             atlas,
             digits,
             plant: icon("plant", &[24, 45])?,
@@ -102,13 +56,9 @@ pub(super) fn sample_card() -> image::RgbImage {
         Rgb, RgbImage,
     };
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../resource/data");
-    let mut inventory = Archive::open(&dir.join("flower_inventory.npz")).unwrap();
-    let icons = inventory.read::<u8>("icons", &[0, 32, 32, 3]).unwrap();
-    let artwork = RgbImage::from_raw(32, 32, icons[..32 * 32 * 3].to_vec()).unwrap();
-    let mut ui = Archive::open(&dir.join("flower_ui.npz")).unwrap();
-    let labels = ui.read::<i32>("labels", &[0]).unwrap();
-    let i = labels.iter().position(|&d| d == 1).unwrap();
-    let digits = ui.read::<u8>("digits", &[0, 12, 8]).unwrap();
+    let (tables, _) = Tables::load(&dir).unwrap();
+    let artwork = RgbImage::from_raw(32, 32, tables.icons[..32 * 32 * 3].to_vec()).unwrap();
+    let i = tables.labels.iter().position(|&d| d == 1).unwrap();
     let bg = Rgb([75, 83, 90]);
     let mut card = RgbImage::from_pixel(80, 80, bg);
     image::imageops::replace(
@@ -122,7 +72,7 @@ pub(super) fn sample_card() -> image::RgbImage {
             card[(x, y)] = bg;
         }
     }
-    for (n, &v) in digits[i * 96..][..96].iter().enumerate() {
+    for (n, &v) in tables.digits[i * 96..][..96].iter().enumerate() {
         card[(59 + (n % 8) as u32, 58 + (n / 8) as u32)] = Rgb([v - 8, v, v + 7]);
     }
     card

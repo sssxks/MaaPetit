@@ -3213,7 +3213,6 @@ dependencies = [
  "maapetit-aggregator",
  "maapetit-diagnostic-images",
  "maapetit-hdr",
- "npyz",
  "ort",
  "petit-flower",
  "petit-game",
@@ -4555,6 +4554,10 @@ dependencies = [
 [[package]]
 name = "petit-flower"
 version = "0.1.0"
+dependencies = [
+ "npyz",
+ "zip",
+]
 
 [[package]]
 name = "petit-game"

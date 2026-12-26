@@ -12,14 +12,13 @@ chrono.workspace = true
 regex.workspace = true
 image.workspace = true
 maa-framework.workspace = true
-petit-flower.workspace = true
+petit-flower = { workspace = true, features = ["npz"] }
 petit-game.workspace = true
 petit-hud.workspace = true
 petit-task.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 tempfile = "3"
-npyz = "0.8.4"
 zip = { version = "7.2.0", default-features = false, features = ["deflate"] }
 imageproc = { version = "0.25", default-features = false }
 

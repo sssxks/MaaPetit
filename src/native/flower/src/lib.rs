@@ -3,6 +3,8 @@ mod digits;
 mod grid;
 mod inventory;
 mod mask;
+#[cfg(feature = "npz")]
+pub mod npz;
 mod placement;
 mod plan;
 mod vision;

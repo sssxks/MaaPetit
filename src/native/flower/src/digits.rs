@@ -50,16 +50,22 @@ fn sample(src: &[u8; AREA], b: Bounds) -> [u8; GLYPH] {
     })
 }
 
+pub(crate) fn validate(samples: &[u8], labels: &[u8]) -> Result<(), &'static str> {
+    let (glyphs, remainder) = samples.as_chunks::<GLYPH>();
+    if !remainder.is_empty()
+        || glyphs.len() != labels.len()
+        || labels.iter().any(|&d| d > 9)
+        || !(0..10).all(|d| labels.contains(&d))
+    {
+        return Err("expected labeled 8×12 digit samples covering 0–9");
+    }
+    Ok(())
+}
+
 impl Digits {
     pub fn new(samples: &[u8], labels: &[u8]) -> Result<Self, &'static str> {
-        let (glyphs, remainder) = samples.as_chunks::<GLYPH>();
-        if !remainder.is_empty()
-            || glyphs.len() != labels.len()
-            || labels.iter().any(|&d| d > 9)
-            || !(0..10).all(|d| labels.contains(&d))
-        {
-            return Err("expected labeled 8×12 digit samples covering 0–9");
-        }
+        validate(samples, labels)?;
+        let (glyphs, _) = samples.as_chunks::<GLYPH>();
         Ok(Self {
             samples: glyphs.iter().copied().zip(labels.iter().copied()).collect(),
         })
