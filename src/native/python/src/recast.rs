@@ -2,7 +2,7 @@ use petit_game::{FishMotion, Swim};
 use petit_task::Nearest;
 use pyo3::{intern, prelude::*, types::PyTuple};
 
-fn center(fish: &Bound<'_, PyAny>) -> PyResult<(f64, f64)> {
+pub(super) fn center(fish: &Bound<'_, PyAny>) -> PyResult<(f64, f64)> {
     let py = fish.py();
     Ok((
         fish.getattr(intern!(py, "cx"))?.extract()?,
@@ -10,7 +10,7 @@ fn center(fish: &Bound<'_, PyAny>) -> PyResult<(f64, f64)> {
     ))
 }
 
-fn gold(fish: &Bound<'_, PyAny>) -> PyResult<bool> {
+pub(super) fn gold(fish: &Bound<'_, PyAny>) -> PyResult<bool> {
     fish.getattr(intern!(fish.py(), "is_gold"))?.is_truthy()
 }
 
@@ -19,16 +19,23 @@ fn distance(fish: &Bound<'_, PyAny>) -> PyResult<f64> {
         .extract()
 }
 
-fn nearest<'py>(
+pub(super) fn nearest<'py>(
     fishes: &Bound<'py, PyAny>,
     mut search: Nearest<Bound<'py, PyAny>>,
+    reach: Option<petit_game::CoastalReach>,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     for fish in fishes.try_iter()? {
         let fish = fish?;
         if !search.accepts(|| gold(&fish))? {
             continue;
         }
-        search.consider(center(&fish)?, fish);
+        let point = center(&fish)?;
+        if let Some(limit) = reach
+            && !limit.contains(point.1, distance(&fish)?)
+        {
+            continue;
+        }
+        search.consider(point, fish);
     }
     Ok(search.finish())
 }
@@ -41,7 +48,7 @@ fn match_fish_shadow<'py>(
     max_distance: f64,
     is_gold: Option<bool>,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
-    nearest(fishes, Nearest::new(xy, max_distance, is_gold))
+    nearest(fishes, Nearest::new(xy, max_distance, is_gold), None)
 }
 
 #[pyclass(module = "maapetit._native")]
@@ -103,7 +110,7 @@ impl RouteRecast {
     ) -> PyResult<Option<Bound<'py, PyAny>>> {
         let target = self.state.target.bind(fishes.py());
         let search = self.state.search(center(target)?, gold(target)?);
-        let Some(fish) = nearest(fishes, search)? else {
+        let Some(fish) = nearest(fishes, search, None)? else {
             return Ok(None);
         };
         let distance = distance(&fish)?;

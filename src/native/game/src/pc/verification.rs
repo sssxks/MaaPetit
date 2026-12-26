@@ -25,6 +25,27 @@ impl Escape {
     }
 }
 
+/// Reference-pixel limits widen as we establish the identity of one
+/// shadow. After the camera turn, the sea occupies a different part of
+/// the frame. A valid second sighting can fall outside the patrol strip.
+#[derive(Clone, Copy)]
+pub enum CoastalReach {
+    Patrol,
+    Settled,
+    Shifted,
+}
+
+impl CoastalReach {
+    pub fn contains(self, y: f64, distance: f64) -> bool {
+        let (top, radius) = match self {
+            Self::Patrol => (130., 515.),
+            Self::Settled => (125., 520.),
+            Self::Shifted => (115., 535.),
+        };
+        (top..=665.).contains(&y) && distance <= radius
+    }
+}
+
 #[derive(Default)]
 pub enum Verify {
     #[default]
@@ -37,6 +58,32 @@ pub enum Verify {
 }
 
 impl Verify {
+    pub fn delay_ms(&self) -> Option<u64> {
+        match self {
+            Self::Settle => Some(150),
+            Self::Shift => Some(120),
+            Self::Recheck => Some(100),
+            _ => None,
+        }
+    }
+
+    pub fn yaw(ocean_left: bool) -> i32 {
+        if ocean_left { -65 } else { 65 }
+    }
+
+    pub fn search<T>(
+        &self,
+        center: (f64, f64),
+        gold: bool,
+    ) -> Option<(CoastalReach, petit_task::Nearest<T>)> {
+        let (reach, radius) = match self {
+            Self::Settle => (CoastalReach::Settled, 95.),
+            Self::Shift | Self::Recheck => (CoastalReach::Shifted, 150.),
+            _ => return None,
+        };
+        Some((reach, petit_task::Nearest::new(center, radius, Some(gold))))
+    }
+
     pub fn observe(&mut self, matched: bool) -> Result<(), &'static str> {
         use Verify::*;
         *self = match (&*self, matched) {

@@ -26,7 +26,7 @@ pub use pc::servo::{
 pub use pc::steering::{
     Bend, Course, LandmarkMatch, Pace, Progress, StraightTicks, Turn, Water, motion_stall,
 };
-pub use pc::verification::{Escape, Verify};
+pub use pc::verification::{CoastalReach, Escape, Verify};
 pub use pc::{Approach, Sightings};
 pub use shop::{
     OcrBox, detect_yellow_selection_box, extract_selected_card_item_name, extract_shop_item_name,

@@ -121,6 +121,33 @@ impl DesktopVerify {
     fn new() -> Self {
         Self(Default::default())
     }
+    fn candidate<'py>(
+        &self,
+        target: &Bound<'py, PyAny>,
+        fishes: &Bound<'py, PyAny>,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        use crate::recast::{center, gold, nearest};
+
+        let (reach, search) = self
+            .0
+            .search(center(target)?, gold(target)?)
+            .ok_or_else(|| PyValueError::new_err("verification already complete"))?;
+        nearest(fishes, search, Some(reach))
+    }
+
+    #[staticmethod]
+    fn yaw(ocean_left: bool) -> i32 {
+        Verify::yaw(ocean_left)
+    }
+
+    #[getter]
+    fn delay(&self) -> PyResult<f64> {
+        self.0
+            .delay_ms()
+            .map(|ms| ms as f64 / 1000.)
+            .ok_or_else(|| PyValueError::new_err("verification already complete"))
+    }
+
     fn observe(&mut self, matched: bool) -> PyResult<&'static str> {
         self.0.observe(matched).map_err(PyValueError::new_err)?;
         Ok(match self.0 {

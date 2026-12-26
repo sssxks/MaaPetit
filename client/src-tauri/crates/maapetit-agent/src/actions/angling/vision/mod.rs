@@ -107,8 +107,7 @@ fn scan(mut fish: Vec<Fish>, mask: Vec<u8>, scene: Scene) -> Scan {
             // than the touch controller. Round once at the reference
             // resolution before looking up the segmented pier.
             Scene::Coast => {
-                (130.0..=665.).contains(&y)
-                    && d <= 515.
+                petit_game::CoastalReach::Patrol.contains(y.into(), d.into())
                     && water::at(&mask, x.round_ties_even().min(1279.), y.round_ties_even()) != 2
                     && water::near_sea(&mask, fish.center())
             }

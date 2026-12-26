@@ -12,7 +12,6 @@ from maapetit.agent.coastal_vision import (
     CoastalAdaptiveTracker,
     FishShadow,
     detect_fish_shadows,
-    match_fish_shadow,
     segment_open_ocean,
     select_fish_shadows,
 )
@@ -80,70 +79,35 @@ def _verify_fish_multi_angle(
     target_quality: str = "all",
     tracker: CoastalAdaptiveTracker,
 ) -> tuple[FishShadow | None, int]:
-    """Confirm a fish shadow from a shifted camera angle before committing to cast.
-
-        Briefly yaws slightly toward the ocean (which shifts specular reflections and wave
-        shadows differently from a real submerged fish silhouette), checks that a real
-        fish shadow persists in open deep ocean, and returns `(verified_fish, yaw_applied)`.
-        """
+    """Check the same fish after braking and once more from the ocean side."""
     verify = DesktopVerify()
     adapter.check()
-    # 1. Confirm after walking momentum settles.
-    runtime.sleep(0.15)
-    frame1 = runtime.capture()
-    raw_f1 = detect_fish_shadows(
-        frame1, max_y=COASTAL_FISH_MAX_Y, tracker=tracker, **_hs_kwargs(horizontal_scale_of(runtime)),
-    )
-    f1 = select_fish_shadows(
-        [
-            f
-            for f in raw_f1
-            if 125.0 <= f.cy <= COASTAL_FISH_MAX_Y and f.dist_to_player <= 520.0
-        ],
-        target_quality=target_quality,
-    )
-    first = match_fish_shadow(
-        f1, (candidate.cx, candidate.cy), max_distance=95.0, is_gold=candidate.is_gold,
-    )
-    if verify.observe(first is not None) == "rejected":
-        return (None, 0)
-
-    # 2. Shift viewing angle slightly toward the ocean side to confirm from a second angle.
-    # Allow one brief re-capture (0.10s) if breaking surf momentarily hides the fish on frame2.
-    yaw_dx = -65 if ocean_side == "left" else 65
-    _nav_ctrl.relative_camera(runtime.controller, yaw_dx, 0)
-    assert first is not None
-    delay = 0.12
+    yaw = 0
     while True:
-        runtime.sleep(delay)
-        if runtime.stopped:
-            return (None, yaw_dx)
-        frame2 = runtime.capture()
-        raw_f2 = detect_fish_shadows(
-            frame2, max_y=COASTAL_FISH_MAX_Y, tracker=tracker, **_hs_kwargs(horizontal_scale_of(runtime)),
+        runtime.sleep(verify.delay)
+        if yaw and runtime.stopped:
+            return (None, yaw)
+        shadows = detect_fish_shadows(
+            runtime.capture(), max_y=COASTAL_FISH_MAX_Y, tracker=tracker,
+            **_hs_kwargs(horizontal_scale_of(runtime)),
         )
-        f2 = select_fish_shadows(
-            [
-                f
-                for f in raw_f2
-                if self._is_reachable_fish(f)
-            ],
-            target_quality=target_quality,
-        )
-        verified = match_fish_shadow(
-            f2, (first.cx, first.cy), max_distance=150.0, is_gold=first.is_gold,
-        )
-        decision = verify.observe(verified is not None)
-        if decision == "accepted":
-            return (verified, yaw_dx)
-        if decision == "restore":
-            break
-        delay = 0.10
-
-    # No fish confirmed at second angle -> restore original coastline yaw and keep patrolling.
-    _nav_ctrl.relative_camera(runtime.controller, -yaw_dx, 0)
-    runtime.sleep(0.08)
-    return (None, 0)
+        fish = verify.candidate(candidate, select_fish_shadows(shadows, target_quality=target_quality))
+        match verify.observe(fish is not None):
+            case "shift":
+                assert fish is not None
+                candidate = fish
+                yaw = verify.yaw(ocean_side == "left")
+                _nav_ctrl.relative_camera(runtime.controller, yaw, 0)
+            case "recheck":
+                continue
+            case "accepted":
+                return (fish, yaw)
+            case "rejected":
+                return (None, 0)
+            case "restore":
+                _nav_ctrl.relative_camera(runtime.controller, -yaw, 0)
+                runtime.sleep(0.08)
+                return (None, 0)
 
 
 def _finish_cast_and_reel(
