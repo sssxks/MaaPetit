@@ -35,7 +35,7 @@ int32_t maapetit_coastal_input_v1(const uint8_t *bgra, uint32_t len, int32_t cx,
  * cumulative per-node wall times in microseconds. Null indicates load failure. */
 typedef struct petit_fish petit_fish;
 typedef petit_fish petit_model;
-enum petit_model_kind { PETIT_FISH = 1, PETIT_COAST = 2, PETIT_RETICLE = 3 };
+enum petit_model_kind { PETIT_FISH = 1, PETIT_COAST = 2, PETIT_RETICLE = 3, PETIT_TEXT_LINE = 4 };
 petit_model *maapetit_model_new_v1(const uint8_t *model, uint32_t len, uint32_t kind,
                                    uint32_t threads, int32_t profile);
 /* The session owns both buffers. Count must match the number of floats.
@@ -90,6 +90,10 @@ int32_t maapetit_catch_bounds_v1(const uint32_t *band, uint32_t count, int32_t o
 void maapetit_catch_reset_v1(petit_catch_reader *reader);
 int32_t maapetit_catch_vote_v1(petit_catch_reader *reader, const float *scores,
     uint32_t count, uint32_t classes, uint32_t width);
+/* infer feature only. Vote directly from a 2*width by 48 ARGB image.
+ * count is in pixels. Width, return values and lifetime match catch_vote. */
+int32_t maapetit_catch_recognize_v1(petit_model *session, petit_catch_reader *reader,
+    const uint32_t *argb, uint32_t count, uint32_t width);
 const char *maapetit_catch_result_v1(const petit_catch_reader *reader);
 void maapetit_catch_free_v1(petit_catch_reader *reader);
 

@@ -1,4 +1,5 @@
 //! Exclusive compiled image-model sessions shared by the mobile adapters.
+use petit_hud::{CatchReader, TOAST_WIDTH};
 use petit_infer::{Cpu, Model, Session};
 use serde::Serialize;
 use std::{
@@ -71,6 +72,10 @@ pub unsafe extern "C" fn maapetit_model_new_v1(
             1 => (&[1, 3, 384, 640], &[1, 6, 5040]),
             2 => (&[1, 3, 192, 320], &[1, 3, 192, 320]),
             3 => (&[1, 3, 96, 96], &[1, 4]),
+            4 if model.is_text_line() => {
+                let width = model.input_shape()[3];
+                (&[1, 3, 48, width], &[1, width.div_ceil(4) / 2, 18710])
+            }
             _ => return None,
         };
         if model.input_shape() != input || model.output_shape() != output {
@@ -121,6 +126,60 @@ pub unsafe extern "C" fn maapetit_model_run_v1(model: *mut ImageModel, count: u3
         return ptr::null();
     }
     catch_unwind(AssertUnwindSafe(|| model.run().as_ptr())).unwrap_or(ptr::null())
+}
+
+/// Recognize a single scaled toast row and vote without copying the score
+/// matrix across the language boundary. Status matches maapetit_catch_vote_v1.
+///
+/// # Safety
+/// Pass disjoint, exclusive model and reader handles. The caller provides
+/// count aligned, readable ARGB pixels. Source width is before 2x scaling.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_catch_recognize_v1(
+    model: *mut ImageModel,
+    reader: *mut CatchReader,
+    pixels: *const u32,
+    count: u32,
+    width: u32,
+) -> i32 {
+    // SAFETY: both handles are exclusively borrowed by this call.
+    let (Some(model), Some(reader)) = (unsafe { (model.as_mut(), reader.as_mut()) }) else {
+        return -1;
+    };
+    let width = width as usize;
+    if !(4..=TOAST_WIDTH).contains(&width)
+        || count as usize != width * 2 * 48
+        || pixels.is_null()
+        || !pixels.is_aligned()
+    {
+        return -1;
+    }
+    // SAFETY: count is bounded by the maximum toast width.
+    let pixels = unsafe { slice::from_raw_parts(pixels, count as usize) };
+    catch_unwind(AssertUnwindSafe(|| {
+        if model.session.set_text_width(width * 2).is_err() {
+            return -1;
+        }
+        let [1, _, classes] = *model.session.model().output_shape() else {
+            return -1;
+        };
+        if classes != reader.classes() {
+            return -2;
+        }
+        for (channel, plane) in model
+            .session
+            .input_mut()
+            .chunks_exact_mut(pixels.len())
+            .enumerate()
+        {
+            let shift = channel * 8;
+            for (&pixel, x) in pixels.iter().zip(plane) {
+                *x = ((pixel >> shift) & 255) as f32 / 127.5 - 1.;
+            }
+        }
+        i32::from(reader.vote(model.run(), width))
+    }))
+    .unwrap_or(-1)
 }
 
 /// # Safety
