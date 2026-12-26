@@ -1,4 +1,6 @@
 #[cfg(windows)]
+mod angling;
+#[cfg(windows)]
 mod assist;
 mod claim;
 #[cfg(windows)]
