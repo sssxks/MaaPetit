@@ -1,6 +1,8 @@
 mod fishing;
 mod jump;
+mod pickup;
 mod sprint;
+mod template;
 
 use maa_framework::{context::Context, custom::ActionArgs};
 use serde::Deserialize;
@@ -60,7 +62,16 @@ pub(super) fn run(context: &Context, args: &ActionArgs<'_>) -> bool {
     let fishing = enabled(context, "MaaPetit_Assist_Fishing");
     let sprint = enabled(context, "MaaPetit_Assist_AutoSprint");
     let jump = enabled(context, "MaaPetit_Assist_AutoJump");
-    if !fishing && !sprint && !jump {
+    let pickup = if enabled(context, "MaaPetit_Assist_Pickup") {
+        let Some(detector) = pickup::Pickup::new(context) else {
+            message::notify(context, args.node_name, "拾取图标或过滤设置未能加载。");
+            return false;
+        };
+        Some(detector)
+    } else {
+        None
+    };
+    if !fishing && !sprint && !jump && pickup.is_none() {
         message::write(args.node_name, "未开启支持的辅助功能。");
         return false;
     }
@@ -87,6 +98,7 @@ pub(super) fn run(context: &Context, args: &ActionArgs<'_>) -> bool {
         let mut walk = Walk::default();
         let mut sprint_at = Instant::now();
         let mut jump_at = sprint_at;
+        let mut pickup_at = sprint_at;
         while !session.stopping() {
             let Some((_, window)) = session.foreground() else {
                 walk = Walk::default();
@@ -122,6 +134,25 @@ pub(super) fn run(context: &Context, args: &ActionArgs<'_>) -> bool {
                 }
             }
             let now = Instant::now();
+            if let Some(detector) = &pickup {
+                if now >= pickup_at && !dialogue(&frame) {
+                    pickup_at = now + Duration::from_millis(200);
+                    match detector.tick(session, &frame) {
+                        Ok(true) => {
+                            walk = Walk::default();
+                            pickup_at = Instant::now() + Duration::from_millis(240);
+                            continue;
+                        }
+                        Ok(false) => {}
+                        Err(error) => {
+                            if !session.stopping() {
+                                message::notify(context, args.node_name, error);
+                            }
+                            return false;
+                        }
+                    }
+                }
+            }
             if let Some(key) = jump_key {
                 if now >= jump_at
                     && latch.observe(Some(jump::prompt(frame.bgr())))
