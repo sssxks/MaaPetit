@@ -58,11 +58,11 @@ pub(crate) struct Depthwise {
 }
 
 impl Depthwise {
-    pub(crate) fn validate(&self, channels: usize) -> Result<()> {
+    pub(crate) fn validate(&self, channels: usize, taps: usize) -> Result<()> {
         ensure!(
             (1..=4096).contains(&channels)
                 && matches!(self.stride, 1 | 2)
-                && self.weights.len() == 9 * channels
+                && self.weights.len() == taps * channels
                 && self.bias.len() == channels
                 && self.scale.len() == channels,
             "invalid depthwise geometry"
@@ -72,7 +72,7 @@ impl Depthwise {
                 && self
                     .bias
                     .iter()
-                    .all(|v| v.unsigned_abs() <= i32::MAX as u32 - 9 * 255 * 128),
+                    .all(|v| v.unsigned_abs() <= i32::MAX as u32 - taps as u32 * 255 * 128),
             "invalid depthwise parameters"
         );
         Ok(())
@@ -192,6 +192,11 @@ pub(crate) enum Op {
     Upsample2x,
     MaxPool2x2,
     GlobalMean([Quant; 2]),
+    SpatialDepthwise {
+        filter: Box<Depthwise>,
+        kernel: [usize; 2],
+        stride_x: usize,
+    },
     #[cfg(feature = "compiler")]
     #[serde(skip)]
     Calibration(Box<crate::compiler::Reference>),
@@ -223,6 +228,9 @@ impl Op {
             Self::Sample { .. } => "Sample",
             Self::Distribution(_) => "Distribution",
             Self::Depthwise(_) => "Depthwise3x3",
+            Self::SpatialDepthwise { kernel: [1, 7], .. } => "Depthwise1x7",
+            Self::SpatialDepthwise { kernel: [7, 7], .. } => "Depthwise7x7",
+            Self::SpatialDepthwise { .. } => "Depthwise3x3",
             Self::Upsample2x => "Upsample2x",
             #[cfg(feature = "compiler")]
             Self::Calibration(_) => "Calibration",

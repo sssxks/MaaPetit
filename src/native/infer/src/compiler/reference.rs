@@ -9,8 +9,8 @@ use anyhow::{Context, Result, bail, ensure};
 pub(crate) struct Filter {
     pub outputs: usize,
     pub channels: usize,
-    pub size: usize,
-    pub stride: usize,
+    pub size: [usize; 2],
+    pub stride: [usize; 2],
     pub depthwise: bool,
     pub weights: Vec<f32>,
     pub bias: Vec<f32>,
@@ -79,8 +79,8 @@ impl Params<'_> {
         Ok(Filter {
             outputs,
             channels,
-            size: 1,
-            stride: 1,
+            size: [1; 2],
+            stride: [1; 2],
             depthwise: false,
             weights: self.floats(1)?.into_owned(),
             bias,
@@ -95,8 +95,9 @@ impl Params<'_> {
         };
         let groups = usize::try_from(node.int("group", 1))?;
         let channels = c.checked_mul(groups).context("channel overflow")?;
-        let pad = (k / 2) as i64;
+        let (py, px) = ((k / 2) as i64, (w / 2) as i64);
         let upper = k == 2
+            && w == 2
             && groups == 1
             && node.string("auto_pad", b"NOTSET") == b"SAME_UPPER"
             && node.list("pads").is_none()
@@ -105,15 +106,23 @@ impl Params<'_> {
         ensure!(
             (1..=4096).contains(&outputs)
                 && (1..=4096).contains(&channels)
-                && (matches!(k, 1 | 3) || upper)
-                && w == k
-                && (groups == 1 || (groups == outputs && c == 1 && k == 3))
+                && (if groups == 1 {
+                    w == k && (matches!(k, 1 | 3) || upper) && matches!(stride, [1, 1] | [2, 2])
+                } else {
+                    groups == outputs
+                        && c == 1
+                        && matches!(
+                            (k, w, stride),
+                            (3, 3, [1, 1] | [2, 2] | [2, 1]) | (1 | 7, 7, [1, 1])
+                        )
+                })
                 && (upper
                     || (node.string("auto_pad", b"NOTSET") == b"NOTSET"
-                        && node.list("pads").unwrap_or(&[0; 4]) == [pad; 4]))
+                        && node.list("pads").unwrap_or(&[0; 4]) == [py, px, py, px]))
                 && node.list("dilations").is_none_or(|d| d == [1, 1])
-                && node.list("kernel_shape").is_none_or(|d| d == [k as i64; 2])
-                && matches!(stride, [1, 1] | [2, 2]),
+                && node
+                    .list("kernel_shape")
+                    .is_none_or(|d| d == [k as i64, w as i64]),
             "unsupported convolution geometry"
         );
         let bias = if node.input.len() == 3 {
@@ -132,15 +141,15 @@ impl Params<'_> {
                 .iter()
                 .flat_map(|&[a, b, c, d]| [0., 0., 0., 0., a, b, 0., c, d])
                 .collect();
-            (3, taps)
+            ([3; 2], taps)
         } else {
-            (k, weights.into_owned())
+            ([k, w], weights.into_owned())
         };
         Ok(Filter {
             outputs,
             channels,
             size,
-            stride: stride[0] as usize,
+            stride: [stride[0] as usize, stride[1] as usize],
             depthwise: groups != 1,
             weights,
             bias,
@@ -189,9 +198,9 @@ impl Reference {
         let dims = match self {
             Self::Conv(f) => {
                 ensure!(c == f.channels, "convolution channel mismatch");
-                let (oh, ow) = (h.div_ceil(f.stride), w.div_ceil(f.stride));
+                let (oh, ow) = (h.div_ceil(f.stride[0]), w.div_ceil(f.stride[1]));
                 if !f.depthwise {
-                    elements(&[c, f.size, f.size, oh, ow])?;
+                    elements(&[c, f.size[0], f.size[1], oh, ow])?;
                 }
                 vec![1, f.outputs, oh, ow]
             }
@@ -267,32 +276,33 @@ impl Reference {
 
 impl Filter {
     fn run(&self, x: &[f32], h: usize, w: usize, y: &mut [f32]) {
-        let (oh, ow) = (h.div_ceil(self.stride), w.div_ceil(self.stride));
+        let [sy, sx] = self.stride;
+        let (oh, ow) = (h.div_ceil(sy), w.div_ceil(sx));
         let cols = oh * ow;
-        let k = self.size;
-        let rows = self.channels * k * k;
+        let [kh, kw] = self.size;
+        let rows = self.channels * kh * kw;
         for (dst, &bias) in y.chunks_exact_mut(cols).zip(&self.bias) {
             dst.fill(bias);
         }
         let mut patches = vec![];
-        let input = if k == 1 && self.stride == 1 {
+        let input = if [kh, kw, sy, sx] == [1; 4] {
             x
         } else {
             if !self.depthwise {
                 patches.resize(rows * cols, 0.);
             }
             for index in 0..rows {
-                let ch = index / (k * k);
-                let dy = index / k % k;
-                let dx = index % k;
-                let min_x = (k / 2).saturating_sub(dx).div_ceil(self.stride);
-                let max_x = (w + k / 2).saturating_sub(dx).div_ceil(self.stride).min(ow);
+                let ch = index / (kh * kw);
+                let dy = index / kw % kh;
+                let dx = index % kw;
+                let min_x = (kw / 2).saturating_sub(dx).div_ceil(sx);
+                let max_x = (w + kw / 2).saturating_sub(dx).div_ceil(sx).min(ow);
                 if max_x <= min_x {
                     continue;
                 }
-                let col = min_x * self.stride + dx - k / 2;
+                let col = min_x * sx + dx - kw / 2;
                 for r in 0..oh {
-                    let iy = (r * self.stride + dy).wrapping_sub(k / 2);
+                    let iy = (r * sy + dy).wrapping_sub(kh / 2);
                     if iy >= h {
                         continue;
                     }
@@ -302,15 +312,15 @@ impl Filter {
                     if self.depthwise {
                         let weight = self.weights[index];
                         let dst = &mut y[ch * cols + a..ch * cols + b];
-                        for (d, &v) in dst.iter_mut().zip(src.iter().step_by(self.stride)) {
+                        for (d, &v) in dst.iter_mut().zip(src.iter().step_by(sx)) {
                             *d += v * weight;
                         }
                     } else {
                         let dst = &mut patches[index * cols + a..index * cols + b];
-                        if self.stride == 1 {
+                        if sx == 1 {
                             dst.copy_from_slice(&src[..b - a]);
                         } else {
-                            for (d, &v) in dst.iter_mut().zip(src.iter().step_by(self.stride)) {
+                            for (d, &v) in dst.iter_mut().zip(src.iter().step_by(sx)) {
                                 *d = v;
                             }
                         }

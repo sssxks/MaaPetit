@@ -91,22 +91,31 @@ impl Filter {
         }
         if self.depthwise {
             let mut packed = vec![0; weights.len()];
-            for (c, row) in weights.as_chunks::<9>().0.iter().enumerate() {
+            for (c, row) in weights.chunks_exact(size).enumerate() {
                 for (i, &w) in row.iter().enumerate() {
                     packed[i * self.outputs + c] = w;
                 }
             }
             let scale = scales.into_iter().map(|v| x.scale * v / y.scale).collect();
-            Ok(Op::Depthwise(Box::new(Depthwise {
-                stride: self.stride,
+            let filter = Box::new(Depthwise {
+                stride: self.stride[0],
                 input_zero: x.zero,
                 zero: y.zero,
                 weights: packed,
                 bias: biases,
                 scale,
-            })))
+            });
+            Ok(if self.size == [3; 2] && self.stride[0] == self.stride[1] {
+                Op::Depthwise(filter)
+            } else {
+                Op::SpatialDepthwise {
+                    filter,
+                    kernel: self.size,
+                    stride_x: self.stride[1],
+                }
+            })
         } else {
-            let geometry = [self.outputs, self.channels, self.size, self.stride];
+            let geometry = [self.outputs, self.channels, self.size[0], self.stride[0]];
             Ok(Op::Conv(Box::new(pack(
                 geometry, &weights, &biases, &scales, x, y,
             )?)))
@@ -372,8 +381,8 @@ mod tests {
         let f = Filter {
             outputs: 2,
             channels: 1,
-            size: 1,
-            stride: 1,
+            size: [1; 2],
+            stride: [1; 2],
             depthwise: false,
             weights: vec![0., 0.],
             bias: vec![0., -0.25],
@@ -396,8 +405,8 @@ mod tests {
         let f = Filter {
             outputs: 2,
             channels: 2,
-            size: 1,
-            stride: 1,
+            size: [1; 2],
+            stride: [1; 2],
             depthwise: false,
             weights: vec![-1., 0.5, 0.01, -0.01],
             bias: vec![0.; 2],

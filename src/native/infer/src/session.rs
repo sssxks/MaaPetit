@@ -224,7 +224,11 @@ fn dispatch(
                 },
             );
         }
-        Op::Depthwise(c) => {
+        Op::Depthwise(c) | Op::SpatialDepthwise { filter: c, .. } => {
+            let sx = match op {
+                Op::SpatialDepthwise { stride_x, .. } => *stride_x,
+                _ => c.stride,
+            };
             let channels = dims[3];
             let grain = 8192
                 .max(n.div_ceil(frame.threads() * 6))
@@ -233,7 +237,7 @@ fn dispatch(
                 &mut bytemuck::cast_slice_mut(out)[..n],
                 grain,
                 |offset, out, _| {
-                    kernels::depthwise(c, x.bytes(0), x.dims(0), offset / channels, out);
+                    kernels::depthwise(c, sx, x.bytes(0), x.dims(0), offset / channels, out);
                 },
             );
         }

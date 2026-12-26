@@ -2,7 +2,12 @@
 use crate::op::Depthwise;
 
 #[inline(always)]
-fn block<const N: usize>(c: &Depthwise, channel: usize, pixels: &[&[u8]; 9], out: &mut [u8]) {
+fn block<const N: usize, const T: usize>(
+    c: &Depthwise,
+    channel: usize,
+    pixels: &[&[u8]; T],
+    out: &mut [u8],
+) {
     let mut sums = [0i32; N];
     sums.copy_from_slice(&c.bias[channel..channel + N]);
     for (tap, &src) in pixels.iter().enumerate() {
@@ -24,22 +29,25 @@ fn block<const N: usize>(c: &Depthwise, channel: usize, pixels: &[&[u8]; 9], out
 }
 
 #[inline(always)]
-fn rows(
+fn rows<const T: usize>(
     c: &Depthwise,
+    sx: usize,
     src: &[u8],
     dims: &[usize],
     start: usize,
     dst: &mut [u8],
-    process: impl Fn(&Depthwise, &[&[u8]; 9], &mut [[u8; 16]]),
+    process: impl Fn(&Depthwise, &[&[u8]; T], &mut [[u8; 16]]),
 ) {
     let (h, w, channels) = (dims[1], dims[2], dims[3]);
-    let output_width = w.div_ceil(c.stride);
+    let output_width = w.div_ceil(sx);
+    let kw = if T == 9 { 3 } else { 7 };
+    let kh = T / kw;
     for (i, out) in dst.chunks_exact_mut(channels).enumerate() {
         let y = ((i + start) / output_width) * c.stride;
-        let x = ((i + start) % output_width) * c.stride;
+        let x = ((i + start) % output_width) * sx;
         let pixels = std::array::from_fn(|k| {
-            let r = (y + k / 3).wrapping_sub(1);
-            let col = (x + k % 3).wrapping_sub(1);
+            let r = (y + k / kw).wrapping_sub(kh / 2);
+            let col = (x + k % kw).wrapping_sub(kw / 2);
             if r >= h || col >= w {
                 return &src[..0];
             }
@@ -51,32 +59,55 @@ fn rows(
         let base = blocks.len() * 16;
         let (middle, rest) = tail.as_chunks_mut::<8>();
         if let Some(row) = middle.first_mut() {
-            block::<8>(c, base, &pixels, row);
+            block::<8, T>(c, base, &pixels, row);
         }
         for (j, row) in rest.chunks_mut(1).enumerate() {
-            block::<1>(c, j + base + middle.len() * 8, &pixels, row);
+            block::<1, T>(c, j + base + middle.len() * 8, &pixels, row);
         }
     }
 }
 
-pub(crate) fn depthwise(c: &Depthwise, src: &[u8], dims: &[usize], start: usize, dst: &mut [u8]) {
+pub(crate) fn depthwise(
+    c: &Depthwise,
+    sx: usize,
+    src: &[u8],
+    dims: &[usize],
+    start: usize,
+    dst: &mut [u8],
+) {
+    match c.weights.len() / dims[3] {
+        7 => run::<7>(c, sx, src, dims, start, dst),
+        9 => run::<9>(c, sx, src, dims, start, dst),
+        49 => run::<49>(c, sx, src, dims, start, dst),
+        _ => unreachable!("validated depthwise footprint"),
+    }
+}
+
+fn run<const T: usize>(
+    c: &Depthwise,
+    sx: usize,
+    src: &[u8],
+    dims: &[usize],
+    start: usize,
+    dst: &mut [u8],
+) {
     // All SIMD lanes correspond to channels within one pixel. Check all
     // backing arrays once, including when testing a kernel outside a session.
     let channels = dims[3];
     assert_eq!(
         (c.bias.len(), c.weights.len(), c.scale.len()),
-        (channels, 9 * channels, channels)
+        (channels, T * channels, channels)
     );
     #[cfg(target_arch = "aarch64")]
     if std::arch::is_aarch64_feature_detected!("neon") {
-        return rows(c, src, dims, start, dst, |c, p, b| {
+        return rows::<T>(c, sx, src, dims, start, dst, |c, p, b| {
             // SAFETY: verified NEON and channel bounds, rows supplies full blocks.
             unsafe { neon(c, p, b) }
         });
     }
     #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("avx512bw") && is_x86_feature_detected!("avx512f") {
-        return rows(c, src, dims, start, dst, |c, p, b| {
+        return rows::<T>(c, sx, src, dims, start, dst, |c, p, b| {
             // SAFETY: verified ISA and channel bounds, rows supplies full blocks.
             unsafe { avx512(c, p, b) }
         });
@@ -84,21 +115,28 @@ pub(crate) fn depthwise(c: &Depthwise, src: &[u8], dims: &[usize], start: usize,
     #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("avx2") {
         // SAFETY: runtime dispatch verified AVX2. All memory accesses are checked.
-        return unsafe { avx2(c, src, dims, start, dst) };
+        return unsafe { avx2::<T>(c, sx, src, dims, start, dst) };
     }
-    rows(c, src, dims, start, dst, portable)
+    rows::<T>(c, sx, src, dims, start, dst, portable)
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-fn avx2(c: &Depthwise, src: &[u8], dims: &[usize], start: usize, dst: &mut [u8]) {
-    rows(c, src, dims, start, dst, portable)
+fn avx2<const T: usize>(
+    c: &Depthwise,
+    sx: usize,
+    src: &[u8],
+    dims: &[usize],
+    start: usize,
+    dst: &mut [u8],
+) {
+    rows::<T>(c, sx, src, dims, start, dst, portable)
 }
 
 #[inline(always)]
-fn portable(c: &Depthwise, pixels: &[&[u8]; 9], blocks: &mut [[u8; 16]]) {
+fn portable<const T: usize>(c: &Depthwise, pixels: &[&[u8]; T], blocks: &mut [[u8; 16]]) {
     for (j, row) in blocks.iter_mut().enumerate() {
-        block::<16>(c, j * 16, pixels, row);
+        block::<16, T>(c, j * 16, pixels, row);
     }
 }
 
@@ -106,7 +144,7 @@ fn portable(c: &Depthwise, pixels: &[&[u8]; 9], blocks: &mut [[u8; 16]]) {
 // For tap t the weights contain channels bytes, as does each non-empty pixel.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512f,avx512bw")]
-unsafe fn avx512(c: &Depthwise, pixels: &[&[u8]; 9], blocks: &mut [[u8; 16]]) {
+unsafe fn avx512<const T: usize>(c: &Depthwise, pixels: &[&[u8]; T], blocks: &mut [[u8; 16]]) {
     use std::arch::x86_64::*;
     let input = _mm512_set1_epi32(c.input_zero as i32);
     let zero = _mm512_set1_epi32(c.zero as i32);
@@ -143,7 +181,7 @@ unsafe fn avx512(c: &Depthwise, pixels: &[&[u8]; 9], blocks: &mut [[u8; 16]]) {
 // SAFETY: same complete-block contract as the AVX-512 kernel.
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
-unsafe fn neon(c: &Depthwise, pixels: &[&[u8]; 9], blocks: &mut [[u8; 16]]) {
+unsafe fn neon<const T: usize>(c: &Depthwise, pixels: &[&[u8]; T], blocks: &mut [[u8; 16]]) {
     use core::arch::aarch64::*;
     let z = vdup_n_u8(c.input_zero);
     let zero = vdupq_n_s32(c.zero as i32);
@@ -196,7 +234,7 @@ fn image_edges_and_channel_tails_use_real_zero() {
         x[2 * 19 + 18] = 138;
         let mut y = vec![0; 3usize.div_ceil(stride) * 5usize.div_ceil(stride) * 19];
         for (i, part) in y.chunks_mut(2 * 19).enumerate() {
-            depthwise(&c, &x, &[1, 3, 5, 19], 2 * i, part);
+            depthwise(&c, c.stride, &x, &[1, 3, 5, 19], 2 * i, part);
         }
         assert_eq!(y[0], 98);
         let mid = 2 / stride * 19;
@@ -224,11 +262,52 @@ fn all_block_sizes_preserve_signed_products_at_borders() {
             let dims = [1, 13, 7, channels];
             let mut actual = vec![0; 13usize.div_ceil(stride) * 7usize.div_ceil(stride) * channels];
             let mut expected = actual.clone();
-            rows(&c, &x, &dims, 0, &mut expected, portable);
+            rows::<9>(&c, c.stride, &x, &dims, 0, &mut expected, portable);
             for (i, p) in actual.chunks_mut(5 * channels).enumerate() {
-                depthwise(&c, &x, &dims, i * 5, p);
+                depthwise(&c, c.stride, &x, &dims, i * 5, p);
             }
             assert_eq!(actual, expected);
+        }
+    }
+}
+#[test]
+fn rectangular_windows_and_vertical_downsampling_use_the_correct_coordinates() {
+    let n = 19;
+    let x: Vec<u8> = (0..5 * 4 * n).map(|i| (i / n + 1) as u8).collect();
+    for (height, width, stride, tap, expected) in [
+        (3, 3, 2, 5, vec![2, 3, 4, 0, 10, 11, 12, 0, 18, 19, 20, 0]),
+        (
+            1,
+            7,
+            1,
+            5,
+            vec![
+                3, 4, 0, 0, 7, 8, 0, 0, 11, 12, 0, 0, 15, 16, 0, 0, 19, 20, 0, 0,
+            ],
+        ),
+        (
+            7,
+            7,
+            1,
+            3,
+            vec![0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8],
+        ),
+    ] {
+        let mut c = Depthwise {
+            stride,
+            input_zero: 0,
+            zero: 0,
+            weights: vec![0; n * height * width],
+            bias: vec![0; n],
+            scale: vec![1.; n],
+        };
+        c.weights[tap * n..(tap + 1) * n].fill(1);
+        let mut out = vec![0; expected.len() * n];
+        for (i, p) in out.chunks_mut(n * 3).enumerate() {
+            depthwise(&c, 1, &x, &[1, 5, 4, n], i * 3, p);
+        }
+        for (row, value) in out.chunks(n).zip(expected) {
+            assert_eq!(row, vec![value; n]);
         }
     }
 }

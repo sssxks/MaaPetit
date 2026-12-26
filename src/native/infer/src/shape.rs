@@ -116,18 +116,28 @@ pub(crate) fn infer(step: &Step, values: &[Shape]) -> Result<Shape> {
             ensure!(rank == 4 && dims[0] == 1, "expected NHWC");
             Shape::new(Byte, vec![1, dims[1] * 2, dims[2] * 2, dims[3]])
         }
-        Depthwise(c) => {
+        Depthwise(c) | SpatialDepthwise { filter: c, .. } => {
             x.expect(Byte)?;
             ensure!(rank == 4 && dims[0] == 1, "expected NHWC");
-            c.validate(dims[3])?;
+            let (taps, sx) = if let SpatialDepthwise {
+                kernel, stride_x, ..
+            } = &step.op
+            {
+                ensure!(
+                    matches!(
+                        (*kernel, c.stride, *stride_x),
+                        ([3, 3], 2, 1) | ([1 | 7, 7], 1, 1)
+                    ),
+                    "invalid depthwise layout"
+                );
+                (kernel[0] * kernel[1], *stride_x)
+            } else {
+                (9, c.stride)
+            };
+            c.validate(dims[3], taps)?;
             Shape::new(
                 Byte,
-                vec![
-                    1,
-                    dims[1].div_ceil(c.stride),
-                    dims[2].div_ceil(c.stride),
-                    dims[3],
-                ],
+                vec![1, dims[1].div_ceil(c.stride), dims[2].div_ceil(sx), dims[3]],
             )
         }
         Distribution(p) => {
