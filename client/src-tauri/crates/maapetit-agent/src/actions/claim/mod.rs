@@ -12,6 +12,8 @@ mod meteor;
 pub(super) mod redeem;
 #[cfg(test)]
 mod replay;
+mod resident;
+pub(super) use resident::Resident;
 #[cfg(windows)]
 mod visit;
 #[cfg(windows)]
@@ -86,7 +88,11 @@ trait Screen {
     }
 
     fn reward_popup(&self) -> Result<bool> {
-        Ok(self.contains(
+        Ok(self.reward_prompt()? || self.reward_title()?)
+    }
+
+    fn reward_prompt(&self) -> Result<bool> {
+        self.contains(
             [420, 560, 440, 150],
             &[
                 "点击屏幕继续",
@@ -100,7 +106,11 @@ trait Screen {
                 "画面をクリックして続行",
                 "空白部分をクリック",
             ],
-        )? || self.contains(
+        )
+    }
+
+    fn reward_title(&self) -> Result<bool> {
+        self.contains(
             [480, 110, 320, 95],
             &[
                 "获得物品",
@@ -110,7 +120,7 @@ trait Screen {
                 "獲得アイテム",
                 "アイテム獲得",
             ],
-        )?)
+        )
     }
 
     fn hud(&self) -> Result<bool> {
