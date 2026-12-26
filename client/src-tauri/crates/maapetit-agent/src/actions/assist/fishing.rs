@@ -11,10 +11,10 @@ use super::super::{
     vision::Frame,
 };
 
-pub(super) struct Rod(Vec<Binary>);
+pub(in crate::actions) struct Rod(Vec<Binary>);
 
 impl Rod {
-    pub(super) fn load() -> Option<Self> {
+    pub(in crate::actions) fn load() -> Option<Self> {
         let image = image::open("resource/image/fishing/rod_action_icon.png")
             .ok()?
             .into_luma8();
@@ -37,7 +37,10 @@ impl Rod {
         )
     }
 
-    pub(super) fn matches(&self, bgr: &[u8], x0: usize, width: usize) -> bool {
+    pub(in crate::actions) fn matches(&self, bgr: &[u8], x0: usize, width: usize) -> bool {
+        if bgr.len() != 1280 * 720 * 3 || width == 0 || x0.saturating_add(width) > 1280 {
+            return false;
+        }
         for floor in [195, 225] {
             let patch = Binary::new(width, 114, |x, y| {
                 let offset = ((598 + y) * 1280 + x0 + x) * 3;
@@ -52,7 +55,7 @@ impl Rod {
         false
     }
 
-    pub(super) fn hooked(&self, frame: &Frame<'_>) -> bool {
+    pub(in crate::actions) fn hooked(&self, frame: &Frame<'_>) -> bool {
         let pixels = frame.bgr();
         DesktopFishing::new(pixels).is_some_and(|view| view.bite())
             && self.matches(pixels, 1176, 90)
@@ -60,7 +63,7 @@ impl Rod {
     }
 }
 
-pub(super) fn tab(frame: &Frame<'_>) -> bool {
+pub(in crate::actions) fn tab(frame: &Frame<'_>) -> bool {
     frame
         .find_template("fishing/tool_tab.png", [1160, 535, 110, 95], 0.75)
         .is_some()

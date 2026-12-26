@@ -1,7 +1,7 @@
 mod catch;
 mod dialogue;
 mod fertilizer;
-mod fishing;
+pub(super) mod fishing;
 mod food;
 mod jump;
 mod pickup;
@@ -14,8 +14,9 @@ use serde::Deserialize;
 use std::time::{Duration, Instant};
 
 use super::{color_template as template, input, key, message};
+pub(super) use food::exhaustion;
 
-fn left_pressed() -> bool {
+pub(super) fn left_pressed() -> bool {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
     // SAFETY: Read the state of a valid mouse virtual key.
     unsafe { GetAsyncKeyState(VK_LBUTTON.0.into()) < 0 }

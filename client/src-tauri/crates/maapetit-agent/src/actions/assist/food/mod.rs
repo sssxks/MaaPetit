@@ -117,6 +117,25 @@ fn clear(frame: &Frame<'_>) -> bool {
     })
 }
 
+fn load() -> Result<(Hud, Prompts), &'static str> {
+    let rod = Rod::load().ok_or("无法读取鱼竿模板。")?;
+    let hud = Hud::load(Path::new("resource/image"), rod).ok_or("无法读取食物快捷栏模板。")?;
+    let prompt = Prompts::load(true, true).ok_or("无法读取捕捉提示图标。")?;
+    Ok((hud, prompt))
+}
+
+/// One observation only. The task owns confirmation, input and cooldown.
+pub(in crate::actions) fn exhaustion() -> Result<impl FnMut(&Frame<'_>) -> bool, &'static str> {
+    let (hud, prompt) = load()?;
+    Ok(move |frame: &Frame<'_>| {
+        (frame.width(), frame.height()) == (1280, 720)
+            && hands_free()
+            && hud.inspect(frame.bgr()) == Some(0)
+            && !prompt.visible(frame.bgr())
+            && clear(frame)
+    })
+}
+
 struct Watcher {
     hud: Hud,
     prompt: Prompts,
@@ -130,13 +149,13 @@ impl Food {
         if !enabled {
             return Ok(Self(None));
         }
-        let rod = Rod::load().ok_or("无法读取鱼竿模板。")?;
+        let (hud, prompt) = load()?;
         let key = key::resolve(context, "food")
             .filter(|v| *v == Binding::Key(b'Z'))
             .ok_or("自动吃食物需要 Z 快捷键。")?;
         Ok(Self(Some(Watcher {
-            hud: Hud::load(Path::new("resource/image"), rod).ok_or("无法读取食物快捷栏模板。")?,
-            prompt: Prompts::load(true, true).ok_or("无法读取捕捉提示图标。")?,
+            hud,
+            prompt,
             key,
             cycle: Cycle::default(),
         })))
