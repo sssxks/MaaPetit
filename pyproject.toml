@@ -70,4 +70,5 @@ cache-keys = [
     {file = "Cargo.toml"},
     {file = "src/native/**/Cargo.toml"},
     {file = "src/native/**/*.rs"},
+    {file = "src/native/task/src/fish.txt"},
 ]

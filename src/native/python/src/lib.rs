@@ -9,6 +9,7 @@ mod inference;
 mod placement;
 mod plan;
 mod recast;
+mod species;
 mod vision;
 
 use petit_flower::{Point, Shape};
@@ -93,6 +94,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     vision::register(m)?;
     plan::register(m)?;
     recast::register(m)?;
+    species::register(m)?;
     placement::register(m)?;
     m.add_function(wrap_pyfunction!(corner_indices, m)?)?;
     m.add_function(wrap_pyfunction!(align_to_corners, m)?)?;
