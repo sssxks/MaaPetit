@@ -16,6 +16,10 @@ int32_t maapetit_coastal_aligned_v1(double rx, double ry, const double *fish, ui
 int32_t maapetit_coastal_observe_v1(const uint8_t *bgra, uint32_t len);
 /* Also reports PETIT_LINE_OUT for patrol recovery. */
 int32_t maapetit_coastal_observe_v2(const uint8_t *bgra, uint32_t len);
+/* Copy a packed 1280x576 RGBA plane to disjoint BGRA storage. Byte lengths.
+ * 0 on success, 1 if Bitmap unpremultiplication is needed, -1 on bad buffers. */
+int32_t maapetit_coastal_rgba_v1(const uint8_t *rgba, uint32_t len,
+                                  uint8_t *bgra, uint32_t capacity);
 /* Non-overlapping BGRA buffers of 1280x576 and 1280x720 pixels, lengths in
  * bytes. Returns 0 on success and -1 for invalid dimensions or null buffers. */
 int32_t maapetit_coastal_view_v1(const uint8_t *bgra, uint32_t len,

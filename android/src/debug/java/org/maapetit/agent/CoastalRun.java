@@ -230,6 +230,8 @@ public final class CoastalRun extends Instrumentation {
 
     private void configureCapture(TouchGame game, String mode) {
         String source = args.getString("capture", "benchmark".equals(mode) ? "ui" : "auto");
+        if (args.containsKey("pixels") && !("benchmark".equals(mode) && "mirror".equals(source)))
+            throw new IllegalArgumentException("Pixel comparison requires the mirror benchmark");
         boolean automatic = "auto".equals(source);
         if (!automatic && !"ui".equals(source) && !"mirror".equals(source))
             throw new IllegalArgumentException("Expected auto, ui or mirror capture");
@@ -237,7 +239,13 @@ public final class CoastalRun extends Instrumentation {
             if (android.os.Build.VERSION.SDK_INT >= 29) {
                 game.requireGame();
                 try {
-                    game.mirror(getTargetContext());
+                    var pixels = switch (args.getString("pixels", "direct")) {
+                        case "direct" -> MirrorCapture.Pixels.DIRECT;
+                        case "bitmap" -> MirrorCapture.Pixels.BITMAP;
+                        case "verify" -> MirrorCapture.Pixels.VERIFY;
+                        default -> throw new IllegalArgumentException("Expected direct, bitmap or verify pixels");
+                    };
+                    game.mirror(getTargetContext(), pixels);
                 } catch (MirrorCapture.Unavailable unsupported) {
                     if (!automatic) throw unsupported;
                     Log.w("MaaPetit", "Mirror unavailable, using UiAutomation", unsupported);

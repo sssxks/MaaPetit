@@ -47,8 +47,8 @@ final class TouchGame extends CastSession {
     private MirrorCapture mirror;
 
     @androidx.annotation.RequiresApi(29)
-    void mirror(android.content.Context context) {
-        mirror = new MirrorCapture(context, ui);
+    void mirror(android.content.Context context, MirrorCapture.Pixels pixels) {
+        mirror = new MirrorCapture(context, ui, pixels);
         try {
             // Probe the format and first delivery before any input is possible.
             frame();
@@ -67,19 +67,34 @@ final class TouchGame extends CastSession {
 
     Capture timing() { return timing; }
 
-    @Override Bitmap capture() {
+    void readScan(CoastalCore core) {
+        if (android.os.Build.VERSION.SDK_INT < 29 || mirror == null) {
+            core.read(frame());
+            return;
+        }
+        try (var frame = takeMirror()) {
+            mirror.read(frame.image(), core);
+        }
+    }
+
+    @androidx.annotation.RequiresApi(29)
+    private MirrorCapture.Frame takeMirror() {
         long start = SystemClock.elapsedRealtimeNanos();
         requireGame();
         long checked = SystemClock.elapsedRealtimeNanos();
+        var frame = mirror.take();
+        long acquired = SystemClock.elapsedRealtimeNanos();
+        timing = new Capture(start, checked, acquired, acquired, acquired, frame.delivered());
+        return frame;
+    }
+
+    @Override Bitmap capture() {
         if (android.os.Build.VERSION.SDK_INT >= 29 && mirror != null) {
-            try (var frame = mirror.take()) {
-                long acquired = SystemClock.elapsedRealtimeNanos();
-                Bitmap bitmap = mirror.bitmap(frame.image());
-                timing = new Capture(start, checked, acquired, acquired,
-                        SystemClock.elapsedRealtimeNanos(), frame.delivered());
-                return bitmap;
-            }
+            try (var frame = takeMirror()) { return mirror.bitmap(frame.image()); }
         }
+        long start = SystemClock.elapsedRealtimeNanos();
+        requireGame();
+        long checked = SystemClock.elapsedRealtimeNanos();
         Bitmap image = ui.takeScreenshot();
         long acquired = SystemClock.elapsedRealtimeNanos();
         if (image == null) throw new IllegalStateException("截图失败");

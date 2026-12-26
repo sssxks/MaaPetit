@@ -10,6 +10,7 @@ import java.nio.ByteOrder;
 final class CoastalCore {
     interface Agent extends Library {
         void maapetit_rod_button_v1(int[] point);
+        int maapetit_coastal_rgba_v1(Pointer plane, int length, int[] bgra, int capacity);
         int maapetit_coastal_observe_v2(int[] bgra, int length);
         int maapetit_coastal_view_v1(int[] bgra, int length, int[] view, int capacity);
         int maapetit_coastal_aligned_v1(double rx, double ry, double[] fish, int count);
@@ -36,6 +37,14 @@ final class CoastalCore {
             throw new IllegalArgumentException("Expected 1280x576 little-endian ARGB pixels");
         }
         frame.getPixels(pixels, 0, 1280, 0, 0, 1280, 576);
+    }
+
+    boolean readOpaque(java.nio.ByteBuffer plane) {
+        if (!plane.isDirect() || ByteOrder.nativeOrder() != ByteOrder.LITTLE_ENDIAN) return false;
+        int size = pixels.length * Integer.BYTES;
+        if (plane.remaining() < size) return false;
+        return AGENT.maapetit_coastal_rgba_v1(Native.getDirectBufferPointer(plane.slice()),
+                size, pixels, size) == 0;
     }
 
     int hud() {

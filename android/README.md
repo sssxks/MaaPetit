@@ -208,4 +208,6 @@ adb shell am instrument -w -e mode benchmark -e frames 60 -e threads 3 -e captur
 
 每行 bench 后前 12 列单位为微秒，顺序为前台检查、系统截图、缩放、软件位图转换、像素读取、HUD、海岸分割含视口转换、鱼影、相邻结果间隔、请求截图至结果、画面交付至结果、读完像素至开始处理。末列为相邻结果之间的应用进程 CPU 毫秒数，累计后除以对应墙钟时间可估算平均占用核数。吞吐使用总帧数除以相邻结果间隔之和。镜像用 ImageReader 收到画面的时间，普通截图用截图 API 返回时间。两者都晚于游戏渲染，不能据此推算精确的游戏画面年龄。
 
+使用 `-e capture mirror` 时，巡逻直接把不透明的 RGBA 镜像帧复制到 Rust 使用的 BGRA 缓冲区。透明帧仍经过 Bitmap 处理。仅在只读 benchmark 中可以用 `-e pixels bitmap` 对照，或 `-e pixels verify` 在同一帧逐像素比对两条路径。逐像素比对会显著改变耗时，应另跑不比对的基准。比较读图耗时时，合计从获得镜像到读完像素的所有阶段。
+
 overlap 控制应用层双缓冲，基准中最多预取一帧。Perfetto 开启 linux.ftrace 的 sched/sched_switch，atrace_apps 选择 org.maapetit.flower.preview。对照 MaaPetit.capture、MaaPetit.scan、MaaPetit.fish、MaaPetit.segment 和 MaaPetit.dispatch 切片及线程状态，区分运行、就绪等待和睡眠时间。重叠时切片不能直接相加。

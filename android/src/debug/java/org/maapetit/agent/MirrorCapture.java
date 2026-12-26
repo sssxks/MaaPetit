@@ -24,6 +24,9 @@ final class MirrorCapture implements AutoCloseable {
     }
 
     private static final int WIDTH = 1280, HEIGHT = 576;
+    enum Pixels { DIRECT, BITMAP, VERIFY }
+    private final Pixels copy;
+    private final CoastalCore reference;
     private final ImageReader reader;
     private final VirtualDisplay mirror;
     private final Display source;
@@ -34,7 +37,9 @@ final class MirrorCapture implements AutoCloseable {
     private boolean closed;
     private Bitmap scratch;
 
-    MirrorCapture(Context context, UiAutomation ui) {
+    MirrorCapture(Context context, UiAutomation ui, Pixels copy) {
+        this.copy = copy;
+        reference = copy == Pixels.VERIFY ? new CoastalCore() : null;
         var manager = context.getSystemService(DisplayManager.class);
         source = manager.getDisplay(Display.DEFAULT_DISPLAY);
         checkSize();
@@ -114,10 +119,26 @@ final class MirrorCapture implements AutoCloseable {
         return result;
     }
 
-    Bitmap bitmap(Image image) {
+    private static Image.Plane pixels(Image image) {
         var plane = image.getPlanes()[0];
         if (plane.getRowStride() != WIDTH * 4 || plane.getPixelStride() != 4)
             throw new Unavailable("不支持的镜像像素格式");
+        return plane;
+    }
+
+    void read(Image image, CoastalCore core) {
+        boolean copied = copy != Pixels.BITMAP && core.readOpaque(pixels(image).getBuffer());
+        if (reference != null) {
+            if (!copied) throw new IllegalStateException("No opaque mirror plane");
+            reference.read(bitmap(image));
+            if (!java.util.Arrays.equals(core.pixels(), reference.pixels()))
+                throw new IllegalStateException("Mirror pixels differ from bitmap");
+        }
+        if (!copied) core.read(bitmap(image));
+    }
+
+    Bitmap bitmap(Image image) {
+        var plane = pixels(image);
         if (scratch == null) scratch = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888);
         scratch.copyPixelsFromBuffer(plane.getBuffer());
         return scratch;

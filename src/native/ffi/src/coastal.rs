@@ -95,6 +95,42 @@ pub unsafe extern "C" fn maapetit_coastal_drag_v1(
     }
 }
 
+/// Copy the opaque Android mirror plane in one pass. Bitmap.getPixels also
+/// unpremultiplies translucent pixels, so ask the caller to use it in that case.
+///
+/// # Safety
+/// The tightly packed input and output must be disjoint and valid for the
+/// specified lengths. The caller owns the output exclusively during this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_coastal_rgba_v1(
+    data: *const u8,
+    len: u32,
+    dst: *mut u8,
+    capacity: u32,
+) -> i32 {
+    if data.is_null() || dst.is_null() || len != 1280 * 576 * 4 || capacity != len {
+        return -1;
+    }
+    // SAFETY: the caller provides disjoint byte buffers of these checked sizes.
+    let (rgba, bgra) = unsafe {
+        (
+            slice::from_raw_parts(data, len as usize),
+            slice::from_raw_parts_mut(dst, capacity as usize),
+        )
+    };
+    let mut opacity = 255;
+    for (&[r, g, b, a], pixel) in rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(bgra.as_chunks_mut::<4>().0)
+    {
+        *pixel = [b, g, r, a];
+        opacity &= a;
+    }
+    i32::from(opacity != 255)
+}
+
 /// # Safety
 /// The input must be readable, the output writable and the two buffers disjoint
 /// for the specified lengths. No other thread may access output during this call.
