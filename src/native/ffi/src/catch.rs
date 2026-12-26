@@ -46,11 +46,17 @@ pub unsafe extern "C" fn maapetit_catch_bounds_v1(
     count: u32,
     out: *mut i32,
 ) -> i32 {
-    if band.is_null() || count as usize != petit_hud::BAND_LEN || out.is_null() {
+    if band.is_null()
+        || !matches!(
+            count as usize,
+            petit_hud::BAND_LEN | petit_hud::WIDE_BAND_LEN
+        )
+        || out.is_null()
+    {
         return -1;
     }
     // SAFETY: caller guarantees a readable band of the checked length.
-    let pixels = unsafe { slice::from_raw_parts(band, petit_hud::BAND_LEN) };
+    let pixels = unsafe { slice::from_raw_parts(band, count as usize) };
     match catch_unwind(|| petit_hud::catch_bounds(pixels)) {
         Ok(Some(rect)) => {
             // SAFETY: out points to four writable coordinates.
@@ -99,7 +105,7 @@ pub unsafe extern "C" fn maapetit_catch_vote_v1(
         || !scores.is_aligned()
         || count as usize > isize::MAX as usize / size_of::<f32>()
         || !count.is_multiple_of(classes)
-        || !(1..=240).contains(&width)
+        || !(1..=petit_hud::TOAST_WIDTH).contains(&(width as usize))
     {
         return -1;
     }

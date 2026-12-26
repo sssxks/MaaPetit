@@ -23,7 +23,8 @@ import java.util.Collections;
 
 /** Reads a vertical stack of left-hand catch notifications from one catch. */
 public final class CatchReader implements AutoCloseable {
-    private static final int WIDTH = 240, ROW = 90;
+    static final int WIDTH = 416;
+    private static final int ROW = 90;
     private static final int OCR_HEIGHT = 48, MAX_WIDTH = WIDTH * 2;
     private final OrtSession session;
     private final String inputName;
@@ -75,14 +76,16 @@ public final class CatchReader implements AutoCloseable {
     /** Each row votes at most once. Reject conflicting confirmations and isolated hits. */
     public synchronized String read(Bitmap sheet) throws OrtException {
         if (closed) throw new IllegalStateException("CatchReader closed");
-        if (sheet.getWidth() != WIDTH || sheet.getHeight() % ROW != 0)
-            throw new IllegalArgumentException("Expected stacked 240x90 toast crops");
+        int width = sheet.getWidth();
+        if ((width != WIDTH && width != 240) || sheet.getHeight() % ROW != 0)
+            throw new IllegalArgumentException("Expected stacked 416x90 or legacy 240x90 toast crops");
+        if (width < WIDTH) java.util.Arrays.fill(band, 0);
         API.maapetit_catch_reset_v1(reader);
         for (int top = 0; top < sheet.getHeight(); top += ROW) {
-            sheet.getPixels(band, 0, WIDTH, 0, top + 44, WIDTH, 17);
+            sheet.getPixels(band, 0, WIDTH, 0, top + 44, width, 17);
             int found = API.maapetit_catch_bounds_v1(band, band.length, bounds);
             if (found < 0) throw new IllegalStateException("Invalid toast band");
-            if (found == 0) continue;
+            if (found == 0 || bounds[2] > width) continue;
             source.set(bounds[0], top + bounds[1], bounds[2], top + bounds[3]);
             if (vote(sheet)) return null;
         }

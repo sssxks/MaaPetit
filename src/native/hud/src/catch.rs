@@ -6,21 +6,24 @@ use std::{
 };
 
 pub const BAND_LEN: usize = 240 * 17;
+pub const TOAST_WIDTH: usize = 416;
+pub const WIDE_BAND_LEN: usize = TOAST_WIDTH * 17;
 const PADDING: usize = 5;
 
-/// Find the rightmost text run in the 240×17 ARGB band starting at row 44.
-/// Return exclusive crop bounds relative to the 240×90 toast.
+/// Locate the name in the ARGB band at rows 44..61 of a toast.
+/// Wide crops include English word gaps (6–9 px) and a wider gap to the badge.
 pub fn bounds(band: &[u32]) -> Option<[i32; 4]> {
-    const WIDTH: usize = 240;
-    if band.len() != BAND_LEN {
-        return None;
-    }
+    let (width, gap) = match band.len() {
+        BAND_LEN => (240, 6),
+        WIDE_BAND_LEN => (TOAST_WIDTH, 11),
+        _ => return None,
+    };
     let mut right = 0;
     let mut left = 0;
-    for x in (0..WIDTH).rev() {
+    for x in (0..width).rev() {
         let white = band[x..]
             .iter()
-            .step_by(WIDTH)
+            .step_by(width)
             .filter(|&&p| (p >> 16 & 255) > 170 && (p >> 8 & 255) > 170 && (p & 255) > 170)
             .take(2)
             .count();
@@ -29,9 +32,11 @@ pub fn bounds(band: &[u32]) -> Option<[i32; 4]> {
                 right = x + 1;
             }
             left = x;
-        } else if right != 0 && left - x >= 6 {
-            if right - left >= 24 {
-                return (left >= PADDING && right <= WIDTH - PADDING)
+        } else if right != 0 && left - x >= gap {
+            // The label slides in from the left and settles near x=72 or 94.
+            // Ignore unrelated highlights further to the right in a wide band.
+            if right - left >= 24 && (band.len() == BAND_LEN || left <= 108) {
+                return (left >= PADDING && right <= width - PADDING)
                     .then(|| [(left - PADDING) as i32, 40, (right + PADDING) as i32, 64]);
             }
             right = 0;
@@ -211,6 +216,21 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wide_crop_keeps_words_together_and_excludes_badge_and_background() {
+        let mut band = [0; WIDE_BAND_LEN];
+        for x in (24..57)
+            .chain(71..129)
+            .chain(136..218)
+            .chain(226..281)
+            .chain(326..390)
+        {
+            band[x] = 0xffffff;
+            band[x + TOAST_WIDTH] = 0xffffff;
+        }
+        assert_eq!(bounds(&band), Some([66, 40, 286, 64]));
+    }
 
     #[test]
     fn bridges_five_columns_skips_noise_and_rejects_clipping() {

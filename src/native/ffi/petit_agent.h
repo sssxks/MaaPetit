@@ -50,7 +50,10 @@ int32_t maapetit_fish_boxes_v1(const float *input, uint32_t len, float *out, uin
 /* States and labels: 0 unknown/none, 1 miss, 2 hit/solid, 3 red. */
 int32_t maapetit_reticle_decide_v1(int32_t state, int32_t label, double confidence);
 
-/* Reader copies UTF-8 assets. Reset before each sheet, then vote once per
+/* Reader copies UTF-8 assets. Each names row starts with the canonical name,
+ * followed by optional tab-separated English aliases. The ARGB band covers
+ * rows 44..61 (exclusive) of a 416x90 toast, or 240x90 for legacy recordings.
+ * Reset before each sheet, then vote once per
  * readable row using the OCR tensor and source crop width including padding.
  * The result is borrowed UTF-8 (or null) and must be copied before mutation. */
 typedef struct petit_catch_reader petit_catch_reader;

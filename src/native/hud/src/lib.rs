@@ -12,7 +12,9 @@ mod tensor;
 mod viewport;
 
 pub use aim::{Center, ROD_BUTTON, aligned, drag};
-pub use catch::{BAND_LEN, Reader as CatchReader, bounds as catch_bounds};
+pub use catch::{
+    BAND_LEN, Reader as CatchReader, TOAST_WIDTH, WIDE_BAND_LEN, bounds as catch_bounds,
+};
 pub use detection::{Fish, FishOutput, Label, fish as detect_fish, reticle as classify_reticle};
 pub use fishing::{Observation as FishingObservation, exhausted, observe as observe_fishing};
 pub use flower::{

@@ -9,9 +9,9 @@ import java.io.IOException;
 
 /** Transient crops only. Some fish show the toast without ever showing a reel. */
 final class CatchSheet implements AutoCloseable {
-    private final Bitmap image = Bitmap.createBitmap(240, 18 * 90, Bitmap.Config.ARGB_8888);
+    private final Bitmap image = Bitmap.createBitmap(CatchReader.WIDTH, 18 * 90, Bitmap.Config.ARGB_8888);
     private final Canvas canvas = new Canvas(image);
-    private final Rect source = new Rect(0, 285, 240, 375);
+    private final Rect source = new Rect(0, 285, CatchReader.WIDTH, 375);
     // OCR votes are order-independent. Keep the tail of the reel animation
     // in a ring and reserve a separate region for the ten post-release crops.
     private static final int RECENT = 8;
@@ -38,7 +38,7 @@ final class CatchSheet implements AutoCloseable {
     }
 
     private void write(Bitmap frame, int row) {
-        canvas.drawBitmap(frame, source, new Rect(0, row * 90, 240, (row + 1) * 90), null);
+        canvas.drawBitmap(frame, source, new Rect(0, row * 90, CatchReader.WIDTH, (row + 1) * 90), null);
     }
 
     String read(CatchReader reader) throws ai.onnxruntime.OrtException {
