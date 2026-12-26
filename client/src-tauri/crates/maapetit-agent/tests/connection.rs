@@ -29,7 +29,7 @@ impl Screen {
             for item in fs::read_dir(images.join(folder))? {
                 let item = item?;
                 if item.file_type()?.is_file() {
-                    fs::copy(item.path(), dest.join(item.file_name()))?;
+                    fs::write(dest.join(item.file_name()), fs::read(item.path())?)?;
                 }
             }
         }
@@ -96,7 +96,7 @@ fn runs_desktop_actions() -> Result<(), Box<dyn std::error::Error>> {
         return window::hidden_window(path.into());
     }
     let sdk = PathBuf::from(env::var_os("MAAFW_BINARY_PATH").ok_or("missing MAAFW_BINARY_PATH")?);
-    let data = tempfile::tempdir()?;
+    let data = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR"))?;
     let screen = Screen::fixture(data.path())?;
     #[cfg(windows)]
     winsafe::SetDllDirectory(Some(&sdk.to_string_lossy())).unwrap();
@@ -225,6 +225,17 @@ fn runs_desktop_actions() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     {
         // No bound game window. A configured resident task must wait without sending input.
+        check_stop(
+            &tasker,
+            "MaaPetit_Exploration",
+            r#"{
+            "MaaPetit_Assist_Dialogue":{"custom_action_param":{"value":true}},
+            "MaaPetit_Assist_DialogueChoice":{"custom_action_param":{
+                "mode":"single","skip_npc_menu":true,"blacklist":"店铺、旅程"
+            }},
+            "MaaPetit_Exploration":{"next":["MaaPetit_Daily_Message"]}
+        }"#,
+        )?;
         check_stop(
             &tasker,
             "MaaPetit_Exploration",
