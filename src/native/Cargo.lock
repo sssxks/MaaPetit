@@ -60,6 +60,7 @@ dependencies = [
  "petit-flower",
  "petit-game",
  "petit-hud",
+ "petit-infer",
  "petit-task",
  "pyo3",
 ]

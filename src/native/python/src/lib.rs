@@ -2,6 +2,7 @@ mod desktop_cast;
 mod desktop_navigation;
 mod fishing;
 mod grid;
+mod inference;
 mod placement;
 mod plan;
 mod recast;
@@ -70,6 +71,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("RED_HOLD_S", petit_task::PULSE_MS as f64 / 1000.)?;
     m.add("RED_RELEASE_S", petit_task::RELEASE_MS as f64 / 1000.)?;
     desktop_cast::register(m)?;
+    m.add_class::<inference::CompiledModel>()?;
     m.add_class::<fishing::BiteWait>()?;
     m.add_class::<fishing::FishingReel>()?;
     m.add_class::<fishing::FishingHud>()?;
