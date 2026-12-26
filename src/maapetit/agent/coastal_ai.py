@@ -106,6 +106,29 @@ class PierDetected:
 PierObstacle = PierDetected | PierAbsent
 
 
+class _CompiledModelNet:
+    """Own the compiled session while the caller holds its detector lock."""
+
+    def __init__(self, path: Path, model_id: str, shape: tuple[int, ...]) -> None:
+        from maapetit._native import CompiledModel
+
+        self.model_id = model_id
+        self._session = CompiledModel(path.read_bytes())
+        if tuple(self._session.input_shape) != shape:
+            raise ValueError(f"{path} expects {self._session.input_shape}, detector supplies {shape}")
+        self._shape = tuple(self._session.output_shape)
+        self._cold = ColdOnce()
+
+    def run(self, blob: Frame) -> Frame:
+        def forward() -> Frame:
+            # Postprocessing can outlive the detector lock. Do not share this array.
+            output = np.empty(self._shape, dtype=np.float32)
+            self._session.run(blob, output)
+            return output
+
+        return run_with_metrics(self.model_id, "petit", forward, cold=self._cold.consume())
+
+
 class _Cv2ModelNet:
     """Small adapter that keeps a cv2 net runnable and adds model timing."""
 
@@ -136,7 +159,7 @@ def _model_id_from_path(model_path: Path) -> str:
         return path.stem or "unattributed"
 
 
-_OnnxNet = OrtCtypesSession | _Cv2ModelNet | cv2.dnn.Net
+_OnnxNet = _CompiledModelNet | OrtCtypesSession | _Cv2ModelNet | cv2.dnn.Net
 
 
 def _cpu_threads_for_model(model_id: str) -> int:
@@ -162,9 +185,16 @@ def _load_onnx_net(
     and ~7-11x lower-CPU pure-CPU inference, falling back transparently to `cv2.dnn`
     whenever the shared library is unavailable or initialization fails.
     """
+    model_id = _model_id_from_path(model_path)
+    if model_path.suffix == ".petit":
+        return _CompiledModelNet(model_path, model_id, warmup_shape)
+    compiled = os.environ.get("MAAPETIT_INFER_DIR")
+    if compiled and prefer_ort and not _dml_enabled() and model_path.is_relative_to(RESOURCE / "model"):
+        candidate = Path(compiled) / f"{model_id}.petit"
+        if candidate.is_file():
+            return _CompiledModelNet(candidate, model_id, warmup_shape)
     if not model_path.is_file():
         return None
-    model_id = _model_id_from_path(model_path)
     # Experimental CPU pair. Keep the baseline available for DML and OpenCV.
     candidate_dir = os.environ.get("MAAPETIT_COASTAL_INT8_DIR")
     if (
@@ -199,7 +229,7 @@ def _load_onnx_net(
 
 
 def _infer_net(net: _OnnxNet, blob: Frame) -> Frame:
-    if isinstance(net, (OrtCtypesSession, _Cv2ModelNet)):
+    if isinstance(net, (_CompiledModelNet, OrtCtypesSession, _Cv2ModelNet)):
         return net.run(blob)
     model_id = str(getattr(net, "model_id", "unattributed") or "unattributed")
 
@@ -217,6 +247,8 @@ def _net_ready(net: _OnnxNet | None) -> bool:
 def _net_backend_name(net: _OnnxNet | None) -> str:
     if not _net_ready(net):
         return "none"
+    if isinstance(net, _CompiledModelNet):
+        return "petit"
     if isinstance(net, OrtCtypesSession):
         return "onnxruntime"
     return "opencv_dnn"

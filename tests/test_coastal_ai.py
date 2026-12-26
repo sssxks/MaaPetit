@@ -154,6 +154,29 @@ class _PierRun:
 
 
 class TestCoastalAIHelpers(unittest.TestCase):
+    def test_compiled_cpu_override_cannot_silently_change_backend(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            original = root / "model/fish/model.onnx"
+            original.parent.mkdir(parents=True)
+            original.write_bytes(b"original")
+            compiled = root / "compiled/fish/model.petit"
+            compiled.parent.mkdir(parents=True)
+            compiled.write_bytes(b"damaged")
+            with (
+                patch.dict(os.environ, MAAPETIT_INFER_DIR=str(root / "compiled")),
+                patch.object(ai_mod, "RESOURCE", root),
+                patch.object(ai_mod, "_dml_enabled", return_value=False) as dml,
+                patch.object(ai_mod, "create_ort_session") as create,
+            ):
+                with self.assertRaisesRegex(ValueError, "invalid compiled model"):
+                    ai_mod._load_onnx_net(original, warmup_shape=(1, 3, 384, 640))
+                create.assert_not_called()
+                dml.return_value = True
+                session = ai_mod._load_onnx_net(original, warmup_shape=(1, 3, 384, 640))
+                self.assertIs(session, create.return_value)
+                self.assertEqual(create.call_args.args[0], b"original")
+
     def test_cpu_candidate_can_fall_back_without_passing_int8_to_opencv(self):
         with TemporaryDirectory() as temp:
             original = Path(temp) / "fish_det.onnx"
