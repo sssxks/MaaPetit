@@ -74,6 +74,10 @@ public final class CoastActivity extends Activity {
                 return true;
             });
         }
+        menu.getMenu().add(R.string.food_entry).setOnMenuItemClickListener(item -> {
+            startActivity(new Intent(this, FoodActivity.class));
+            return true;
+        });
         menu.getMenu().add(R.string.flower_entry).setOnMenuItemClickListener(item -> {
             startActivity(new Intent(this, FlowerActivity.class));
             return true;

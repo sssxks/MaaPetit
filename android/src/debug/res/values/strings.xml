@@ -6,6 +6,8 @@
     <string name="interrupted">未收到结果，请检查游戏</string>
     <string name="brand">MaaPetit</string>
     <string name="coastal_title">海岸钓鱼</string>
+    <string name="food_entry">格连料理</string>
+    <string name="food_authorize">请先回到首页连接 Shizuku</string>
     <string name="flower_entry">花田排阵</string>
     <string name="last_run">上次运行</string>
     <string name="coast_hint">装备鱼竿，面朝大海，俯视水面。</string>

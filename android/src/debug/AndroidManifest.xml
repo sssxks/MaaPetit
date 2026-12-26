@@ -8,6 +8,8 @@
             android:authorities="${applicationId}.shizuku"
             android:multiprocess="false" android:enabled="true" android:exported="true"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+        <activity android:name=".FoodActivity" android:exported="false"
+            android:theme="@style/CoastTheme" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".FlowerActivity" android:exported="true">
             <intent-filter tools:node="removeAll" />
         </activity>
