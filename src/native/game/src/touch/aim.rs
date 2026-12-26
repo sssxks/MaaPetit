@@ -19,9 +19,11 @@ struct Drag {
 }
 
 impl Drag {
+    const SETTLED_MS: u64 = 155;
+
     fn visible(&self, since: u64, error: Option<Center>) -> bool {
         // A clipped drag, lost fish or stalled render must never deadlock the rod.
-        if since >= 155 {
+        if since >= Self::SETTLED_MS {
             return true;
         }
         let [dx, dy] = self.response;
@@ -237,7 +239,7 @@ impl Session {
             // previous drag is still settling. Steering needs two votes.
             if first_heading
                 && self.aim.pending.is_some()
-                && since.saturating_sub(age) < 155
+                && since.saturating_sub(age) < Drag::SETTLED_MS
                 && let (Some(heading), Some(offset)) = (frame.heading, error)
                 && low_tail(offset, heading_x(heading))
             {
@@ -460,10 +462,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn check_the_low_trailing_corner_before_an_early_release() {
-        // Two empty casts by the pier and on open sand. The opening zoom
-        // obscured the first fish's heading until the apparent hit.
+    fn first_hit_at_pier() -> (Session, AimFrame<'static>) {
+        // The opening zoom obscured the heading until the apparent hit.
         let mut session = held();
         let first = scene(false, Some([571., 238.]), &[[624., 231.]]);
         assert!(matches!(
@@ -477,6 +477,12 @@ mod tests {
             ring: Some([627., 264.]),
         };
         assert_eq!(session.aim(524, 151, 50, trailing), Some(Input::Delay(0)));
+        (session, trailing)
+    }
+
+    #[test]
+    fn check_the_low_trailing_corner_before_an_early_release() {
+        let (mut session, trailing) = first_hit_at_pier();
         assert!(matches!(
             session.aim(583, 210, 38, trailing),
             Some(Input::Drag(..))
@@ -515,19 +521,7 @@ mod tests {
     #[test]
     fn a_single_heading_cannot_trigger_a_second_drag() {
         for heading in [None, Some(Heading::Left)] {
-            let mut session = held();
-            let first = scene(false, Some([571., 238.]), &[[624., 231.]]);
-            assert!(matches!(
-                session.aim(369, 369, 56, first),
-                Some(Input::Drag(..))
-            ));
-            let trailing = AimFrame {
-                hit: true,
-                heading: Some(Heading::Right),
-                fish: &[[642., 244.]],
-                ring: Some([627., 264.]),
-            };
-            assert_eq!(session.aim(524, 151, 50, trailing), Some(Input::Delay(0)));
+            let (mut session, trailing) = first_hit_at_pier();
             assert_eq!(
                 session.aim(
                     583,
