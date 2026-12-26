@@ -214,7 +214,7 @@ fn distant_coast(mask: &[u8]) -> Option<Coast> {
         }
     }
     let len = (x as f32).hypot(y as f32);
-    (count >= 350 && len > 86. * count as f32).then(|| Coast {
+    (count >= 175 && len > 86. * count as f32).then(|| Coast {
         normal: [x as f32 / len, y as f32 / len],
         distance: (closest as f32).sqrt() / HEIGHT as f32,
         pier_offset: None,
@@ -319,6 +319,15 @@ mod tests {
         let coast = measure(&mask).unwrap();
         assert!(coast.normal[0] < -0.6 && coast.normal[1] < -0.6);
         assert!(coast.distance > 0.5);
+        // After a camera turn a distant sea can shrink to a narrow
+        // horizontal strip, just 200 samples along the top edge.
+        mask.fill(0);
+        for row in &mut mask.as_chunks_mut::<WIDTH>().0[6..14] {
+            row[110..210].fill(1);
+        }
+        let straight = measure(&mask).unwrap();
+        assert!(straight.normal[1] < -0.99 && straight.distance > 0.5);
+        mask.fill(0);
         for row in &mut mask.as_chunks_mut::<WIDTH>().0[6..40] {
             row[30..90].fill(0);
             row[30..40].fill(1);
