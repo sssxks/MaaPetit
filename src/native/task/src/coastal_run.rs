@@ -52,6 +52,9 @@ pub enum End {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gear {
+    /// A transient overlay may hide the selector during a walk.
+    /// Drop the target and wait in place for a clear observation.
+    Obscured,
     Unavailable,
     Ready,
     Exhausted,
@@ -458,6 +461,7 @@ impl Run {
             }
             Intent::LostCoast => self.stop(End::LostCoast),
             Intent::Blocked => self.stop(End::Blocked),
+            Intent::NotReady if gear == Gear::Obscured => Command::Settle,
             Intent::NotReady => self.stop(End::Rod(Action::NotReady)),
         })
     }

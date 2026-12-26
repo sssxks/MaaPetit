@@ -14,6 +14,7 @@ pub struct Session {
     walk_start: Option<(u64, Option<f32>)>,
     stick: Option<[i32; 2]>,
     missing_stick: bool,
+    obscured_since: Option<u64>,
     recovery: Option<(u64, [f32; 2])>,
     press: Option<u64>,
     aim: aim::Aim,
@@ -33,6 +34,7 @@ impl Session {
             walk_start: None,
             stick: None,
             missing_stick: false,
+            obscured_since: None,
             recovery: None,
             press: None,
             aim: aim::Aim::default(),
@@ -185,12 +187,23 @@ impl Session {
         let target = self
             .task
             .select_target(petit_hud::reachable_fish(mask, fish));
-        let gear = if !ready {
-            Gear::Unavailable
-        } else if petit_hud::exhausted(pixels) {
-            Gear::Exhausted
+        let gear = if ready {
+            self.obscured_since = None;
+            if petit_hud::exhausted(pixels) {
+                Gear::Exhausted
+            } else {
+                Gear::Ready
+            }
+        } else if self.approach.is_none()
+            && (self.stick.is_some() || self.obscured_since.is_some())
+            && now.saturating_sub(*self.obscured_since.get_or_insert(now)) < 2400
+        {
+            // Walking past an NPC can cover the rod with a speech bubble.
+            // The first miss releases both pointers. Never extend the grace
+            // period on later misses or grant it at startup.
+            Gear::Obscured
         } else {
-            Gear::Ready
+            Gear::Unavailable
         };
         if self.approach.is_some() {
             self.camera.follow(now, None);
@@ -482,6 +495,32 @@ mod tests {
             step(1200, &[[490., 210.]]),
             Input::Move { tracking: true, .. }
         ));
+    }
+
+    #[test]
+    fn a_chat_bubble_stops_the_walk_and_invalidates_the_pending_fish() {
+        let mut s = Session::continuous(Run::island());
+        let pixels = vec![0; 1280 * 576 * 4];
+        let mut mask = vec![0; 320 * 192];
+        mask[..320 * 84].fill(1);
+        let mut scan = |now, ready, fish: &[[f32; 2]]| {
+            let cmd = s.scan(now, ready, &pixels, &mask, fish).unwrap();
+            s.input(cmd)
+        };
+        let fish = [[663., 240.]];
+        assert!(matches!(scan(0, true, &[]), Input::Move { .. }));
+        assert!(matches!(
+            scan(60, true, &fish),
+            Input::Move { tracking: true, .. }
+        ));
+        assert!(matches!(scan(120, false, &fish), Input::Delay(_)));
+        assert!(matches!(scan(810, false, &fish), Input::Delay(_)));
+        assert!(matches!(scan(920, true, &fish), Input::Delay(_)));
+        assert!(matches!(scan(1000, true, &[]), Input::Delay(_)));
+        assert!(matches!(scan(1050, true, &[]), Input::Move { .. }));
+        assert!(matches!(scan(1100, false, &[]), Input::Delay(_)));
+        assert!(matches!(scan(3480, false, &[]), Input::Delay(_)));
+        assert_eq!(scan(3500, false, &[]), Input::Stop);
     }
 
     #[test]
