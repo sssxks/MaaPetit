@@ -15,6 +15,8 @@ mod key;
 mod message;
 mod movement;
 #[cfg(windows)]
+mod shop;
+#[cfg(windows)]
 pub(crate) mod start_game;
 mod template;
 mod vision;
@@ -44,6 +46,8 @@ pub(super) const ACTIONS: &[(&str, Action)] = &[
     ("maapetit.claim_footprints", claim::footprints),
     ("maapetit.claim_encyclopedia", claim::encyclopedia),
     ("maapetit.claim_bazaar_daily", claim::bazaar),
+    #[cfg(windows)]
+    ("maapetit.shop_item_scan", shop::run),
     #[cfg(windows)]
     ("maapetit.star_visit", claim::star_visit),
     #[cfg(windows)]
