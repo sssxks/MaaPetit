@@ -186,7 +186,7 @@ impl<'a> Builder<'a> {
             ("com.microsoft", "QLinearAdd") => {
                 Op::QuantAdd([p.quant(1)?, p.quant(4)?, p.quant(6)?])
             }
-            ("com.microsoft", "NhwcMaxPool") => {
+            ("", "MaxPool") | ("com.microsoft", "NhwcMaxPool") => {
                 ensure!(
                     n.list("kernel_shape") == Some(&[5, 5])
                         && n.list("pads") == Some(&[2, 2, 2, 2])
@@ -196,7 +196,11 @@ impl<'a> Builder<'a> {
                         && n.string("auto_pad", b"NOTSET") == b"NOTSET",
                     "expected 5x5 same max pool"
                 );
-                Op::MaxPool { size: 5 }
+                if n.domain.is_empty() {
+                    Op::Calibration(Box::new(Reference::MaxPool5))
+                } else {
+                    Op::MaxPool { size: 5 }
+                }
             }
             ("com.microsoft", "QLinearConcat") => {
                 let out = p.quant(0)?;

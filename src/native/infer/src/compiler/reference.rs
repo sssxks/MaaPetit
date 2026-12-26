@@ -60,6 +60,7 @@ impl Params<'_> {
 pub(crate) enum Reference {
     Conv(Filter),
     Clip(f32),
+    MaxPool5,
     Nearest2x,
 }
 
@@ -81,7 +82,7 @@ impl Reference {
                 }
                 vec![1, f.outputs, oh, ow]
             }
-            Self::Clip(_) => input.dims.clone(),
+            Self::Clip(_) | Self::MaxPool5 => input.dims.clone(),
             Self::Nearest2x => vec![1, c, h * 2, w * 2],
         };
         elements(&dims)?;
@@ -97,6 +98,20 @@ impl Reference {
             Self::Clip(max) => {
                 for (v, &a) in y.iter_mut().zip(x) {
                     *v = a.clamp(0., *max);
+                }
+            }
+            Self::MaxPool5 => {
+                let (h, w) = (dims[2], dims[3]);
+                for (src, dst) in x.chunks_exact(h * w).zip(y.chunks_exact_mut(h * w)) {
+                    for (i, out) in dst.iter_mut().enumerate() {
+                        let (r, c) = (i / w, i % w);
+                        let rows = r.saturating_sub(2)..(r + 3).min(h);
+                        let cols = c.saturating_sub(2)..(c + 3).min(w);
+                        *out = rows
+                            .flat_map(|row| &src[row * w + cols.start..row * w + cols.end])
+                            .copied()
+                            .fold(f32::NEG_INFINITY, f32::max);
+                    }
                 }
             }
             Self::Nearest2x => {
@@ -192,5 +207,18 @@ impl Filter {
                 1,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pooling_ignores_padding_even_for_negative_channels() {
+        let x = [-4., -5., -6., -2., -3., 1., 7., 2., 9., 3.];
+        let mut out = [0.; 10];
+        Reference::MaxPool5.run(&x, &[1, 2, 1, 5], &mut out);
+        assert_eq!(out, [-4., -2., -2., -2., -2., 7., 9., 9., 9., 9.]);
     }
 }
