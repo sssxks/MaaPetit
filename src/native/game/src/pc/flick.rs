@@ -4,6 +4,45 @@
 const COUPLING: f64 = 0.5;
 const Y_SHAPE: f64 = -0.55;
 
+// Python's ** 2 uses the platform pow. Strength reduction to x*x can
+// change N_eff or the mass of a rescaled fit across a confidence boundary.
+fn square(x: f64) -> f64 {
+    x.powf(std::hint::black_box(2.0))
+}
+
+// Compensate the rounded squares and sums, then correct the square root.
+// Chaining two rounded hypots shifts the change detector's 3-sigma boundary.
+fn norm<const N: usize>(values: [f64; N]) -> f64 {
+    let max = values.iter().fold(0_f64, |m, v| m.max(v.abs()));
+    if max.is_infinite() {
+        return max;
+    }
+    if values.iter().any(|v| v.is_nan()) {
+        return f64::NAN;
+    }
+    if max == 0. {
+        return 0.;
+    }
+    let exponent = ((max.to_bits() >> 52) as i32 - 1023).clamp(-1022, 1022);
+    let scale = f64::from_bits(((1023 - exponent) as u64) << 52);
+    let mut sum = 0.;
+    let mut error = 0.;
+    for v in values {
+        let x = v * scale;
+        let sq = x * x;
+        let next = sum + sq;
+        error += x.mul_add(x, -sq);
+        error += if sum >= sq {
+            (sum - next) + sq
+        } else {
+            (sq - next) + sum
+        };
+        sum = next;
+    }
+    let root = sum.sqrt();
+    (root + ((-root).mul_add(root, sum) + error) / (2. * root)) / scale
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FlickDirection {
     X,
@@ -30,8 +69,8 @@ impl FlickSample {
             .unwrap_or_else(|| Self::measurement_quality(self.expected, self.sigma))
     }
     pub fn measurement_quality(expected: f64, sigma: f64) -> f64 {
-        let travel = expected * expected;
-        travel / (travel + sigma * sigma)
+        let travel = square(expected);
+        travel / (travel + square(sigma))
     }
 }
 
@@ -55,7 +94,7 @@ impl FlickAxis {
         if self.weight_sq == 0. {
             0.
         } else {
-            self.weight * self.weight / self.weight_sq
+            square(self.weight) / self.weight_sq
         }
     }
 
@@ -89,7 +128,7 @@ impl FlickAxis {
         let (response, leverage) = if self.x_second != 0. {
             (
                 center - self.coupling() * mean,
-                mean * mean / (spread + self.ridge()),
+                square(mean) / (spread + self.ridge()),
             )
         } else {
             // One observation of uniform height variance. Preserve the
@@ -142,12 +181,12 @@ impl FlickAxis {
             noise
         };
         let huber = if residual != 0. && self.effective() >= 2. {
-            let scale = noise.max(self.residual_scale).hypot(uncertainty);
+            let scale = norm([noise.max(self.residual_scale), uncertainty]);
             (1.345 * scale / residual).min(1.)
         } else {
             1.
         };
-        let travel = s.expected * s.expected;
+        let travel = square(s.expected);
         let leverage = travel / (travel + s.frame_span * s.sigma);
         let w = s.quality() * huber * leverage;
         if horizontal {
@@ -206,7 +245,7 @@ impl FlickAxis {
             || self.weight_sq > w
             || !(1. - 1e-10..=n * (1. + 1e-10)).contains(&self.effective())
             || self.azz < 0.
-            || self.az * self.az > w * self.azz * (1. + 1e-12)
+            || square(self.az) > w * self.azz * (1. + 1e-12)
             || self.residual_scale <= 0.
         {
             return false;
@@ -222,15 +261,15 @@ impl FlickAxis {
                 }
             }
             FlickDirection::X => {
-                let spread = self.azz - self.az * self.az / w;
-                let variance = self.x_second - self.b * self.b / w;
+                let spread = self.azz - square(self.az) / w;
+                let variance = self.x_second - square(self.b) / w;
                 let cov = self.bz - self.az * self.b / w;
                 if self.x_second <= 0.
                     || ![spread, variance, cov, self.azz * self.x_second]
                         .into_iter()
                         .all(f64::is_finite)
                     || variance < -1e-12 * self.x_second
-                    || cov * cov > (spread * variance).max(0.) + 1e-12 * self.azz * self.x_second
+                    || square(cov) > (spread * variance).max(0.) + 1e-12 * self.azz * self.x_second
                     || self.predict(0.).0 <= 0.
                 {
                     return false;
@@ -320,7 +359,11 @@ pub struct FlickTrial {
 
 impl FlickTrial {
     pub fn normalized_z(y_norm: f64) -> f64 {
-        0.5 - y_norm.max(0.).min(1.)
+        if y_norm.is_nan() {
+            0.5
+        } else {
+            0.5 - y_norm.clamp(0., 1.)
+        }
     }
     pub fn plan_z(start_y: f64, aim_y: f64, frame_h: f64) -> f64 {
         Self::normalized_z((start_y + aim_y) / (2. * frame_h))
@@ -397,7 +440,7 @@ impl FlickTrial {
                 d,
                 z,
                 expected: m.expected[i] / scale,
-                sigma: 2_f64.hypot(m.speed[i] * dt) / scale,
+                sigma: norm([2., m.speed[i] * dt]) / scale,
                 direct: m.direct,
                 frame_span: m.frame_h / scale,
                 perspective,
@@ -496,11 +539,7 @@ impl FlickChangeDetector {
             return Suspect;
         }
         let q = (measured / pred).ln();
-        let tolerance = 3.
-            * (s.sigma / (s.u as f64).abs())
-                .hypot(err)
-                .hypot(axis.residual_scale)
-            / pred;
+        let tolerance = 3. * norm([s.sigma / (s.u as f64).abs(), err, axis.residual_scale]) / pred;
         if let Some(candidate) = self.candidate {
             let proposed = candidate.predict(z).0;
             if (measured / proposed).ln().abs() <= tolerance {
