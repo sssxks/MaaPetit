@@ -89,3 +89,152 @@ impl HarvestReader {
         )
     }
 }
+use petit_task::harvest::state::{self, Decision, Marks, Recent, Signature, Watcher};
+use pyo3::types::{PyBytes, PyList};
+
+type Input = (Vec<Ocr>, Rect, f64);
+type Mask<'a> = ([usize; 2], &'a [u8]);
+
+#[pyclass(module = "maapetit._native")]
+#[derive(Default)]
+pub(super) struct HarvestWatcher {
+    state: Watcher,
+}
+
+// Session, account and timestamp remain writable by the ledger. Read the
+// original objects only when needed, never keep a second owner history.
+fn recent(record: Bound<'_, PyAny>) -> PyResult<Recent> {
+    Ok(Recent {
+        name: record.getattr("name")?.extract()?,
+        kind: record.getattr("kind")?.extract()?,
+        session: record.getattr("session_id")?.extract()?,
+        marks: Marks {
+            radiant: record.getattr("radiant_marked")?.extract()?,
+            is_new: record.getattr("new_marked")?.extract()?,
+        },
+    })
+}
+
+#[pymethods]
+impl HarvestWatcher {
+    #[new]
+    fn new() -> Self {
+        Self::default()
+    }
+
+    #[classattr]
+    const TOAST_RESET_GRACE: f64 = state::RESET.as_secs_f64();
+    #[classattr]
+    const BOTTOM_REEMIT_GUARD: f64 = state::REEMIT.as_secs_f64();
+    #[classattr]
+    const RECENT_CATCH_WINDOW: f64 = state::RECENT.as_secs_f64();
+    #[classattr]
+    const FISH_SUPPRESS_WINDOW: f64 = state::SUPPRESS;
+    #[classattr]
+    const DIALOGUE_DEDUP_WINDOW: f64 = state::DEDUP;
+
+    #[staticmethod]
+    fn mask<'py>(py: Python<'py>, pixels: &[u8], channels: usize) -> PyResult<Bound<'py, PyBytes>> {
+        let channels = std::num::NonZeroUsize::new(channels)
+            .ok_or_else(|| PyValueError::new_err("empty pixel"))?;
+        Ok(PyBytes::new(py, &state::glyphs(pixels, channels)))
+    }
+
+    fn begin(&mut self, now: f64, records: &Bound<'_, PyList>) -> PyResult<()> {
+        self.state.prune(now);
+        for i in (0..records.len()).rev() {
+            let time = records.get_item(i)?.getattr("ts")?.extract::<f64>()?;
+            if (now - time)
+                .partial_cmp(&Self::RECENT_CATCH_WINDOW)
+                .is_none_or(|o| o.is_gt())
+            {
+                records.del_item(i)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn suppress_fish(&mut self, name: Option<&str>, now: f64) {
+        self.state.suppress(name, now)
+    }
+
+    fn reset_dialogue_sig(&mut self) {
+        self.state.reset_dialogue()
+    }
+
+    fn visible_toast(&mut self, score: f64, now: f64) -> bool {
+        let visible = score.partial_cmp(&0.).is_none_or(|v| v.is_gt());
+        self.state.visible_toast(visible, now);
+        visible
+    }
+
+    fn read_toast(&mut self, flags: [Flags; 2], mask: Option<Mask<'_>>) -> PyResult<bool> {
+        let mask = if let Some((shape, data)) = mask {
+            if shape[0].checked_mul(shape[1]) != Some(data.len()) {
+                return Err(PyValueError::new_err("mask shape mismatch"));
+            }
+            Some(Signature::pack(shape, data.iter().map(|&b| b != 0)))
+        } else {
+            None
+        };
+        Ok(self.state.read_toast(flags.map(slot), mask))
+    }
+
+    fn toast(
+        &mut self,
+        reader: &HarvestReader,
+        input: Input,
+        flags: [Flags; 2],
+        now: f64,
+    ) -> Vec<Reading> {
+        let (data, roi, min) = input;
+        let rows = reader
+            .reader()
+            .rows(&hits(&data), roi, min, flags.map(slot));
+        self.state
+            .accept(rows, now)
+            .into_iter()
+            .map(reading)
+            .collect()
+    }
+
+    fn read_dialogue(&self, signed: bool, changed: bool) -> bool {
+        self.state.read_dialogue(signed, changed)
+    }
+
+    fn dialogue(
+        &mut self,
+        reader: &HarvestReader,
+        input: Input,
+        signed: bool,
+        now: f64,
+        records: &Bound<'_, PyList>,
+    ) -> PyResult<Option<(Reading, Option<usize>)>> {
+        let (data, roi, min) = input;
+        let observation = reader.reader().dialogue_hits(&hits(&data), roi, min);
+        let history = if observation.is_some() {
+            records.iter().map(recent).collect::<PyResult<Vec<_>>>()?
+        } else {
+            vec![]
+        };
+        let decision = self.state.dialogue(signed, observation, now, &history);
+        let (Some(mut o), Some(decision)) = (observation, decision) else {
+            return Ok(None);
+        };
+        match decision {
+            Decision::Record => Ok(Some((reading(o), None))),
+            Decision::Upgrade { index, extra } => {
+                let owner = records.get_item(index)?;
+                if extra.radiant {
+                    owner.setattr("radiant_marked", true)?;
+                }
+                if extra.is_new {
+                    owner.setattr("new_marked", true)?;
+                }
+                o.radiant = extra.radiant;
+                o.is_new = extra.is_new;
+                Ok(Some((reading(o), Some(index))))
+            }
+        }
+    }
+}

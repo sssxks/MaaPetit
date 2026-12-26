@@ -106,6 +106,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     recast::register(m)?;
     m.add_class::<creature::CreatureCatalog>()?;
     m.add_class::<harvest::HarvestReader>()?;
+    m.add_class::<harvest::HarvestWatcher>()?;
     species::register(m)?;
     placement::register(m)?;
     m.add_function(wrap_pyfunction!(corner_indices, m)?)?;
