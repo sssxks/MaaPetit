@@ -153,8 +153,22 @@ pub(super) struct Backpack<'a, 's> {
     pos: usize,
     index: usize,
     pages: usize,
+    previous: Option<Slot>,
 }
 impl<'a, 's> Backpack<'a, 's> {
+    fn clear_previous(&mut self) -> Result {
+        if let Some(s) = self.previous {
+            let frame = self.shop.capture()?;
+            if !frame.shop() || frame.picker() || !frame.marked(s) {
+                return Err("上一格勾选状态已变化");
+            }
+            self.shop.click(s.x + 15, s.y - 22)?;
+            self.shop
+                .until(|f| !f.picker() && !f.marked(s), "未能清空待售列表")?;
+            self.previous = None;
+        }
+        Ok(())
+    }
     pub(super) fn open(
         shop: &'a Shop<'s>,
         request: &'a str,
@@ -170,6 +184,7 @@ impl<'a, 's> Backpack<'a, 's> {
             pos: 0,
             index: 0,
             pages: 1,
+            previous: None,
         })
     }
 }
@@ -179,6 +194,7 @@ impl DishInventory for Backpack<'_, '_> {
     type Error = &'static str;
     fn next_slot(&mut self) -> Result<Option<(usize, Slot)>> {
         while self.pos == self.page.slots.len() {
+            self.clear_previous()?;
             if self.pages >= 30 {
                 return Err("背包翻页次数超限");
             }
@@ -222,9 +238,10 @@ impl DishInventory for Backpack<'_, '_> {
             return Err("背包内容已变化");
         }
         self.shop
-            .inspect_food(index, *slot, &fresh, self.names, target)
+            .inspect_food(index, *slot, &fresh, self.names, target, &mut self.previous)
     }
     fn recover(&mut self, slot: &Slot, _: &&'static str) -> Result<bool> {
+        self.clear_previous()?;
         let f = self.shop.capture()?;
         Ok(f.shop() && f.empty() && !f.marked(*slot))
     }

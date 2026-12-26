@@ -2,6 +2,27 @@
 //! Adapters prove page overlap before yielding the next physical position.
 use std::collections::BTreeSet;
 
+/// Decode the frozen detail frame while the input thread removes the old
+/// checkmark. Keep ownership for recovery until the adapter verifies removal.
+pub fn read_while_releasing<S, T: Send, E: From<&'static str>>(
+    previous: &mut Option<S>,
+    read: impl FnOnce() -> T + Send,
+    release: impl FnOnce(&S) -> Result<(), E>,
+) -> Result<T, E> {
+    let Some(slot) = previous.as_ref() else {
+        return Ok(read());
+    };
+    let (removed, result) = std::thread::scope(|scope| {
+        let job = scope.spawn(read);
+        let removed = release(slot);
+        let result = job.join();
+        (removed, result)
+    });
+    removed?;
+    *previous = None;
+    result.map_err(|_| E::from("读取料理详情已中断"))
+}
+
 pub trait DishInventory {
     type Slot;
     type Dish;
@@ -83,6 +104,26 @@ pub fn scan_inventory<V: DishInventory>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_failure_preserves_the_slot_for_recovery() {
+        let mut previous = Some(7);
+        let result = read_while_releasing(&mut previous, || 42, |_| Err("still checked"));
+        assert_eq!(result, Err("still checked"));
+        assert_eq!(previous, Some(7));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let result = read_while_releasing(
+            &mut previous,
+            move || rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap(),
+            |&s| {
+                tx.send(s).unwrap();
+                Ok::<_, &str>(())
+            },
+        );
+        assert_eq!(result, Ok(7));
+        assert_eq!(previous, None);
+    }
+
     use std::collections::VecDeque;
 
     #[derive(Default)]

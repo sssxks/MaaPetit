@@ -84,18 +84,23 @@ impl<'a> FoodShop<'a> {
             let reader = &mut *self.reader;
             let frame = view(&self.spare);
             let names = self.names;
-            let result = std::thread::scope(|scope| -> Result<_> {
-                let read = scope.spawn(move || label(frame, names, reader));
-                self.screen.tap([x + 12, y - 21])?;
-                if !self.screen.wait(400, |f| {
-                    f.shop() && !f.filter() && !f.selected(prev) && f.selected(slot) && f.details()
-                })? {
-                    return Err("未能从上一格切换到新料理".into());
-                }
-                read.join().map_err(|_| "读取料理详情已中断".to_owned())
-            })?;
-            self.previous = None;
-            result
+            petit_task::read_while_releasing(
+                &mut self.previous,
+                move || label(frame, names, reader),
+                |prev| -> Result<()> {
+                    self.screen.tap([x + 12, y - 21])?;
+                    if !self.screen.wait(400, |f| {
+                        f.shop()
+                            && !f.filter()
+                            && !f.selected(prev)
+                            && f.selected(slot)
+                            && f.details()
+                    })? {
+                        return Err("未能从上一格切换到新料理".into());
+                    }
+                    Ok(())
+                },
+            )?
         } else {
             label(view(&self.screen.frame), self.names, self.reader)
         };

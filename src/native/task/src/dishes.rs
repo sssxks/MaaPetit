@@ -3,7 +3,7 @@
 mod prices;
 pub use prices::{PriceQueue, PriceRead, with_price_queue};
 mod inventory;
-pub use inventory::{DishInventory, DishScan, scan_inventory};
+pub use inventory::{DishInventory, DishScan, read_while_releasing, scan_inventory};
 mod picker;
 pub use picker::{Paging, ServingPage, ServingPicker, scan_servings};
 use std::collections::{BTreeMap, BTreeSet};

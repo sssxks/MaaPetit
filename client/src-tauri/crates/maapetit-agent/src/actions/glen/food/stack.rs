@@ -28,18 +28,7 @@ impl View<'_> {
         (buff, cream > 24 && rim > 60)
     }
     fn bill(&self) -> Option<(usize, u64)> {
-        let mut reader = self.reader.borrow_mut();
-        let count = detail::slider(self.pixels(), &mut reader)?;
-        let mut badges = detail::blobs(self.pixels(), [600, 389, 265, 55], |[h, s, v]| {
-            (15..=32).contains(&h) && s >= 110 && v >= 150
-        })
-        .filter(|&([_, _, w, h], _)| w >= 44 && (22..=39).contains(&h));
-        let ([x, y, w, h], _) = badges.next()?;
-        if badges.next().is_some() {
-            return None;
-        }
-        let total = reader.line(&crop(self.frame.bgr(), [x + 25, y, w - 24, h]))?;
-        Some((count as usize, total.trim().parse().ok()?))
+        read_bill(self.pixels(), &mut self.reader.borrow_mut())
     }
     pub(super) fn panel(&self) -> bool {
         patch(self.pixels(), [578, 250, 7, 74]).all(|p| p.iter().all(|&v| v > 170))
@@ -62,6 +51,19 @@ impl View<'_> {
     }
 }
 
+fn read_bill(pixels: &Pixels, reader: &mut Reader) -> Option<(usize, u64)> {
+    let count = detail::slider(pixels, reader)?;
+    let mut badges = detail::blobs(pixels, [600, 389, 265, 55], |[h, s, v]| {
+        (15..=32).contains(&h) && s >= 110 && v >= 150
+    })
+    .filter(|&([_, _, w, h], _)| w >= 44 && (22..=39).contains(&h));
+    let ([x, y, w, h], _) = badges.next()?;
+    if badges.next().is_some() {
+        return None;
+    }
+    let total = reader.line(&crop(pixels.as_flattened(), [x + 25, y, w - 24, h]))?;
+    Some((count as usize, total.trim().parse().ok()?))
+}
 fn market_refusal(text: &str) -> bool {
     let text = detail::compact(text).replace(['\'', '’'], "");
     (text.contains("todaysgreenmarket") && text.contains("cannotbesold"))
@@ -78,6 +80,7 @@ impl Shop<'_> {
         s: Slot,
         names: &RecipeNames,
         target: Option<&Target>,
+        previous: &mut Option<Slot>,
     ) -> Result<Option<Dish>> {
         let f = self.until(
             |f| f.panel() && f.marked(s) || target.is_none() && !f.marked(s) && f.refused(),
@@ -86,6 +89,26 @@ impl Shop<'_> {
         if !f.marked(s) {
             return Ok(None);
         }
+        let mut bill = {
+            let pixels = f.pixels();
+            let mut reader = self.reader.borrow_mut();
+            let reader = &mut *reader;
+            petit_task::read_while_releasing(
+                previous,
+                move || read_bill(pixels, reader),
+                |&old| -> Result {
+                    if !f.marked(old) {
+                        return Err("上一格勾选状态已变化");
+                    }
+                    self.click(old.x + 15, old.y - 22)?;
+                    self.until(
+                        |v| !v.picker() && v.panel() && !v.marked(old) && v.marked(s),
+                        "未能切换料理",
+                    )?;
+                    Ok(())
+                },
+            )?
+        };
         let title = f.title().ok_or("未读到料理名称")?;
         let Some(name) = names.lookup(&title) else {
             let second = self.capture()?;
@@ -101,7 +124,7 @@ impl Shop<'_> {
             .and_then(petit_hud::dish_stamina)
             .filter(|&v| v > 0)
             .ok_or("未读到料理力气")?;
-        let mut bill = f.bill();
+
         if bill.is_none() {
             self.until(
                 |fresh| {
@@ -153,6 +176,7 @@ impl Shop<'_> {
         before: &View<'_>,
         names: &RecipeNames,
         target: Option<&Target>,
+        previous: &mut Option<Slot>,
     ) -> Result<Option<Dish>> {
         if before.marked(s) || before.picker() {
             return Err("已有勾选或弹窗");
@@ -171,7 +195,7 @@ impl Shop<'_> {
             self.until(|f| !f.toast(), "请等待菜市提示消失")?;
         }
         self.click(s.x, s.y)?;
-        let result = self.read_food(dish, s, names, target);
+        let result = self.read_food(dish, s, names, target, previous);
         if target.is_some_and(|t| t.keep.len() < t.dish.prices.len())
             && matches!(result, Ok(Some(_)))
         {
@@ -179,6 +203,10 @@ impl Shop<'_> {
         }
         let frame = self.capture()?;
         if !frame.picker() && frame.marked(s) && frame.panel() {
+            if target.is_none() && result.is_ok() {
+                *previous = Some(s);
+                return result;
+            }
             self.click(s.x + 15, s.y - 22)?;
             self.until(|f| !f.marked(s) && !f.picker(), "未能取消勾选")?;
         } else if matches!(result, Ok(Some(_))) {
