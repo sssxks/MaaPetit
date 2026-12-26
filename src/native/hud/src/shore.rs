@@ -62,10 +62,39 @@ fn classify(land: f32, sea: f32, pier: f32) -> u8 {
     }
 }
 
+/// Keep the touch detector's argmax and its tie-breaking order.
+pub fn mask(input: &Tensor, out: &mut [u8; AREA]) {
+    open(input, out, classify);
+}
+
+/// Desktop AI requires a softmax probability of at least one half.
+/// A narrow plurality at a sand/pier/water junction is not a shore.
+pub fn desktop_mask(input: &Tensor, out: &mut [u8; AREA]) {
+    open(input, out, |land, sea, pier| {
+        let (label, best, other) = if sea >= pier {
+            (1, sea, pier)
+        } else {
+            (2, pier, sea)
+        };
+        if best < land {
+            return 0;
+        }
+        // If both alternatives contribute at most half the winning
+        // weight, the threshold holds without calculating exponentials.
+        if best - land.max(other) >= std::f32::consts::LN_2
+            || (land - best).exp() + (other - best).exp() <= 1.
+        {
+            label
+        } else {
+            0
+        }
+    });
+}
+
 /// Open sea and pier independently with OpenCV's 3x3 ellipse (a cross).
 /// A surviving center paints its entire cross. These crosses are subsets
 /// of the original class, so different labels can never overwrite each other.
-pub fn mask([land, sea, pier]: &Tensor, out: &mut [u8; AREA]) {
+fn open([land, sea, pier]: &Tensor, out: &mut [u8; AREA], classify: impl Fn(f32, f32, f32) -> u8) {
     let mut rows = [[0_u8; WIDTH]; 3];
     out.fill(0);
     // Keep one row of lookahead. Clip the cross at the image edges.
@@ -246,6 +275,24 @@ mod tests {
         assert_eq!(classify(1., 1., 1.), 0);
         assert_eq!(classify(1., 0., 1.), 0);
         assert_eq!(classify(0., 1., 1.), 1);
+    }
+
+    #[test]
+    fn a_weak_plurality_between_pier_and_sea_is_uncertain_on_desktop() {
+        let mut logits = vec![0.; AREA * 3];
+        let t: &mut Tensor = logits.as_chunks_mut::<AREA>().0.try_into().unwrap();
+        let [_, sea, pier] = t;
+        sea.fill(0.3);
+        pier.fill(0.2);
+        sea[..8 * WIDTH].fill(1.4);
+        pier[12 * WIDTH..15 * WIDTH].fill(0.9);
+        // A stronger pier prediction can pass with a margin smaller
+        // than ln(2) when land is sufficiently unlikely.
+        let mut out = [0; AREA];
+        desktop_mask(t, &mut out);
+        assert_eq!([out[0], out[10 * WIDTH], out[13 * WIDTH]], [1, 0, 2]);
+        mask(t, &mut out);
+        assert_eq!(out[10 * WIDTH], 1);
     }
 
     #[test]

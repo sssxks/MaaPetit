@@ -9,7 +9,7 @@ use petit_hud::{Tensor, AREA};
 
 pub(super) fn coast(logits: &Tensor) -> Vec<u8> {
     let mut mask = vec![0; AREA];
-    petit_hud::shore_mask(
+    petit_hud::desktop_shore_mask(
         logits,
         mask.as_mut_slice()
             .try_into()
