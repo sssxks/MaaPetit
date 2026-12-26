@@ -215,6 +215,9 @@ impl Session {
             ..Default::default()
         };
         let command = self.frame(now, obs, true, since, ring.is_some())?;
+        if command == Command::Release {
+            self.bobber = ring.and_then(petit_hud::Bobber::new);
+        }
         match (command, error) {
             (Command::Adjust, Some(error)) => {
                 self.aim.corrected_tail |= trailing;

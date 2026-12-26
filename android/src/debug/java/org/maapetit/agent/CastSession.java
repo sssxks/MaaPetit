@@ -40,6 +40,7 @@ abstract class CastSession implements AutoCloseable {
 
     boolean held() { return held; }
     long changedAt() { return changedAt; }
+    long downAt() { return downAt; }
 
     void hold() {
         if (held) return;

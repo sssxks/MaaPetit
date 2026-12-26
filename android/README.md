@@ -52,6 +52,14 @@ adb shell am instrument -w -e mode patrol $runner
 
 单竿或巡逻命令加 `-e evidence yes` 会在核对渔获时保存获得提示的局部拼图。每次保存会覆盖上一张。输出出现 `cache/coastal.png` 后，可以用 `adb exec-out run-as org.maapetit.flower.preview cat cache/coastal.png > result.png` 取回，Windows 使用 PowerShell 7.4 或更高版本以保留二进制数据。旧缓存可能在下次成功写入前保留。用 `-e evidence series` 可以将这一轮前 12 次的提示分别保存到 `cache/coastal-1.png` 至 `cache/coastal-12.png`。只取本轮日志中实际出现的文件。默认不存图。
 
+### 测量首次沉漂
+
+在实机环岛巡逻命令中加 `-e contacts yes`。长测可以加 `-e source launcher` 关闭逐帧场景输出，保留每竿统计。此开关不保存图片，也不改变提竿时机。
+
+- `releaseMs` 是从任务开始到实际松手的时间，`aimMs` 从按下算到松手。同行记录当时的准星、鱼影和朝向标志。
+- `firstDipMs` 从松手算到浮漂首次持续下沉的首帧。算法跳过入水水花，确认漂顶稳定后才跟踪。它是碰钩的视觉估计，无法直接测量鱼何时注意到鱼饵。值为 `-1` 表示未能定位，`0` 表示没有观察到明确下沉，统计延迟时应分开报告这两类缺测。
+- `hooked=true` 时，`waitMs` 从松手算到咬钩提示帧交付。`hooked=false` 表示未进入收线，等待时长不能当成咬钩时间。结合后续 `EVIDENCE` 区分咬钩和实际渔获。
+
 ### 排查空竿和移动停顿
 
 仅在需要现场时给巡逻或路线测试加 `-e incidents yes`。下面的环岛测试会操作游戏并消耗体力，体力用尽会使用已装备的快捷食物。只测行走可换成 `-e mode survey -e seconds 180`，去掉 `-e route island`。

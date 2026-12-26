@@ -176,6 +176,12 @@ int32_t maapetit_run_request_v1(const petit_run *run);
 int32_t maapetit_run_frame_v1(petit_run *run, uint64_t now, uint32_t flags,
     uint32_t held, uint64_t since_input_ms, const uint8_t *pixels, uint32_t bytes,
     const uint8_t *mask, uint32_t len, const float *centers, uint32_t count, int32_t out[8]);
+/* Optional BITE diagnostics. Returns the same HUD flags as coastal_observe_v2.
+ * elapsed_ms runs from release completion to frame delivery. first_dip_ms is
+ * -1 without a stable float, 0 while watching, positive on confirmed motion.
+ * Supply non-overlapping BGRA and output buffers. */
+int32_t maapetit_run_bite_hud_v1(petit_run *run, const uint8_t *bgra, uint32_t len,
+    uint64_t elapsed_ms, int32_t *first_dip_ms);
 /* Live AIM while the rod is held. Supply count pairs of model coordinates.
  * age_ms is time from frame delivery. Omit the direction flags unless a
  * single fish is visible. The eight output integers use the frame layout. */

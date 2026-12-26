@@ -17,6 +17,7 @@ pub struct Session {
     recovery: Option<(u64, [f32; 2])>,
     press: Option<u64>,
     aim: aim::Aim,
+    bobber: Option<petit_hud::Bobber>,
     approach: Option<Approach>,
     camera: camera::Camera,
     continuous: bool,
@@ -35,6 +36,7 @@ impl Session {
             recovery: None,
             press: None,
             aim: aim::Aim::default(),
+            bobber: None,
             approach: None,
             camera: camera::Camera::default(),
             continuous: false,
@@ -53,6 +55,13 @@ impl Session {
             Request::Aim if self.approach.is_some() => Request::Scan,
             request => request,
         }
+    }
+
+    /// Optional diagnostics. Observations never change the hook decision.
+    pub fn first_dip(&mut self, pixels: &[u8], elapsed: u64) -> petit_hud::Dip {
+        self.bobber
+            .as_mut()
+            .map_or(petit_hud::Dip::Unlocated, |b| b.observe(pixels, elapsed))
     }
 
     pub fn input(&mut self, command: Command) -> Input {
@@ -130,6 +139,7 @@ impl Session {
         match command {
             Command::Aim => {
                 self.press = Some(now);
+                self.bobber = None;
                 self.aim = aim::Aim::default();
             }
             Command::Adjust | Command::Release | Command::Stop => self.press = None,

@@ -324,14 +324,19 @@ public final class CoastalRun extends Instrumentation {
         NativeRun.Request lastRequest = null;
         int lastFlags = -1;
         boolean timings = "yes".equals(args.getString("timings"));
+        boolean contacts = "yes".equals(args.getString("contacts")) && game instanceof TouchGame;
         boolean traceShore = "yes".equals(args.getString("traceShore"));
         boolean verbose = !"launcher".equals(args.getString("source"));
         long nextMask = 0;
+        long waitMs = 0;
         int samples = 0;
         while (true) {
             var request = task.request();
-            if (trace != null && lastRequest == NativeRun.Request.BITE && request != lastRequest)
-                trace.afterBite(request);
+            if (lastRequest == NativeRun.Request.BITE && request != lastRequest) {
+                if (contacts) report("firstDipMs=" + task.firstDipMs() + " waitMs=" + waitMs
+                        + " hooked=" + (request == NativeRun.Request.REEL));
+                if (trace != null) trace.afterBite(request);
+            }
             if (request == NativeRun.Request.DONE) return task.result(mask != null);
             if (request == NativeRun.Request.EVIDENCE) {
                 String name = readResult(game, sheet, ++samples, timings);
@@ -368,7 +373,14 @@ public final class CoastalRun extends Instrumentation {
                 } else {
                     game.read(core);
                 }
-                flags = core.hud();
+                if (contacts && request == NativeRun.Request.BITE && game instanceof TouchGame live) {
+                    long ageMs = Math.max(0, (SystemClock.elapsedRealtimeNanos()
+                            - live.timing().delivered()) / 1_000_000);
+                    waitMs = Math.max(0, game.now() - game.changedAt() - ageMs);
+                    flags = task.biteHud(core.pixels(), waitMs);
+                } else {
+                    flags = core.hud();
+                }
                 if (timings) hudDone = SystemClock.elapsedRealtimeNanos();
                 // Only a held rod can have a reticle. Keep both fresh fish and
                 // gear checks before injecting the initial press.
@@ -442,6 +454,10 @@ public final class CoastalRun extends Instrumentation {
             android.os.Trace.beginSection("MaaPetit.dispatch");
             try {
                 task.dispatch(input, game, core, scene);
+                if (contacts && request == NativeRun.Request.AIM && input == NativeRun.Input.RELEASE) {
+                    report("releaseMs=" + (game.changedAt() - start) + " aimMs=" + (game.changedAt() - game.downAt())
+                            + " flags=" + flags + " " + scene.json());
+                }
                 if (timings && request == NativeRun.Request.AIM && input != NativeRun.Input.DELAY)
                     report("touch=" + input + " completedMs=" + (game.changedAt() - start)
                             + " commandMs=" + (now - start));

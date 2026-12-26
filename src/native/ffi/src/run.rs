@@ -283,6 +283,45 @@ pub unsafe extern "C" fn maapetit_run_frame_v1(
     0
 }
 
+/// Observe the same frame for both hook cues and optional bobber diagnostics.
+/// Elapsed time starts at the completed release and ends at image delivery.
+///
+/// # Safety
+/// Supply an exclusive live session, a packed 1280×576 BGRA frame and one
+/// writable i32 for the measurement. Buffers must be live and disjoint.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_run_bite_hud_v1(
+    p: *mut Session,
+    data: *const u8,
+    len: u32,
+    elapsed: u64,
+    dip: *mut i32,
+) -> i32 {
+    if p.is_null() || dip.is_null() {
+        return -1;
+    }
+    // SAFETY: the session belongs exclusively to the caller.
+    let session = unsafe { &mut *p };
+    if session.request() != Request::Bite {
+        return -1;
+    }
+    // SAFETY: same buffer contract. This also validates the frame dimensions.
+    let flags = unsafe { crate::coastal::maapetit_coastal_observe_v2(data, len) };
+    if flags < 0 {
+        return -1;
+    }
+    // SAFETY: validated frame length and non-null output above.
+    let frame = unsafe { slice::from_raw_parts(data, len as usize) };
+    let ms = match session.first_dip(frame, elapsed) {
+        petit_hud::Dip::Unlocated => -1,
+        petit_hud::Dip::Watching => 0,
+        petit_hud::Dip::Observed(t) => i32::try_from(t).unwrap_or(-1),
+    };
+    // SAFETY: the caller owns this writable output.
+    unsafe { dip.write(ms) };
+    flags
+}
+
 /// Live held rod only. Age measures elapsed time since image delivery, using
 /// the same milliseconds as the time since the last actual touch event.
 ///
