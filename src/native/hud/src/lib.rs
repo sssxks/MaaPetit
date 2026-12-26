@@ -3,6 +3,7 @@ mod catch;
 mod detection;
 mod fishing;
 mod flower;
+mod food;
 mod heading;
 mod inventory;
 mod line;
@@ -28,6 +29,7 @@ pub use flower::{
     BOTTOM_SHADE_Y, DRAG_BOTTOM, DRAG_SIDE, DRAG_TOP, DragArea, HEADER_BOTTOM, clear_of_controls,
     drag_limits, occlusion, over_load_meter, pickup, reachable as can_reach_tile,
 };
+pub use food::{FoodGrid, FoodSlot, FoodView, Serving};
 pub use heading::{Heading, fish_heading};
 pub use inventory::{Card, DOCK_TOP, boxes as inventory_boxes, card};
 pub use line::{TextLine, ctc};
