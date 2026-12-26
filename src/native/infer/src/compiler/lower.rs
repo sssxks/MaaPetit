@@ -34,7 +34,7 @@ pub(super) struct Builder<'a> {
 }
 
 pub(super) fn lower(graph: &Graph<'_>) -> Result<Model> {
-    let b = parse(graph)?;
+    let b = parse(graph, false)?;
     ensure!(
         !b.steps.iter().any(|s| matches!(s.op, Op::Calibration(_))),
         "floating point CNN requires calibration; use petitc quantize"
@@ -43,7 +43,7 @@ pub(super) fn lower(graph: &Graph<'_>) -> Result<Model> {
 }
 
 pub(super) fn reference(graph: &Graph<'_>) -> Result<Model> {
-    let b = parse(graph)?;
+    let b = parse(graph, true)?;
     ensure!(
         b.shapes.iter().all(|s| s.kind == shape::Kind::Float),
         "calibration expects a floating point network"
@@ -65,7 +65,7 @@ pub(super) fn reference(graph: &Graph<'_>) -> Result<Model> {
     Model::prepare(super::optimize::compact(steps))
 }
 
-fn parse<'a>(graph: &'a Graph<'a>) -> Result<Builder<'a>> {
+fn parse<'a>(graph: &'a Graph<'a>, calibrating: bool) -> Result<Builder<'a>> {
     let ([input], [output]) = (graph.input.as_slice(), graph.output.as_slice()) else {
         bail!("expected one input and one output")
     };
@@ -76,13 +76,33 @@ fn parse<'a>(graph: &'a Graph<'a>) -> Result<Builder<'a>> {
         shapes: Vec::new(),
         steps: Vec::new(),
     };
-    b.emit(input.name, vec![], Op::Input(float_shape(input)?))?;
-    for n in &graph.node {
+    // An FP16 export may preserve the public FP32 interface with two
+    // casts. Calibrate its stored half-precision weights in FP32. Never
+    // erase arbitrary casts inside the network or a pre-quantized model.
+    let cast = |n: &Node<'_>, to| {
+        n.domain.is_empty() && n.op_type.as_str() == "Cast" && n.int("to", 0) == to
+    };
+    let (nodes, source, target) = match graph.node.as_slice() {
+        [first, body @ .., last]
+            if calibrating
+                && cast(first, 10)
+                && cast(last, 1)
+                && first.input == [input.name]
+                && first.output.len() == 1
+                && last.input.len() == 1
+                && last.output == [output.name] =>
+        {
+            (body, first.output[0], last.input[0])
+        }
+        nodes => (nodes, input.name, output.name),
+    };
+    b.emit(source, vec![], Op::Input(float_shape(input)?))?;
+    for n in nodes {
         b.lower(n)
             .with_context(|| format!("{} {}.{}", n.name, n.domain, n.op_type.as_str()))?;
     }
     ensure!(
-        b.ids.get(output.name) == Some(&(b.steps.len() - 1)),
+        b.ids.get(target) == Some(&(b.steps.len() - 1)),
         "expected graph output at end of tape"
     );
     ensure!(
