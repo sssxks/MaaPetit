@@ -50,9 +50,11 @@ public final class CoastalRun extends Instrumentation {
         String mode = args.getString("mode", "probe");
         boolean field = mode.equals("probe") || mode.equals("cast") || mode.equals("patrol");
         CoastalCore core = new CoastalCore();
-        try (CoastalModels models = openModels(mode)) {
+        boolean food = mode.equals("food-scan") || mode.equals("food-select") || mode.equals("food-rehearse");
+        try (CoastalModels models = food ? null : openModels(mode)) {
             String status = switch (mode) {
                 case "probe", "cast", "patrol", "survey", "benchmark" -> live(core, models, mode, patrol(mode));
+                case "food-scan", "food-select", "food-rehearse" -> live(core, null, mode, null);
                 case "sequence" -> {
                     File dir = new File(getTargetContext().getFilesDir(), "coastal-sequence");
                     try (var recording = new RecordedCast(dir, this::report)) {
@@ -67,6 +69,14 @@ public final class CoastalRun extends Instrumentation {
             if (field) remember(status);
         } catch (Exception | LinkageError e) {
             code = Activity.RESULT_CANCELED;
+            if (food) {
+                // An unexpected decoder exception may include private scan data.
+                String message = e instanceof IllegalStateException ? e.getMessage() : "料理任务启动失败";
+                result.putString("failure", message);
+                new FoodStore(getTargetContext()).failure(message);
+                finish(code, result);
+                return;
+            }
             result.putString("failure", Log.getStackTraceString(e));
             Log.e("MaaPetit", "Coastal test failed", e);
             if (field) remember(e instanceof IllegalStateException ? e.getMessage() : "启动失败，详见调试日志");
@@ -211,6 +221,19 @@ public final class CoastalRun extends Instrumentation {
                 SystemClock.sleep(1200);
             }
             configureCapture(game, mode);
+            if (models == null) {
+                FoodStore food = new FoodStore(getTargetContext());
+                String rehearsal = "food-rehearse".equals(mode)
+                        ? new String(Base64.decode(args.getString("plan", ""), Base64.DEFAULT),
+                                java.nio.charset.StandardCharsets.UTF_8) : null;
+                var request = food.request(mode, rehearsal);
+                try (ShopTrace trace = "yes".equals(args.getString("evidence"))
+                        ? new ShopTrace(getTargetContext().getCacheDir()) : null) {
+                    var inventory = new NativeFood(game, core, this::report, trace)
+                            .run(getTargetContext().getAssets(), request);
+                    return food.finish(mode, inventory);
+                }
+            }
             if ("benchmark".equals(mode)) {
                 try (var mask = CoastMask.open(getTargetContext(), options, null)) {
                     report(mask.configuration());
