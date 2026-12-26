@@ -90,7 +90,7 @@ int32_t maapetit_catch_bounds_v1(const uint32_t *band, uint32_t count, int32_t o
 void maapetit_catch_reset_v1(petit_catch_reader *reader);
 int32_t maapetit_catch_vote_v1(petit_catch_reader *reader, const float *scores,
     uint32_t count, uint32_t classes, uint32_t width);
-/* infer feature only. Vote directly from a 2*width by 48 ARGB image.
+/* infer feature only. Vote directly from an unscaled width by 24 ARGB crop.
  * count is in pixels. Width, return values and lifetime match catch_vote. */
 int32_t maapetit_catch_recognize_v1(petit_model *session, petit_catch_reader *reader,
     const uint32_t *argb, uint32_t count, uint32_t width);

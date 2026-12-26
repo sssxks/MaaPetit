@@ -128,12 +128,12 @@ pub unsafe extern "C" fn maapetit_model_run_v1(model: *mut ImageModel, count: u3
     catch_unwind(AssertUnwindSafe(|| model.run().as_ptr())).unwrap_or(ptr::null())
 }
 
-/// Recognize a single scaled toast row and vote without copying the score
+/// Recognize a single unscaled toast row and vote without copying the score
 /// matrix across the language boundary. Status matches maapetit_catch_vote_v1.
 ///
 /// # Safety
 /// Pass disjoint, exclusive model and reader handles. The caller provides
-/// count aligned, readable ARGB pixels. Source width is before 2x scaling.
+/// count aligned, readable ARGB pixels in 24 tightly packed rows.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn maapetit_catch_recognize_v1(
     model: *mut ImageModel,
@@ -148,7 +148,7 @@ pub unsafe extern "C" fn maapetit_catch_recognize_v1(
     };
     let width = width as usize;
     if !(4..=TOAST_WIDTH).contains(&width)
-        || count as usize != width * 2 * 48
+        || count as usize != width * 24
         || pixels.is_null()
         || !pixels.is_aligned()
     {
@@ -166,16 +166,8 @@ pub unsafe extern "C" fn maapetit_catch_recognize_v1(
         if classes != reader.classes() {
             return -2;
         }
-        for (channel, plane) in model
-            .session
-            .input_mut()
-            .chunks_exact_mut(pixels.len())
-            .enumerate()
-        {
-            let shift = channel * 8;
-            for (&pixel, x) in pixels.iter().zip(plane) {
-                *x = ((pixel >> shift) & 255) as f32 / 127.5 - 1.;
-            }
+        if !petit_hud::catch_input(pixels, model.session.input_mut()) {
+            return -1;
         }
         i32::from(reader.vote(model.run(), width))
     }))

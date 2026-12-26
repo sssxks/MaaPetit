@@ -10,6 +10,39 @@ pub const TOAST_WIDTH: usize = 416;
 pub const WIDE_BAND_LEN: usize = TOAST_WIDTH * 17;
 const PADDING: usize = 5;
 
+/// Resize the 24 px name crop straight into a 48 px planar BGR tensor.
+/// Half-pixel 2x interpolation has exact 3:1 weights on each axis. Round
+/// once after both axes, replicating border pixels (INTER_LINEAR_EXACT).
+pub fn line_input(pixels: &[u32], tensor: &mut [f32]) -> bool {
+    let width = pixels.len() / 24;
+    if !(1..=TOAST_WIDTH).contains(&width)
+        || pixels.len() != width * 24
+        || tensor.len() != 3 * 48 * width * 2
+    {
+        return false;
+    }
+    let neighbor = |i: usize, n: usize| {
+        if i.is_multiple_of(2) {
+            (i / 2).saturating_sub(1)
+        } else {
+            (i / 2 + 1).min(n - 1)
+        }
+    };
+    for (c, plane) in tensor.chunks_exact_mut(48 * width * 2).enumerate() {
+        let channel = |p: u32| (p >> (8 * c)) & 255;
+        for (y, row) in plane.chunks_exact_mut(2 * width).enumerate() {
+            let a = &pixels[y / 2 * width..][..width];
+            let b = &pixels[neighbor(y, 24) * width..][..width];
+            let vertical = |x: usize| 3 * channel(a[x]) + channel(b[x]);
+            for (x, v) in row.iter_mut().enumerate() {
+                let sum = 3 * vertical(x / 2) + vertical(neighbor(x, width));
+                *v = ((sum + 8) >> 4) as f32 / 127.5 - 1.;
+            }
+        }
+    }
+    true
+}
+
 /// Locate the name in the ARGB band at rows 44..61 of a toast.
 /// Wide crops include English word gaps (6–9 px) and a wider gap to the badge.
 pub fn bounds(band: &[u32]) -> Option<[i32; 4]> {
@@ -221,6 +254,24 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resized_names_replicate_edges_and_round_in_two_dimensions() {
+        let mut input = vec![0xff000000; 24 * 2];
+        input[0] = 0xff0040ff;
+        input[1] = 0xffff0000;
+        let mut out = vec![0.; 48 * 4 * 3];
+        assert!(line_input(&input, &mut out));
+        let bytes: Vec<_> = out
+            .iter()
+            .map(|v| ((v + 1.) * 127.5).round() as u8)
+            .collect();
+        assert_eq!(&bytes[..8], &[255, 191, 64, 0, 191, 143, 48, 0]);
+        assert_eq!(&bytes[192..196], &[64, 48, 16, 0]);
+        assert_eq!(&bytes[384..388], &[0, 64, 191, 255]);
+        assert!(!line_input(&input[1..], &mut out));
+        assert!(!line_input(&input, &mut out[1..]));
+    }
 
     #[test]
     fn wide_crop_keeps_words_together_and_excludes_badge_and_background() {

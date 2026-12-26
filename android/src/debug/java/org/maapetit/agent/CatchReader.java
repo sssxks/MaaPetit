@@ -43,11 +43,11 @@ public final class CatchReader implements AutoCloseable {
     private final Pointer reader;
     private final int[] band = new int[WIDTH * 17], bounds = new int[4];
     private FloatBuffer scoreCopy;
-    private final Bitmap scaled = Bitmap.createBitmap(MAX_WIDTH, OCR_HEIGHT, Bitmap.Config.ARGB_8888);
-    private final Canvas canvas = new Canvas(scaled);
+    private final Bitmap scaled = BuildConfig.PETIT_REC ? null : Bitmap.createBitmap(MAX_WIDTH, OCR_HEIGHT, Bitmap.Config.ARGB_8888);
+    private final Canvas canvas = scaled == null ? null : new Canvas(scaled);
     private final Paint filter = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Rect source = new Rect(), target = new Rect();
-    private final int[] pixels = new int[MAX_WIDTH * OCR_HEIGHT];
+    private final int[] pixels = new int[BuildConfig.PETIT_REC ? WIDTH * 24 : MAX_WIDTH * OCR_HEIGHT];
     private final FloatBuffer input;
     private boolean closed;
 
@@ -112,14 +112,15 @@ public final class CatchReader implements AutoCloseable {
 
     /** Returns true when conflicting confirmations end the read early. */
     private boolean vote(Bitmap sheet) throws OrtException {
+        if (compiled != null) {
+            sheet.getPixels(pixels, 0, source.width(), source.left, source.top, source.width(), source.height());
+            return conflict(API.maapetit_catch_recognize_v1(compiled.handle(), reader,
+                    pixels, source.width() * source.height(), source.width()));
+        }
         int width = source.width() * 2;
         target.set(0, 0, width, OCR_HEIGHT);
         canvas.drawBitmap(sheet, source, target, filter);
         scaled.getPixels(pixels, 0, width, 0, 0, width, OCR_HEIGHT);
-        if (compiled != null) {
-            return conflict(API.maapetit_catch_recognize_v1(compiled.handle(), reader,
-                    pixels, width * OCR_HEIGHT, source.width()));
-        }
         // PaddleOCR expects planar BGR in [-1, 1].
         input.clear();
         for (int shift = 0; shift <= 16; shift += 8) {
@@ -166,7 +167,7 @@ public final class CatchReader implements AutoCloseable {
         if (closed) return;
         closed = true;
         API.maapetit_catch_free_v1(reader);
-        scaled.recycle();
+        if (scaled != null) scaled.recycle();
         if (compiled != null) compiled.close();
         if (session != null) session.close();
     }
