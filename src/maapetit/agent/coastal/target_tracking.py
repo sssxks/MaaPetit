@@ -4,20 +4,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 import math
-import statistics
 
 import cv2
 import numpy as np
 
+from maapetit._native import fish_lead, fish_motion
 from maapetit.agent.img_types import Frame
 
 from .models import FishShadow, CastReticle
-from .cast_settings import (
-    _CAST_MOVING_SPEED,
-    _CAST_LEAD_MAX_PX,
-    _CAST_VELOCITY_HISTORY_MAX,
-    _CAST_VELOCITY_HISTORY_WINDOW_S,
-)
+from .cast_settings import _CAST_MOVING_SPEED
 
 
 def _fish_tracking_radius(dt: float) -> float:
@@ -309,83 +304,15 @@ class _TrackedFish:
         *,
         preserve_metadata: bool = False,
     ) -> _TrackedFish:
-        dt = now - self.last_seen_at
-        vx, vy, samples = 0.0, 0.0, 0
-        history = self.velocity_history
-        history_times = self.velocity_history_times
-        turn_streak = self.turn_streak
-        turn_reference = self.turn_reference
-        turn_detected = self.turn_detected
-        if self.live_synced and self.is_gold == fish.is_gold and 0.04 <= dt <= 0.60:
-            inst_vx = (fish.cx - self.x) / dt
-            inst_vy = (fish.cy - self.y) / dt
-            speed = math.hypot(inst_vx, inst_vy)
-            if 0 < speed <= 220.0:
-                # Detect a real reversal against the heading from before the
-                # first reversed displacement.  The reference is preserved
-                # through the history reset so the second reverse frame is
-                # compared with the same old heading.
-                if turn_streak > 0 and turn_reference is not None:
-                    if turn_reference[0] * inst_vx + turn_reference[1] * inst_vy < 0:
-                        turn_streak += 1
-                    else:
-                        turn_streak = 0
-                        turn_reference = None
-                elif self.vel_samples >= 1 and self.speed >= _CAST_MOVING_SPEED and (self.vx != 0.0 or self.vy != 0.0):
-                    if self.vx * inst_vx + self.vy * inst_vy < 0:
-                        turn_streak = 1
-                        turn_reference = (self.vx, self.vy)
-                    else:
-                        turn_streak = 0
-                        turn_reference = None
-                if turn_streak >= 2:
-                    turn_detected = True
-                # Seed from the first displacement. A stop or turn invalidates
-                # the old heading; require another agreeing displacement.
-                same_band = (self.speed >= _CAST_MOVING_SPEED) == (speed >= _CAST_MOVING_SPEED)
-                if (
-                    self.vel_samples
-                    and same_band
-                    and self.vx * inst_vx + self.vy * inst_vy > 0
-                ):
-                    if history:
-                        if len(history_times) != len(history):
-                            history_times = tuple(
-                                now - dt * (len(history) - index)
-                                for index in range(len(history))
-                            )
-                        pairs = [*zip(history, history_times), ((inst_vx, inst_vy), now)]
-                        pairs = [
-                            (velocity, stamp)
-                            for velocity, stamp in pairs
-                            if now - stamp <= _CAST_VELOCITY_HISTORY_WINDOW_S
-                        ][-_CAST_VELOCITY_HISTORY_MAX:]
-                        history = tuple(velocity for velocity, _stamp in pairs)
-                        history_times = tuple(stamp for _velocity, stamp in pairs)
-                    else:
-                        history = ((inst_vx, inst_vy),)
-                        history_times = (now,)
-                    samples = self.vel_samples + 1
-                else:
-                    history = ((inst_vx, inst_vy),)
-                    history_times = (now,)
-                    samples = 1
-                # Median of up to five recent displacement velocities, bounded
-                # to a short time window.  The median is stable against a single
-                # tracking jump while still reacting quickly when the fish
-                # actually turns (dot <= 0).
-                vx = float(statistics.median(v[0] for v in history))
-                vy = float(statistics.median(v[1] for v in history))
-            else:
-                history = ()
-                history_times = ()
-                turn_streak = 0
-                turn_reference = None
-        else:
-            history = ()
-            history_times = ()
-            turn_streak = 0
-            turn_reference = None
+        same = self.live_synced and self.is_gold == fish.is_gold
+        (vx, vy), samples, (turn_streak, turn_reference, turn_detected), history, history_times = fish_motion(
+            now,
+            now - self.last_seen_at,
+            (fish.cx - self.x, fish.cy - self.y) if same else None,
+            ((self.vx, self.vy), self.vel_samples),
+            (self.turn_streak, self.turn_reference, self.turn_detected),
+            (self.velocity_history, self.velocity_history_times),
+        )
         return _TrackedFish(
             x=fish.cx,
             y=fish.cy,
@@ -445,11 +372,9 @@ class _TrackedFish:
         return self.detection is not None and self.vel_samples >= 2 and self.speed >= _CAST_MOVING_SPEED
 
     def lead_offset(self, *, enabled: bool) -> tuple[float, float]:
-        if not enabled or not self.moving:
+        if not enabled or self.detection is None:
             return (0.0, 0.0)
-        # One ordinary correction interval, bounded by the approach lead cap.
-        horizon = min(0.30, _CAST_LEAD_MAX_PX / self.speed)
-        return self.vx * horizon, self.vy * horizon
+        return fish_lead((self.vx, self.vy), self.vel_samples)
 
     @property
     def speed(self) -> float:

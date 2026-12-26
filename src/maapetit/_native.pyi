@@ -60,6 +60,18 @@ def patrol_sprint(
 ) -> tuple[int, bool]: ...
 def patrol_motion_stall(previous: int, motion: float, coast_ahead: bool, following_pier: bool) -> tuple[int, bool]: ...
 
+_Vector = tuple[float, float]
+type _Turn = tuple[int, _Vector | None, bool]
+
+def fish_motion(
+    now: float,
+    elapsed: float,
+    displacement: _Vector | None,
+    estimate: tuple[_Vector, int],
+    turn: _Turn,
+    window: tuple[tuple[_Vector, ...], tuple[float, ...]],
+) -> tuple[_Vector, int, _Turn, tuple[_Vector, ...], tuple[float, ...]]: ...
+def fish_lead(velocity: _Vector, samples: int) -> _Vector: ...
 def match_fish_shadow(
     fishes: Iterable[_FishShadow],
     xy: tuple[float, float],
@@ -200,7 +212,6 @@ def corner_indices(rows: int, cols: int) -> list[int]: ...
 def align_to_corners(
     points: list[_Point], rows: int, cols: int, measured: dict[int, _Point],
 ) -> list[_Point]: ...
-_Vector = tuple[float, float]
 DRAG_TOP: int
 DRAG_BOTTOM: int
 DRAG_SIDE: int
