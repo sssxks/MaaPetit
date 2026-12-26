@@ -24,7 +24,8 @@ from .daily.clock import server_day_key
 from .game_view import desquash_frame, hud_x, panel_x
 from .img_types import Frame
 from .zh_text import normalize_zh_ocr, normalize_zh_recipe_name
-from .ort_ctypes import create_ort_session
+from .local_ocr import LineModel, line_tokens, open_reader
+from .ort_ctypes import _dml_enabled, dml_cache_key
 from .task_control import TaskStopped
 from .runtime_paths import data_directory
 
@@ -212,12 +213,11 @@ def _skip_empty(session: Patrol, hour: int, day: tuple[str, str | None]) -> None
 
 
 @lru_cache(maxsize=1)
-def reader():
+def reader() -> tuple[LineModel, list[str]]:
     root = app_root() / "resource/model/ocr"
-    model = create_ort_session((root / "rec.onnx").read_bytes(), intra_op_threads=2, model_id="star_order_rec")
+    model, alphabet = open_reader(root, "star_order_rec", dml_cache_key(_dml_enabled()))
     if model is None:
         raise RuntimeError("本地文字识别模型不可用")
-    alphabet = ["", *(root / "keys.txt").read_text(encoding="utf-8-sig").splitlines(), " "]
     return model, alphabet
 
 
@@ -225,14 +225,8 @@ def recognize(image: Frame) -> str:
     if image.size == 0:
         return ""
     net, alphabet = reader()
-    w = max(1, round(48 * image.shape[1] / image.shape[0]))
-    blob = np.zeros((1, 3, 48, max(320, w)), np.float32)
-    blob[0, :, :, :w] = cv2.resize(image, (w, 48)).transpose(2, 0, 1) / 127.5 - 1
-    output = net.run(blob)[0]
-    sequence = output.argmax(1)
-    return str("".join(alphabet[k] for i,k in enumerate(sequence)
-                   if 0 < k < len(alphabet) and (i == 0 or sequence[i - 1] != k)
-                   and output[i,k] > 0.60).strip())
+    tokens = line_tokens(net, len(alphabet), image)
+    return "".join(alphabet[k] for k, score in tokens if score > .60).strip()
 
 
 def _label(crop: Frame) -> str:

@@ -4,6 +4,21 @@ import numpy as np
 from maapetit.agent import star_orders as so
 
 
+def test_order_reader_keeps_confident_characters_and_repeats_after_blanks(monkeypatch):
+    from unittest.mock import Mock
+
+    model = Mock()
+    keys = ["", "订", "单", "2"]
+    scores = np.eye(4, dtype=np.float32)[[1, 1, 2, 0, 3, 0, 3]][None]
+    scores[0, 2, 2] = .5
+    model.run.return_value = scores
+    monkeypatch.setattr(so, "reader", lambda: (model, keys))
+    assert so.recognize(np.zeros((24, 206, 3), np.uint8)) == "订22"
+    assert model.run.call_args.args[0].shape == (1, 3, 48, 412)
+    model.run.return_value = scores[:, :, :3]
+    assert so.recognize(np.zeros((24, 42, 3), np.uint8)) == ""
+
+
 def test_hidden_item_is_eligible_but_finished_order_is_not(monkeypatch):
     page = np.zeros((720, 1280, 3), dtype=np.uint8)
     card = so.Card(600, "来自未知星球", "", 259, 0)
