@@ -215,6 +215,8 @@ class AudioReader:
 class GameAudioCapture:
     """Loopback capture of the game (or the default playback device) as 20 ms blocks."""
 
+    _audio = _native
+
     def __init__(self, process_id: int | None = None, *, system_fallback: bool = True,
                  history_sec: float = 6.0) -> None:
         if not history_sec > 0.0:
@@ -224,7 +226,7 @@ class GameAudioCapture:
         self._cond = threading.Condition()
         self._blocks: deque[AudioBlock] = deque(maxlen=max(1, math.ceil(history_sec / BLOCK_SEC)))
         self._next_index = 0
-        self._timeline = _Timeline()
+        self._timeline = self._audio.AudioTimeline()
         self._stop = threading.Event()
         self._ready = threading.Event()
         self._thread: threading.Thread | None = None
@@ -384,19 +386,15 @@ class GameAudioCapture:
     def _capture(self, pid: int | None) -> None:
         if sys.platform != "win32":
             raise OSError("game audio capture needs Windows (WASAPI)")
+
+        def opened(rate: int, channels: int, bits: int, is_float: bool, align: int) -> None:
+            self._begin("system" if pid is None else "process", MixFormat(rate, channels, bits, is_float, align))
+
         if pid is None:
-            _native.audio_system_loopback(self._timeline._inner, self._stop.is_set,
-                                          self._opened_system, self._publish, self._failed)
+            self._audio.audio_system_loopback(self._timeline, self._stop.is_set, opened, self._publish, self._failed)
         else:
             _check_process(pid)
-            _native.audio_process_loopback(self._timeline._inner, pid, self._stop.is_set,
-                                           self._opened_process, self._publish, self._failed)
-
-    def _opened_process(self, rate: int, channels: int, bits: int, is_float: bool, align: int) -> None:
-        self._begin("process", MixFormat(rate, channels, bits, is_float, align))
-
-    def _opened_system(self, rate: int, channels: int, bits: int, is_float: bool, align: int) -> None:
-        self._begin("system", MixFormat(rate, channels, bits, is_float, align))
+            self._audio.audio_process_loopback(self._timeline, pid, self._stop.is_set, opened, self._publish, self._failed)
 
     def _begin(self, source: Source, fmt: MixFormat) -> None:
         self._source = source
@@ -423,7 +421,8 @@ class GameAudioCapture:
                     _LOG.warning("进程回环不可用，改为录制默认播放设备的全部声音：%s", exc)
             elif not self.system_fallback:
                 raise OSError("no process id was given and recording the whole playback device is not allowed")
-            self._capture(None)
+            if not self._stop.is_set():
+                self._capture(None)
         except Exception as exc:  # the capture must never take the agent down
             self._failed(exc)
         finally:

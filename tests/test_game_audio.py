@@ -817,7 +817,7 @@ class _FakeCapture(ga.GameAudioCapture):
                     continue
                 mono = ga._to_mono(packet.data, packet.frames, stream.format)
                 for t, position, samples, gap in self._timeline.push(mono, packet.qpc, False, packet.received):
-                    self._publish(t, position, bytearray(samples), gap)
+                    self._publish(t, position, samples, gap)
         except Exception as exc:
             self._failed(exc)
         finally:
@@ -1386,6 +1386,9 @@ class _FakeCaptureClient(_FakeCom):
         super().__init__(6)
         self.packets = list(packets or [])
         self.released: list[int] = []
+        self.release_hr = 0
+        self.next_hr = 0
+        self.polls = 0
         self._buffers: list[object] = []
         self.slot(3, ctypes.WINFUNCTYPE(_HR, ctypes.c_void_p, ctypes.POINTER(ctypes.POINTER(ctypes.c_ubyte)),
                                         ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32),
@@ -1395,8 +1398,9 @@ class _FakeCaptureClient(_FakeCom):
         self.slot(5, ctypes.WINFUNCTYPE(_HR, ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)), self._next_size)
 
     def _next_size(self, _this, size) -> int:
+        self.polls += 1
         size[0] = (self.packets[0][1] or 480) if self.packets else 0
-        return 0
+        return self.next_hr
 
     def _get_buffer(self, _this, data, frames, flags, position, qpc) -> int:
         raw, count, bits, stamp, hr = self.packets.pop(0)
@@ -1411,7 +1415,7 @@ class _FakeCaptureClient(_FakeCom):
 
     def _release_buffer(self, _this, count) -> int:
         self.released.append(count)
-        return 0
+        return self.release_hr
 
 
 class _FakeAudioClient(_FakeCom):
@@ -1688,13 +1692,13 @@ def _mock_capture(fixture, **options):
     native = _mock_native()
 
     class Capture(ga.GameAudioCapture):
+        _audio = native
+
         def _run(self):
             native.install(fixture)
-            with mock.patch.object(ga, "_native", native):
-                super()._run()
+            super()._run()
 
-    with mock.patch.object(ga, "_native", native):
-        return Capture(**options)
+    return Capture(**options)
 
 
 @unittest.skipUnless(WINDOWS, "COM callbacks need Windows")
@@ -1754,6 +1758,30 @@ class TestWasapiStream(unittest.TestCase):
         self.assertEqual(len(reader.read(timeout=0)), 10)
         self.assertEqual(capture_client.released, [480] * 20)
         self.assertEqual((client.refs, capture_client.refs), (0, 0))
+
+    def test_zero_frames_are_released_but_empty_status_is_not(self) -> None:
+        stream, _, capture = self._stream([(b"", 0, 0, 0, 0), (b"", 480, 0, 0, _AUDCLNT_S_BUFFER_EMPTY)])
+        self.assertIsNone(stream.read())
+        self.assertIsNone(stream.read())
+        self.assertEqual(capture.released, [0])
+        stream.close()
+
+    def test_release_failure_does_not_retry_or_publish_the_packet(self) -> None:
+        stream, _, capture = self._stream([_float_packet(0.25)])
+        capture.release_hr = _E_DEVICE_INVALIDATED
+        with self.assertRaisesRegex(OSError, "ReleaseBuffer.*0x88890004"):
+            stream.read()
+        stream.close()
+        self.assertEqual(capture.released, [480])
+
+    def test_failed_packet_size_does_not_acquire_a_buffer(self) -> None:
+        stream, _, capture = self._stream([_float_packet(0.25)])
+        capture.next_hr = _E_DEVICE_INVALIDATED
+        with self.assertRaisesRegex(OSError, "GetNextPacketSize.*0x88890004"):
+            stream.read()
+        stream.close()
+        self.assertEqual(len(capture.packets), 1)
+        self.assertEqual(capture.released, [])
 
     def test_a_failing_get_buffer_raises_and_releases_nothing(self) -> None:
         stream, _, capture = self._stream([(b"", 480, 0, 0, _E_DEVICE_INVALIDATED)])
@@ -1964,6 +1992,96 @@ class TestOpenProcessLoopback(unittest.TestCase):
         self.assertIn("build 19041", str(ctx.exception))
         self.assertIn("19040", str(ctx.exception))
         self.assertEqual(activation.handler, 0)
+
+
+@unittest.skipUnless(WINDOWS, "offline Windows capture loop")
+class TestNativeCapture(unittest.TestCase):
+    def test_process_error_after_start_does_not_open_system_even_during_slow_stop(self) -> None:
+        closing, release = threading.Event(), threading.Event()
+
+        class SlowStop(_FakeAudioClient):
+            def _stop(self, this):
+                closing.set()
+                release.wait(5)
+                return super()._stop(this)
+
+        packets = _FakeCaptureClient([_float_packet(0.25, frames=960), (b"", 480, 0, 0, _E_DEVICE_INVALIDATED)])
+        client = SlowStop(packets)
+        activation = _FakeActivation(_FakeOperation(0, _FakeUnknown(client)))
+        fixture = _Fixture(activation=activation)
+        capture = _mock_capture(fixture, process_id=4321, system_fallback=True)
+        reader = capture.reader()
+        with self.assertLogs(ga._LOG, "WARNING"):
+            try:
+                self.assertTrue(capture.start())
+                self.assertTrue(closing.wait(3))
+                self.assertFalse(capture.running)
+                self.assertEqual(capture.source, "process")
+                self.assertIsNone(capture.process_error)
+                self.assertIn("0x88890004", capture.error or "")
+                np.testing.assert_array_equal(reader.read(timeout=0)[0].samples, np.full(960, 0.25))
+            finally:
+                release.set()
+                capture.stop()
+        self.assertEqual(fixture.creates, 0)
+        self.assertEqual((client.refs, packets.refs), (0, 0))
+
+    def test_fallback_requires_authorization_at_the_native_boundary(self) -> None:
+        for allowed in (False, True):
+            activation = _FakeActivation(_FakeOperation(_E_ACCESSDENIED))
+            client = _FakeAudioClient(_FakeCaptureClient(), mix=_float_stereo_mix())
+            fixture = _Fixture(client=client, activation=activation)
+            with _mock_capture(fixture, process_id=4321, system_fallback=allowed) as capture:
+                with self.assertLogs(ga._LOG, "WARNING") if allowed else self.assertNoLogs(ga._LOG):
+                    self.assertEqual(capture.start(), allowed)
+                self.assertIn("0x80070005", capture.process_error or "")
+                self.assertEqual(capture.source, "system" if allowed else None)
+            self.assertEqual(fixture.creates, int(allowed))
+            self.assertFalse(activation.lifetime.alive())
+
+    def test_apartment_failure_never_changes_source(self) -> None:
+        fixture = _Fixture(init_hr=_E_ACCESSDENIED)
+        with _mock_capture(fixture, process_id=4321, system_fallback=True) as capture:
+            self.assertFalse(capture.start())
+            self.assertIn("CoInitializeEx", capture.error or "")
+            self.assertIsNone(capture.process_error)
+        self.assertEqual(fixture.creates, 0)
+        self.assertEqual(fixture.left, [])
+
+    def test_cancelling_pending_activation_does_not_switch_source(self) -> None:
+        activation = _FakeActivation(_FakeOperation(), complete_after=None)
+        fixture = _Fixture(activation=activation)
+        with _mock_capture(fixture, process_id=4321, system_fallback=True) as capture:
+            self.assertFalse(capture.start(stopped=lambda: bool(activation.handler)))
+            self.assertIn("stopped", capture.error or "")
+        self.assertEqual(fixture.creates, 0)
+        self.assertEqual(activation.operation.refs, 0)
+        self.assertTrue(activation.lifetime.alive())
+        activation.finish()
+        self.assertFalse(activation.lifetime.alive())
+
+    def test_process_silence_and_gap_reach_readers(self) -> None:
+        stamp = int(time.perf_counter() * 1e7)
+        packets = _FakeCaptureClient([
+            _float_packet(0.75, 960, _AUDCLNT_BUFFERFLAGS_SILENT, stamp),
+            (b"", 960, 0, stamp + 200000, 0),
+            _float_packet(2.0, 960, _AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, stamp + 1000000),
+            _float_packet(float("nan"), 960, _AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR, stamp + 1200000),
+        ])
+        client = _FakeAudioClient(packets)
+        fixture = _Fixture(activation=_FakeActivation(_FakeOperation(0, _FakeUnknown(client))))
+        with _mock_capture(fixture, process_id=4321, system_fallback=False) as capture:
+            reader = capture.reader()
+            self.assertTrue(capture.start())
+            self.assertTrue(_wait_for(lambda: packets.polls >= 6))
+            blocks = reader.read(timeout=0)
+            self.assertEqual([b.gap for b in blocks], [True, False, True, False])
+            self.assertEqual([b.position for b in blocks], [0, 960, 4800, 5760])
+            for block, value in zip(blocks, (0, 0, 1, 0), strict=True):
+                np.testing.assert_array_equal(block.samples, np.full(960, value))
+                self.assertFalse(block.samples.flags.writeable)
+        self.assertEqual(packets.released, [960] * 4)
+        self.assertEqual(fixture.creates, 0)
 
 
 if __name__ == "__main__":
