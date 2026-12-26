@@ -78,7 +78,7 @@ fn friend(hits: &[Hit], roi: [i32; 4], slot: usize, min: f64) -> bool {
 fn filtered<'a>(hits: &[Hit<'a>], roi: [i32; 4]) -> Vec<Hit<'a>> {
     hits.iter()
         .filter_map(|p| {
-            let text = p.text.trim();
+            let text = super::trim_ocr(p.text);
             (!text.is_empty() && !p.fallback(roi)).then_some(Hit { text, ..*p })
         })
         .collect()

@@ -1,6 +1,10 @@
 //! Harvest OCR interpretation. Both hosts borrow their existing catalog.
 //! Desktop OCR translates regional UI terms before matching and only trusts
 //! complete rows. Resident OCR can recover individual fragments of a row.
+mod rows;
+pub use rows::{Hit, Rows, Slot, desktop_dialogue, desktop_lines};
+pub mod state;
+
 use crate::{
     FishRarity as Rarity,
     creature::{Catalog, Creature, compact, normalize_english, simplify},
@@ -86,20 +90,35 @@ macro_rules! pattern {
         static $name: LazyLock<Regex> = LazyLock::new(|| Regex::new($re).unwrap());
     };
 }
+// Match str.strip()/split() and re.IGNORECASE in the resident OCR protocol.
+// Python includes four ASCII separators and both dotted and dotless I.
+fn space(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '\x1c'..='\x1f')
+}
+pub fn trim_ocr(text: &str) -> &str {
+    text.trim_matches(space)
+}
+
 pattern!(
     PREFIX,
-    r"^(?:恭喜)?(?:获得了?|钓到了?|钓上了?|抓到了?|捕到了?|捉到了?|夹到了?|捕获了?|捡到了?|拾到了?|[+＋]\s*\d+)\s*"
+    r"^(?:恭喜)?(?:获得了?|钓到了?|钓上了?|抓到了?|捕到了?|捉到了?|夹到了?|捕获了?|捡到了?|拾到了?|[+＋][\s\x1c-\x1f]*\d+)[\s\x1c-\x1f]*"
 );
-pattern!(QUANTITY, r"\s*(?:[xX×*＋+]\s*\d+|\d+\s*[条尾个只份])+$");
+pattern!(
+    QUANTITY,
+    r"[\s\x1c-\x1f]*(?:[xX×*＋+][\s\x1c-\x1f]*\d+|\d+[\s\x1c-\x1f]*[条尾个只份])+$"
+);
 pattern!(
     SUFFIX,
-    r"(?:的?焕彩个体|[（(\[【·•\s]+焕彩[）)\]】]?|的?焕彩$).*$"
+    r"(?:的?焕彩个体|[（(\[【·•\s\x1c-\x1f]+焕彩[）)\]】]?|的?焕彩$).*$"
 );
 pattern!(
     GAIN,
-    r"(?i)^(?:obtained|received|caught|captured|found)\s*:?\s+"
+    r"(?i)^(?:obta[iİı]ned|rece[iİı]ved|caught|captured|found)[\s\x1c-\x1f]*:?[\s\x1c-\x1f]+"
 );
-pattern!(LABEL, r"(?i)\s*[\[(（]\s*radiant\s*[\])）]\s*$");
+pattern!(
+    LABEL,
+    r"(?i)[\s\x1c-\x1f]*[\[(（][\s\x1c-\x1f]*rad[iİı]ant[\s\x1c-\x1f]*[\])）][\s\x1c-\x1f]*$"
+);
 pattern!(EN_RAD, r"\b(?:radiant variant|new radiant glow)\b");
 pattern!(
     CUE,
@@ -110,6 +129,10 @@ pattern!(
     r"\b(?:my first|caught a radiant variant of|i(?:ve)? (?:just )?(?:caught|captured|found|collected)|what a catch|a catch|got you|new radiant glow)\b"
 );
 pattern!(EN_NEW, r"\b(?:my first|first time)\b");
+pattern!(
+    DESKTOP_PREFIX,
+    r"(?i)^(?:(?:恭喜)?(?:获得|钓到|钓上|抓到|捕到|捉到|夹到|捕获|捡到|拾到)了?|[+＋]\s*\d+|(?:obtained|received|caught|captured|found)\s*:?\s+)"
+);
 pattern!(
     DESKTOP_RAD,
     r"(?i)(?:的?焕彩(?:个体)?|[（(\[【]\s*radiant\s*[）)\]】])"
@@ -125,7 +148,7 @@ fn without_prefix<'a>(text: &'a str, re: &Regex) -> &'a str {
 fn clean(text: &str) -> &str {
     let name = without_prefix(without_suffix(text, &SUFFIX), &PREFIX);
     let name = without_suffix(without_suffix(name, &QUANTITY), &LABEL);
-    without_prefix(without_suffix(name, &QUANTITY), &GAIN).trim()
+    trim_ocr(without_prefix(without_suffix(name, &QUANTITY), &GAIN))
 }
 
 fn radiant(text: &str, english: &str, lines: &[&str]) -> bool {
@@ -137,7 +160,7 @@ fn radiant(text: &str, english: &str, lines: &[&str]) -> bool {
             .any(|l| LABEL.is_match(without_suffix(l, &QUANTITY)))
 }
 fn radiant_line(text: &str) -> bool {
-    let joined = text.split_whitespace().collect::<String>();
+    let joined = text.split(space).collect::<String>();
     radiant(&simplify(&joined), &normalize_english(text), &[text])
 }
 
@@ -206,7 +229,7 @@ impl<'a> Resident<'a> {
             return None;
         }
         let mut rad = radiant(
-            &simplify(&joined.split_whitespace().collect::<String>()),
+            &simplify(&joined.split(space).collect::<String>()),
             &normalize_english(&spaced),
             parts,
         );
@@ -229,11 +252,7 @@ pub struct Desktop<'a> {
 }
 impl<'a> Desktop<'a> {
     pub fn toast(&self, text: &str, observed: Option<Rarity>) -> Option<Observation<'a>> {
-        let name = if GAIN.is_match(text) {
-            without_prefix(text, &GAIN)
-        } else {
-            without_prefix(text, &PREFIX)
-        };
+        let name = without_prefix(text, &DESKTOP_PREFIX);
         let name = DESKTOP_RAD.replace(name, "");
         let key = compact(without_suffix(&name, &DESKTOP_QTY));
         let species = self.catalog.lookup(&key).or_else(|| {
@@ -290,7 +309,7 @@ impl<'a> Resident<'a> {
     pub fn dialogue(&self, lines: &[&str]) -> Option<Observation<'a>> {
         let joined = lines
             .iter()
-            .flat_map(|s| s.split_whitespace())
+            .flat_map(|s| s.split(space))
             .collect::<String>();
         let text = simplify(&joined);
         let english = normalize_english(&lines.join(" "));
@@ -379,6 +398,3 @@ impl<'a> Desktop<'a> {
         })
     }
 }
-mod rows;
-pub use rows::{Hit, Rows, Slot, desktop_dialogue, desktop_lines};
-pub mod state;

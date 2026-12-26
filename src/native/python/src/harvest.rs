@@ -68,7 +68,7 @@ impl HarvestReader {
     fn dialogue(&self, lines: Vec<String>) -> Option<Reading> {
         let lines: Vec<_> = lines
             .iter()
-            .map(|s| s.trim())
+            .map(|s| petit_task::harvest::trim_ocr(s))
             .filter(|s| !s.is_empty())
             .collect();
         self.reader().dialogue(&lines).map(reading)

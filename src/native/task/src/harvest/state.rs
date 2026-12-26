@@ -197,7 +197,7 @@ impl Watcher {
     pub fn suppress(&mut self, name: Option<&str>, now: f64) {
         self.suppressed.push((
             now,
-            name.map(str::trim)
+            name.map(super::trim_ocr)
                 .filter(|s| !s.is_empty())
                 .map(String::from),
         ));
