@@ -6,11 +6,12 @@ use petit_hud::{Fish, ReticleCandidate, ReticleState};
 pub(super) struct Aim {
     target: [f32; 2],
     axes: [Axis; 2],
+    calibrated: bool,
 }
 
 struct Axis {
-    gain: f32,
-    previous: Option<(f32, i32)>,
+    gain: f64,
+    previous: Option<(f64, i32)>,
 }
 
 impl Default for Axis {
@@ -22,17 +23,28 @@ impl Default for Axis {
     }
 }
 impl Axis {
-    fn step(&mut self, current: f32, error: f32, scale: f32, limit: i32) -> i32 {
-        if let Some((start, sent)) = self.previous.take() {
-            let observed = current - start;
-            if sent.abs() >= 40 && observed.abs() >= 6. {
-                let gain = sent as f32 / observed;
-                if (0.5 * self.gain..=2. * self.gain).contains(&gain) {
-                    self.gain = (0.6 * self.gain + 0.4 * gain).clamp(0.5, 12.);
-                }
-            }
+    fn observe(&mut self, current: f64) -> bool {
+        let Some((start, sent)) = self.previous.take() else {
+            return false;
+        };
+        let observed = current - start;
+        if sent.abs() < 40 || observed.abs() < 6. {
+            return false;
         }
-        let delta = ((error * self.gain * scale).round() as i32).clamp(-limit, limit);
+        let gain = f64::from(sent) / observed;
+        if !(0.5 * self.gain..=2. * self.gain).contains(&gain) {
+            return false;
+        }
+        self.gain = (0.6 * self.gain + 0.4 * gain).clamp(0.5, 12.);
+        true
+    }
+
+    fn step(&mut self, current: f64, error: f64, limit: i32, minimum: f64) -> i32 {
+        let mut delta = (error * self.gain).round_ties_even() as i32;
+        if delta == 0 && error.abs() >= minimum {
+            delta = error.signum() as i32;
+        }
+        delta = delta.clamp(-limit, limit);
         self.previous = Some((current, delta));
         delta
     }
@@ -67,8 +79,8 @@ impl Aim {
     /// ring must not be interpreted as a successful cast even at zero error.
     pub fn guide(&mut self, ring: ReticleCandidate, visible: bool) -> (bool, [i32; 2]) {
         let [x, y] = self.target;
-        let (u, v) = (ring.cx as f32, ring.cy as f32);
-        let (dx, dy) = (x - u, y - v);
+        let (u, v) = (f64::from(ring.cx), f64::from(ring.cy));
+        let (dx, dy) = (f64::from(x) - u, f64::from(y) - v);
         let distance = dx.hypot(dy);
         if ring.state == ReticleState::Hit && distance <= 90. {
             return (true, [0; 2]);
@@ -76,21 +88,29 @@ impl Aim {
         if !visible {
             return (false, [0; 2]);
         }
-        if distance <= 5. {
-            return (false, [0; 2]);
-        }
-        let (scale, horizontal, vertical) = if distance > 150. {
-            (0.78, 320, 210)
-        } else if distance > 75. {
-            (0.68, 260, 180)
-        } else {
-            (0.55, 160, 125)
+        self.calibrated |= self.axes[0].observe(u);
+        self.calibrated |= self.axes[1].observe(v);
+        // _ReticleServo.approach_move, non-direct correction. A red
+        // reticle cannot lock until it has moved back over water.
+        let red = ring.state == ReticleState::Red;
+        let (mut scale, mut horizontal, vertical): (f64, i32, i32) = match red {
+            true if distance > 150. => (0.92, 460, 250),
+            true if distance > 75. => (0.88, 380, 240),
+            true => (0.85, 260, 200),
+            false if distance > 150. => (0.85, 320, 210),
+            false if distance > 75. => (0.68, 260, 180),
+            false => (0.55, 160, 125),
         };
+        if !self.calibrated {
+            scale = scale.min(0.78);
+            horizontal = horizontal.min(360);
+        }
+        let minimum = if red { 3. } else { 5. };
         (
             false,
             [
-                self.axes[0].step(u, dx, scale, horizontal),
-                self.axes[1].step(v, dy, scale, vertical),
+                self.axes[0].step(u, dx * scale, horizontal, minimum),
+                self.axes[1].step(v, dy * scale, vertical, minimum),
             ],
         )
     }
@@ -119,9 +139,54 @@ mod tests {
     #[test]
     fn gain_ignores_reverse_motion_and_small_samples() {
         let mut axis = Axis::default();
-        assert_eq!(axis.step(0., 100., 0.5, 200), 160);
-        assert_eq!(axis.step(-40., 100., 0.5, 200), 160);
-        assert_eq!(axis.step(-38., 100., 0.5, 200), 160);
-        assert_eq!(axis.step(2., 100., 0.5, 200), 176);
+        for (position, expected) in [(0., 160), (-40., 160), (-38., 160), (2., 176)] {
+            axis.observe(position);
+            assert_eq!(axis.step(position, 50., 200, 5.), expected);
+        }
+    }
+
+    #[test]
+    fn approach_matches_python_step_boundaries() {
+        use ReticleState::{Miss, Red};
+        // _ReticleServo.approach_move with a locked camera and default gains.
+        for (state, calibrated, dx, expected) in [
+            (Miss, false, 75, 132),
+            (Miss, false, 76, 165),
+            (Red, false, -150, -360),
+            (Red, true, -150, -380),
+            (Red, true, 75, 204),
+            (Red, true, 76, 214),
+            (Red, true, 151, 445),
+        ] {
+            let mut aim = Aim {
+                calibrated,
+                ..Aim::default()
+            };
+            aim.lock([0.5, 0.5]);
+            let ring = ReticleCandidate {
+                cx: 640 - dx,
+                cy: 360,
+                state,
+                score: 0.95,
+            };
+            assert_eq!(aim.guide(ring, true), (false, [expected, 0]));
+        }
+    }
+
+    #[test]
+    fn dry_land_recovery_uses_both_axes_and_keeps_small_corrections() {
+        let mut aim = Aim::default();
+        aim.lock([0.5, 0.5]);
+        let red = |cx, cy| ReticleCandidate {
+            cx,
+            cy,
+            state: ReticleState::Red,
+            score: 0.95,
+        };
+        assert_eq!(aim.guide(red(342, 170), true), (false, [360, 250]));
+        assert_eq!(aim.guide(red(454, 248), true), (false, [460, 250]));
+        let mut fine = Aim::default();
+        fine.lock([0.5, 0.5]);
+        assert_eq!(fine.guide(red(636, 360), true), (false, [10, 0]));
     }
 }
