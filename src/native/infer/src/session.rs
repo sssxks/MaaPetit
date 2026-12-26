@@ -263,6 +263,14 @@ fn dispatch(
             let len = if shape.kind == Kind::Byte { n } else { n * 4 };
             kernels::concat(x, *axis, tables, &mut data[..len]);
         }
+        Op::MaxPool2x2 => kernels::max_pool2(
+            x.bytes(0),
+            x.dims(0),
+            &mut bytemuck::cast_slice_mut(out)[..n],
+        ),
+        Op::GlobalMean(q) => {
+            kernels::global_mean(x.bytes(0), *q, &mut bytemuck::cast_slice_mut(out)[..n])
+        }
         Op::MaxPool { size } => kernels::max_pool(
             x.bytes(0),
             x.dims(0),

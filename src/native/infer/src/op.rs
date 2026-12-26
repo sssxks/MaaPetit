@@ -190,6 +190,8 @@ pub(crate) enum Op {
     Distribution(Box<Projection>),
     Depthwise(Box<Depthwise>),
     Upsample2x,
+    MaxPool2x2,
+    GlobalMean([Quant; 2]),
     #[cfg(feature = "compiler")]
     #[serde(skip)]
     Calibration(Box<crate::compiler::Reference>),
@@ -207,7 +209,8 @@ impl Op {
             Self::Lookup(_) => "Lookup",
             Self::QuantAdd(_) => "QuantAdd",
             Self::Concat { .. } => "Concat",
-            Self::MaxPool { .. } => "MaxPool",
+            Self::MaxPool { .. } | Self::MaxPool2x2 => "MaxPool",
+            Self::GlobalMean(_) => "GlobalAveragePool",
             Self::Reshape(_) => "Reshape",
             Self::Transpose(_) => "Transpose",
             Self::GatherRows { .. } => "Gather",

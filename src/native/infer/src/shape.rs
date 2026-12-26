@@ -1,5 +1,5 @@
 use crate::op::{Op, Step};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -197,6 +197,22 @@ pub(crate) fn infer(step: &Step, values: &[Shape]) -> Result<Shape> {
                     .context("concat overflow")?;
             }
             Shape::new(x.kind, out)
+        }
+        MaxPool2x2 => {
+            x.expect(Byte)?;
+            let [1, h, w, c] = dims[..] else {
+                bail!("expected NHWC max pool")
+            };
+            Shape::new(Byte, vec![1, h / 2, w / 2, c])
+        }
+        GlobalMean([a, b]) => {
+            x.expect(Byte)?;
+            a.validate()?;
+            b.validate()?;
+            let [1, _, _, c] = dims[..] else {
+                bail!("expected NHWC mean")
+            };
+            Shape::new(Byte, vec![1, 1, 1, c])
         }
         MaxPool { size } => {
             x.expect(Byte)?;

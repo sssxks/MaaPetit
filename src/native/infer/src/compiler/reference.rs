@@ -75,6 +75,8 @@ pub(crate) enum Reference {
     Conv(Filter),
     Activate(Activation),
     MaxPool5,
+    MaxPool2,
+    GlobalMean,
     Nearest2x,
 }
 
@@ -97,6 +99,8 @@ impl Reference {
                 vec![1, f.outputs, oh, ow]
             }
             Self::Activate(_) | Self::MaxPool5 => input.dims.clone(),
+            Self::MaxPool2 => vec![1, c, h / 2, w / 2],
+            Self::GlobalMean => vec![1, c, 1, 1],
             Self::Nearest2x => vec![1, c, h * 2, w * 2],
         };
         elements(&dims)?;
@@ -112,6 +116,27 @@ impl Reference {
             Self::Activate(f) => {
                 for (v, &a) in y.iter_mut().zip(x) {
                     *v = f.apply(a);
+                }
+            }
+            Self::MaxPool2 => {
+                let (h, w) = (dims[2], dims[3]);
+                for (src, dst) in x
+                    .chunks_exact(h * w)
+                    .zip(y.chunks_exact_mut((h / 2) * (w / 2)))
+                {
+                    for (pos, out) in dst.iter_mut().enumerate() {
+                        let from = 2 * ((pos / (w / 2)) * w + pos % (w / 2));
+                        *out = src[from]
+                            .max(src[from + 1])
+                            .max(src[from + w])
+                            .max(src[from + w + 1]);
+                    }
+                }
+            }
+            Self::GlobalMean => {
+                let n = dims[2] * dims[3];
+                for (src, dst) in x.chunks_exact(n).zip(y) {
+                    *dst = src.iter().sum::<f32>() / n as f32;
                 }
             }
             Self::MaxPool5 => {

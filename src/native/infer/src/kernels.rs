@@ -90,3 +90,66 @@ pub(crate) fn max_pool(src: &[u8], dims: &[usize], size: usize, dst: &mut [u8]) 
         }
     }
 }
+
+pub(crate) fn max_pool2(src: &[u8], dims: &[usize], out: &mut [u8]) {
+    let (w, c) = (dims[2], dims[3]);
+    for (pos, dst) in out.chunks_exact_mut(c).enumerate() {
+        let (y, x) = (pos / (w / 2), pos % (w / 2));
+        let offset = 2 * (y * w + x) * c;
+        let top = &src[offset..offset + 2 * c];
+        let bottom = &src[offset + w * c..offset + w * c + 2 * c];
+        for (k, v) in dst.iter_mut().enumerate() {
+            *v = top[k].max(top[k + c]).max(bottom[k]).max(bottom[k + c]);
+        }
+    }
+}
+
+pub(crate) fn global_mean(src: &[u8], [input, output]: [Quant; 2], out: &mut [u8]) {
+    let channels = out.len();
+    let n = src.len() / channels;
+    let zero = n as i64 * i64::from(input.zero);
+    let scale = input.scale / (n as f32 * output.scale);
+    for (i, y) in out.iter_mut().enumerate() {
+        let sum: i64 = src[i..]
+            .iter()
+            .step_by(channels)
+            .map(|&b| i64::from(b))
+            .sum();
+        *y = (((sum - zero) as f32 * scale).round_ties_even() + output.zero as f32) as u8;
+    }
+}
+
+#[cfg(test)]
+mod pooling_tests {
+    use super::*;
+    #[test]
+    fn max_pool_respects_channels_and_drops_unpaired_edges() {
+        let x = [
+            10, 2, 3, 5, 255, 255, 7, 9, 3, 5, 255, 255, 255, 255, 255, 255, 255, 255,
+        ];
+        let mut out = [0; 2];
+        max_pool2(&x, &[1, 3, 3, 2], &mut out);
+        assert_eq!(out, [10, 9]);
+    }
+
+    #[test]
+    fn channel_mean_requantizes_once_after_summing() {
+        let x = [5, 14, 8, 13, 5, 12, 4, 11];
+        let mut out = [0; 2];
+        global_mean(
+            &x,
+            [
+                Quant {
+                    scale: 0.5,
+                    zero: 8,
+                },
+                Quant {
+                    scale: 0.25,
+                    zero: 20,
+                },
+            ],
+            &mut out,
+        );
+        assert_eq!(out, [15, 29]);
+    }
+}

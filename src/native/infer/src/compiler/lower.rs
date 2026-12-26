@@ -202,6 +202,33 @@ impl<'a> Builder<'a> {
             ("com.microsoft", "QLinearAdd") => {
                 Op::QuantAdd([p.quant(1)?, p.quant(4)?, p.quant(6)?])
             }
+            ("", "AveragePool") | ("", "GlobalAveragePool") => {
+                ensure!(rank == 4, "expected NCHW pooling input");
+                if op == "AveragePool" {
+                    ensure!(
+                        n.list("kernel_shape") == Some(&[dims[2] as i64, dims[3] as i64])
+                            && n.list("pads").unwrap_or(&[0; 4]) == [0; 4]
+                            && n.int("ceil_mode", 0) == 0
+                            && n.list("strides")
+                                .is_none_or(|s| s.len() == 2 && s.iter().all(|&v| v > 0))
+                            && n.list("dilations").is_none_or(|d| d == [1, 1])
+                            && n.string("auto_pad", b"NOTSET") == b"NOTSET",
+                        "expected unpadded global average"
+                    );
+                }
+                Op::Calibration(Box::new(Reference::GlobalMean))
+            }
+            ("", "MaxPool") if n.list("kernel_shape") == Some(&[2, 2]) => {
+                ensure!(
+                    n.list("pads").unwrap_or(&[0; 4]) == [0; 4]
+                        && n.list("strides") == Some(&[2, 2])
+                        && n.int("ceil_mode", 0) == 0
+                        && n.list("dilations").is_none_or(|d| d == [1, 1])
+                        && n.string("auto_pad", b"NOTSET") == b"NOTSET",
+                    "expected stride-two unpadded max pool"
+                );
+                Op::Calibration(Box::new(Reference::MaxPool2))
+            }
             ("", "MaxPool") | ("com.microsoft", "NhwcMaxPool") => {
                 ensure!(
                     n.list("kernel_shape") == Some(&[5, 5])

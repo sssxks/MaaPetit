@@ -240,9 +240,18 @@ impl Calibrator {
                             packed(plan.push(&name, vec![src], Op::Lookup(table))?, q)
                         }
                     }
-                    Reference::MaxPool5 => {
+                    Reference::MaxPool2 | Reference::MaxPool5 => {
                         let (src, x) = plan.image(v(0), ranges[inputs[0]])?;
-                        packed(plan.push(&name, vec![src], Op::MaxPool { size: 5 })?, x)
+                        let pool = if matches!(*layer, Reference::MaxPool2) {
+                            Op::MaxPool2x2
+                        } else {
+                            Op::MaxPool { size: 5 }
+                        };
+                        packed(plan.push(&name, vec![src], pool)?, x)
+                    }
+                    Reference::GlobalMean => {
+                        let (src, x) = plan.image(v(0), ranges[inputs[0]])?;
+                        packed(plan.push(&name, vec![src], Op::GlobalMean([x, q]))?, q)
                     }
                     Reference::Nearest2x => {
                         let (src, x) = plan.image(v(0), ranges[inputs[0]])?;
