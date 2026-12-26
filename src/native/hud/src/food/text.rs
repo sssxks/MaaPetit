@@ -116,11 +116,7 @@ impl FoodView<'_> {
             })
     }
 
-    pub fn recipe<'a>(
-        self,
-        reader: &mut dyn LineReader,
-        names: &'a RecipeNames,
-    ) -> Option<&'a str> {
+    pub fn title(self, reader: &mut dyn LineReader) -> Option<String> {
         let title = if self.wraps() {
             let mut first = self.label(reader, [650, 145, 908, 165])?;
             first.push_str(&self.label(reader, [650, 164, 908, 181])?);
@@ -128,7 +124,7 @@ impl FoodView<'_> {
         } else {
             self.label(reader, [646, 145, 910, 180])?
         };
-        names.lookup(&title)
+        title.chars().any(char::is_alphabetic).then_some(title)
     }
 
     pub fn strength(self, reader: &mut dyn LineReader) -> Option<u32> {

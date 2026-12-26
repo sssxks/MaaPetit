@@ -11,20 +11,28 @@ struct Label<'n> {
     total: u64,
 }
 
+enum Item<'n> {
+    Recipe(Label<'n>),
+    Other(String),
+}
+
 fn label<'n>(
     frame: FoodView<'_>,
     names: &'n RecipeNames,
     reader: &mut dyn LineReader,
-) -> Option<Label<'n>> {
-    let name = frame.recipe(reader, names)?;
+) -> Option<Item<'n>> {
+    let title = frame.title(reader)?;
+    let Some(name) = names.lookup(&title) else {
+        return Some(Item::Other(title));
+    };
     let stamina = frame.strength(reader)?;
     let (count, total) = frame.bill(reader)?;
-    Some(Label {
+    Some(Item::Recipe(Label {
         name,
         stamina,
         count,
         total,
-    })
+    }))
 }
 
 impl ShopScreen<'_> {
@@ -91,15 +99,24 @@ impl<'a> FoodShop<'a> {
         } else {
             label(view(&self.screen.frame), self.names, self.reader)
         };
-        for _ in 0..2 {
-            if found.is_some() {
-                break;
+        // The Food filter includes raw ingredients. Only skip a title
+        // outside the catalog if a second fresh frame agrees. A failed
+        // quantity, stamina or price read must never turn into a skip.
+        let mut other = None;
+        for attempt in 0..3 {
+            if attempt != 0 {
+                self.screen.capture(0)?;
+                self.details(slot)?;
+                found = label(view(&self.screen.frame), self.names, self.reader);
             }
-            self.screen.capture(0)?;
-            self.details(slot)?;
-            found = label(view(&self.screen.frame), self.names, self.reader);
+            match found.take() {
+                Some(Item::Recipe(dish)) => return Ok(Some(dish)),
+                Some(Item::Other(title)) if other.as_ref() == Some(&title) => return Ok(None),
+                Some(Item::Other(title)) => other = Some(title),
+                None => {}
+            }
         }
-        Ok(found)
+        Err("未能读清物品名称、力气或小计".into())
     }
 
     fn details(&self, slot: &FoodSlot) -> Result<()> {
