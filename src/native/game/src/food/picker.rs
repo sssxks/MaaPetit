@@ -1,6 +1,11 @@
-use super::{FoodShop, Result, Target, view};
-use petit_hud::Serving;
-use petit_task::verify_prices;
+use super::{FoodShop, Result, ShopScreen, Target, view};
+use petit_hud::{LineReader, Serving, TextCrop};
+use petit_task::{Paging, ServingPage, ServingPicker, scan_servings};
+use std::{
+    collections::BTreeSet,
+    sync::mpsc::{Receiver, Sender, channel},
+};
+
 type Rows = Vec<Vec<Serving>>;
 
 fn checkmarks(rows: &[Vec<Serving>]) -> Vec<bool> {
@@ -17,7 +22,7 @@ fn aligned(a: &[Vec<Serving>], b: &[Vec<Serving>], drift: usize) -> bool {
         })
 }
 
-impl FoodShop<'_> {
+impl ShopScreen<'_> {
     fn wait_rows(&mut self, remaining: usize, first: bool) -> Result<Rows> {
         let mut last = vec![];
         let size = remaining.min(14);
@@ -66,82 +71,128 @@ impl FoodShop<'_> {
         Ok(())
     }
 
-    fn read_prices(
-        &mut self,
-        count: usize,
-        total: u64,
-        target: Option<&Target>,
-    ) -> Result<Vec<u32>> {
-        let mut out = Vec::with_capacity(count);
-        let mut rows = self.wait_rows(count, true)?;
-        loop {
-            let left = count - out.len();
-            let len = left.min(14);
-            // All new rows start checked. The previous swipe must carry
-            // exactly the tagged row forward, even with identical prices.
-            let mut wanted = vec![true; len];
-            if !out.is_empty() {
-                wanted[6] = false;
-            }
-            if checkmarks(&rows) != wanted {
-                return Err("未能确认逐份列表的重叠行".into());
-            }
-            let more = left > 14;
-            let n = if more { 7 } else { left };
-            let f = view(&self.frame);
-            for (item, checked) in rows.iter().flatten().zip(&mut wanted).take(n) {
-                let price = item
-                    .unit_price(f, self.reader)
-                    .ok_or_else(|| format!("未认出第 {} 份单价", out.len() + 1))?;
-                *checked = true;
-                if let Some(plan) = target {
-                    if plan.dish.prices.get(out.len()) != Some(&price) {
-                        return Err(format!("第 {} 份单价已变化", out.len() + 1));
-                    }
-                    *checked = !plan.keep.contains(&out.len());
-                }
-                out.push(price);
-            }
-            if more {
-                wanted[13] = false;
-            }
-            self.adjust(&rows, &wanted)?;
-            if !more {
-                break;
-            }
-            let distance = rows[1][0].coin[1]
-                // The game virtualizes two rows. With the first price
-                // below y=228, the next row can be entirely absent.
-                // Aim at y=204, allowing ~12px for touch slop.
-                .checked_sub(192)
-                .filter(|d| (46..=148).contains(d))
-                .ok_or("翻页距离异常")?;
-            self.send([627, 335], [627, 335 - distance], 240, 250)?;
-            rows = self.wait_rows(count - out.len(), false)?;
+    fn close_picker(&mut self, apply: bool) -> Result<()> {
+        if !view(&self.frame).picker() {
+            return Err("逐份选择窗口已变化".into());
         }
-        verify_prices(&out, count, total, target.map(|t| t.dish.prices.as_slice()))?;
-        Ok(out)
+        self.tap(if apply { [744, 456] } else { [538, 456] })?;
+        if !self.wait(780, |f| f.shop() && f.details() && !f.picker())? {
+            return Err("未能返回料理详情".into());
+        }
+        Ok(())
+    }
+}
+
+struct Batch {
+    crops: Vec<TextCrop>,
+    reply: Sender<Result<Vec<u32>>>,
+}
+
+fn prices(reader: &mut dyn LineReader, crops: &[TextCrop]) -> Result<Vec<u32>> {
+    crops
+        .iter()
+        .map(|line| petit_hud::unit_price(line.line(), reader).ok_or_else(|| "单价识别失败".into()))
+        .collect()
+}
+
+struct TouchPicker<'s, 'd> {
+    screen: &'s mut ShopScreen<'d>,
+    rows: Rows,
+    jobs: Sender<Batch>,
+    closed: bool,
+}
+
+impl ServingPicker for TouchPicker<'_, '_> {
+    type Reading = Receiver<Result<Vec<u32>>>;
+    type Error = String;
+
+    fn queue(&mut self, page: ServingPage) -> Result<Self::Reading> {
+        self.rows = self.screen.wait_rows(page.remaining, page.offset == 0)?;
+        let frame = view(&self.screen.frame);
+        let crops = self
+            .rows
+            .iter()
+            .flatten()
+            .take(page.read)
+            .map(|cell| cell.price(frame).map(|p| p.freeze()).ok_or("单价裁图失败"))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let (reply, result) = channel();
+        self.jobs
+            .send(Batch { crops, reply })
+            .map_err(|_| "单价读取已中断")?;
+        Ok(result)
     }
 
+    fn marks(&mut self, expected: &[bool], wanted: &[bool]) -> Result<()> {
+        if checkmarks(&self.rows) != expected {
+            return Err("未能确认逐份列表的重叠行".into());
+        }
+        self.screen.adjust(&self.rows, wanted)
+    }
+
+    fn advance(&mut self, _: ServingPage) -> Result<()> {
+        // Two rows are virtualized. Below y=228 the next row may be
+        // completely missing. Target y=204 after ~12px of touch slop.
+        let distance = self.rows[1][0].coin[1]
+            .checked_sub(192)
+            .filter(|d| (46..=148).contains(d))
+            .ok_or("翻页距离异常")?;
+        self.screen
+            .send([627, 335], [627, 335 - distance], 240, 250)
+    }
+
+    fn dismiss(&mut self) -> Result<()> {
+        self.closed = true;
+        self.screen.close_picker(false)
+    }
+
+    fn collect(&mut self, reading: Self::Reading) -> Result<Vec<u32>> {
+        reading.recv().map_err(|_| "单价读取已中断")?
+    }
+
+    fn invalid(reason: &'static str) -> String {
+        reason.into()
+    }
+}
+
+impl FoodShop<'_> {
     pub(super) fn picker(
         &mut self,
         count: usize,
         total: u64,
         target: Option<&Target>,
     ) -> Result<Vec<u32>> {
-        self.tap([867, 447])?;
-        let result = self.read_prices(count, total, target);
-        self.capture(0)?;
-        if !view(&self.frame).picker() {
-            return Err("逐份选择窗口已变化".into());
-        }
-        // Confirm applies the serving choices to this stack only. All
-        // read-only scans, all errors and all full stacks use Cancel.
-        let apply = result.is_ok() && target.is_some_and(|t| !t.keep.is_empty());
-        self.tap(if apply { [744, 456] } else { [538, 456] })?;
-        if !self.wait(780, |f| f.shop() && f.details() && !f.picker())? {
-            return Err("未能返回料理详情".into());
-        }
-        result
+        self.screen.tap([867, 447])?;
+        let keep_none = BTreeSet::new();
+        let keep = target.map_or(&keep_none, |t| &t.keep);
+        let expected = target.map(|t| t.dish.prices.as_slice());
+        // The worker only sees immutable price crops. At most 99 crops
+        // are queued across a picker and the scope drains on all exits.
+        let reader = &mut *self.reader;
+        std::thread::scope(|scope| {
+            let (jobs, requests) = channel::<Batch>();
+            scope.spawn(move || {
+                for request in requests {
+                    let result = prices(reader, &request.crops);
+                    let _ = request.reply.send(result);
+                }
+            });
+            let mut picker = TouchPicker {
+                screen: &mut self.screen,
+                jobs,
+                rows: vec![],
+                closed: false,
+            };
+            let result = scan_servings(&mut picker, Paging::Overlap, count, total, keep, expected);
+            if !picker.closed {
+                // A partial plan may confirm only after the ordered read
+                // and total both match. Any error cancels the picker.
+                picker.screen.capture(0)?;
+                picker
+                    .screen
+                    .close_picker(result.is_ok() && !keep.is_empty())?;
+            }
+            result
+        })
     }
 }

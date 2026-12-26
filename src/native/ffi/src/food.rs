@@ -1,5 +1,5 @@
 //! Synchronous transport for the touch shop. Model and device callbacks
-//! are borrowed only by the calling instrumentation thread.
+//! are borrowed until return. Only recognition runs on a scoped worker.
 use petit_game::{FoodDevice, FoodJob, FoodSelection, FoodShop};
 use petit_hud::{Alphabet, Gesture, LineReader, RecipeNames, TextLine};
 use serde::Deserialize;
@@ -55,14 +55,14 @@ impl FoodDevice for Device {
     }
 }
 
-enum Engine {
+enum Engine<'a> {
     #[cfg(feature = "infer")]
-    Compiled(*mut crate::infer::ImageModel),
-    Host(Network, Vec<f32>, Vec<f32>),
+    Compiled(&'a mut crate::infer::ImageModel),
+    Host(&'a Network, Vec<f32>, Vec<f32>),
 }
 
 struct Reader<'a> {
-    engine: Engine,
+    engine: Engine<'a>,
     keys: Alphabet<'a>,
     lines: u32,
     elapsed: Duration,
@@ -72,11 +72,7 @@ impl Reader<'_> {
     fn recognize(&mut self, line: TextLine<'_>, threshold: f32) -> Option<String> {
         let scores = match &mut self.engine {
             #[cfg(feature = "infer")]
-            Engine::Compiled(model) => {
-                // SAFETY: the handle remains live and exclusive for the run.
-                let model = unsafe { &mut **model };
-                model.line(line)?
-            }
+            Engine::Compiled(model) => model.line(line)?,
             Engine::Host(call, input, output) => {
                 let w = line.model_width();
                 input.resize(3 * 48 * w, 0.);
@@ -124,7 +120,7 @@ struct Request {
     action: Action,
 }
 
-fn run(input: &[u8], mut device: Device, engine: Engine) -> Option<Value> {
+fn run(input: &[u8], mut device: Device, engine: Engine<'_>) -> Option<Value> {
     let req: Request = serde_json::from_slice(input).ok()?;
     let names = RecipeNames::parse(&req.recipes)?;
     let keys = Alphabet::new(&req.keys);
@@ -166,7 +162,8 @@ fn run(input: &[u8], mut device: Device, engine: Engine) -> Option<Value> {
 /// the specified lengths. The optional model must be a live exclusive OCR
 /// handle. Callbacks are synchronous, must not unwind or re-enter the session
 /// and may access buffers only until they return. Frame writes exactly n
-/// pixels, network reads 3*48*w floats and writes exactly n scores on success.
+/// pixels. Network may run on a worker and reads 3*48*w floats and writes
+/// exactly n scores on success. All workers complete before return.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn maapetit_food_run_v1(
     input: *const u8,
@@ -188,13 +185,14 @@ pub unsafe extern "C" fn maapetit_food_run_v1(
     let engine = if !model.is_null() {
         #[cfg(feature = "infer")]
         {
-            Engine::Compiled(model.cast())
+            // SAFETY: caller supplies a live exclusive OCR model until return.
+            Engine::Compiled(unsafe { &mut *model.cast() })
         }
         #[cfg(not(feature = "infer"))]
         {
             return 0;
         }
-    } else if let Some(network) = network {
+    } else if let Some(network) = &network {
         Engine::Host(network, Vec::new(), Vec::new())
     } else {
         return 0;

@@ -31,7 +31,7 @@ final class NativeFood {
     private final TouchGame game;
     private final CoastalCore core;
     private final Consumer<String> report;
-    private boolean failed;
+    private volatile boolean failed;
     private final ShopTrace trace;
 
     NativeFood(TouchGame game, CoastalCore core, Consumer<String> report, ShopTrace trace) {

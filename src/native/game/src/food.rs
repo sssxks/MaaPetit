@@ -77,9 +77,13 @@ pub enum FoodJob<'a> {
 }
 
 pub struct FoodShop<'a> {
-    device: &'a mut dyn FoodDevice,
-    reader: &'a mut dyn LineReader,
+    screen: ShopScreen<'a>,
+    reader: &'a mut (dyn LineReader + Send),
     names: &'a RecipeNames,
+}
+
+struct ShopScreen<'a> {
+    device: &'a mut dyn FoodDevice,
     frame: Vec<u32>,
 }
 
@@ -94,17 +98,21 @@ fn physical([x, y]: [usize; 2]) -> [i32; 2] {
 impl<'a> FoodShop<'a> {
     pub fn new(
         device: &'a mut dyn FoodDevice,
-        reader: &'a mut dyn LineReader,
+        reader: &'a mut (dyn LineReader + Send),
         names: &'a RecipeNames,
     ) -> Self {
         Self {
-            device,
+            screen: ShopScreen {
+                device,
+                frame: vec![0; 1280 * 576],
+            },
             reader,
             names,
-            frame: vec![0; 1280 * 576],
         }
     }
+}
 
+impl ShopScreen<'_> {
     fn capture(&mut self, delay: u32) -> Result<()> {
         if !self.device.capture(delay, &mut self.frame) {
             return Err("已停止，请检查游戏是否在前台".into());
@@ -155,14 +163,16 @@ impl<'a> FoodShop<'a> {
     fn tap(&mut self, p: [usize; 2]) -> Result<()> {
         self.send(p, p, 12, 0)
     }
+}
 
+impl FoodShop<'_> {
     /// Read the header and the disabled sell control before any input.
     /// Confirm the complete account twice, never infer missing digits.
     pub fn account(&mut self) -> Result<String> {
         let mut previous = None;
         for _ in 0..4 {
-            self.capture(65)?;
-            let img = view(&self.frame);
+            self.screen.capture(65)?;
+            let img = view(&self.screen.frame);
             if !img.sale_screen(self.reader) {
                 return Err("请先打开格连商店的出售页面".into());
             }
@@ -210,7 +220,9 @@ impl<'a> FoodShop<'a> {
                     },
                     None => None,
                 };
-                self.device.progress(index + 1, inventory.dishes.len());
+                self.screen
+                    .device
+                    .progress(index + 1, inventory.dishes.len());
                 match self
                     .inspect(index, slot, target.as_ref(), retain)
                     .map_err(|e| format!("第 {} 格，{e}", index + 1))?
@@ -228,7 +240,7 @@ impl<'a> FoodShop<'a> {
                 if targets.is_some() {
                     return Err("未找到全部待核对料理".into());
                 }
-                if !view(&self.frame).clear_list(self.reader) {
+                if !view(&self.screen.frame).clear_list(self.reader) {
                     return Err("请检查待售列表".into());
                 }
                 return Ok(inventory);
