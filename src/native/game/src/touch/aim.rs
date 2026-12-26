@@ -190,16 +190,18 @@ impl Session {
             hit, ring, fish, ..
         } = frame;
         let error = ring.and_then(|r| aim_offset(r, fish));
-        if !self
-            .aim
-            .observe(at, since.saturating_sub(age), fish, error, hit)
-        {
-            return Some(Input::Delay(0));
-        }
         // A solid ring can be behind a swimming fish. Allow one more
         // correction in that case, without hunting on every solid frame.
         let trailing =
             hit && !self.aim.corrected_tail && error.is_some_and(|[x, _]| direction * x >= 16.);
+        // Early acceptance of a projected hit can release the rod, but
+        // never use that partial motion to compute a second correction.
+        if !self
+            .aim
+            .observe(at, since.saturating_sub(age), fish, error, hit && !trailing)
+        {
+            return Some(Input::Delay(0));
+        }
         let obs = CastObservation {
             hit: hit && !trailing,
             fish: !fish.is_empty(),
@@ -389,11 +391,45 @@ mod tests {
             hit: true,
             ..first
         };
+        assert_eq!(s.aim(716, 152, 29, hit), Some(Input::Delay(0)));
         assert!(matches!(
-            s.aim(716, 152, 29, hit),
+            s.aim(754, 190, 32, hit),
             Some(Input::Drag([2070..=2090, _], _))
         ));
-        assert_eq!(s.aim(915, 172, 35, hit), Some(Input::Release));
+        assert_eq!(s.aim(916, 158, 35, hit), Some(Input::Release));
+    }
+
+    #[test]
+    fn a_partial_hit_does_not_issue_the_same_rightward_drag_twice() {
+        let mut s = held();
+        let seen = AimFrame {
+            fish: &[[670., 293.]],
+            heading: Some(Heading::Right),
+            ..Default::default()
+        };
+        s.aim(377, 377, 37, seen).unwrap();
+        let first = AimFrame {
+            fish: &[[675., 299.5]],
+            ring: Some([638., 249.]),
+            ..seen
+        };
+        assert_eq!(
+            s.aim(445, 398, 33, first),
+            Some(Input::Drag([2167, 821], 48))
+        );
+        let partial = AimFrame {
+            fish: &[[684.5, 317.]],
+            ring: Some([653., 280.]),
+            hit: true,
+            ..first
+        };
+        assert_eq!(s.aim(580, 127, 33, partial), Some(Input::Delay(0)));
+        let settled = AimFrame {
+            fish: &[[683.5, 318.]],
+            ring: Some([677., 304.]),
+            ..partial
+        };
+        assert_eq!(s.aim(681, 228, 48, settled), Some(Input::Release));
     }
 
     #[test]
