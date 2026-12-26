@@ -2,7 +2,7 @@ use std::num::NonZeroU32;
 
 use petit_game::{Escape, GainObservation, ReticleCalibration, Verify, reticle_chunks};
 use petit_task::{Reporting, Target, TargetAction, TargetOutcome};
-use pyo3::{exceptions::PyValueError, prelude::*};
+use pyo3::{buffer::PyBuffer, exceptions::PyValueError, prelude::*};
 
 fn action(value: Result<TargetAction, &'static str>) -> PyResult<&'static str> {
     Ok(match value.map_err(PyValueError::new_err)? {
@@ -241,7 +241,52 @@ impl Control {
     }
 }
 
+#[pyclass(name = "AimCamera", module = "maapetit._native")]
+#[derive(Default)]
+struct Camera {
+    inner: petit_game::AimCamera,
+    frame: Vec<u8>,
+}
+
+#[pymethods]
+impl Camera {
+    #[new]
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn observe(&mut self, py: Python<'_>, frame: PyBuffer<u8>) -> PyResult<(f64, f64)> {
+        // DailyRuntime captures a normalized view, including on wider monitors.
+        // The capture pool can reuse its backing store on the next request.
+        if frame.shape() != [720, 1280, 3] {
+            return Ok(self.inner.observe(&[]).into());
+        }
+        self.frame.resize(frame.item_count(), 0);
+        frame.copy_to_slice(py, &mut self.frame)?;
+        Ok(py.detach(|| self.inner.observe(&self.frame)).into())
+    }
+
+    #[getter]
+    fn last_step(&self) -> (f64, f64) {
+        self.inner.last_step().into()
+    }
+
+    #[getter]
+    fn move_shift(&self) -> (f64, f64) {
+        self.inner.move_shift().into()
+    }
+
+    fn consume_fish_shift(&mut self) -> (f64, f64) {
+        self.inner.consume_fish_shift().into()
+    }
+
+    fn mark_move_origin(&mut self) {
+        self.inner.mark_move_origin();
+    }
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<Camera>()?;
     m.add_class::<Control>()?;
     m.add_class::<Calibration>()?;
     m.add_function(wrap_pyfunction!(split_reticle_move, m)?)?;

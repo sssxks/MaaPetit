@@ -5,10 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 import math
 
-import cv2
-import numpy as np
-
-from maapetit._native import fish_lead, fish_motion
+from maapetit._native import AimCamera as _AimCameraMotionTracker, fish_lead, fish_motion
 from maapetit.agent.img_types import Frame
 
 from .models import FishShadow, CastReticle
@@ -56,129 +53,6 @@ def _is_pond_target(
 ) -> bool:
     px, py = _pond_projected_target(target, shift, now)
     return _ref_dist(fish.cx - px, fish.cy - py, scale) <= _pond_identity_radius(now - target.last_seen_at)
-
-
-def _subpixel_peak_2d(res: Frame, mx: int, my: int) -> tuple[float, float]:
-    """Parabolic 1D sub-pixel refinement along X and Y around a `matchTemplate` peak."""
-    rh, rw = res.shape[:2]
-    ox = oy = 0.0
-    if 0 < mx < rw - 1:
-        a, b, c = float(res[my, mx - 1]), float(res[my, mx]), float(res[my, mx + 1])
-        denom = a - 2.0 * b + c
-        if abs(denom) > 1e-6:
-            ox = max(-0.5, min(0.5, 0.5 * (a - c) / denom))
-    if 0 < my < rh - 1:
-        a, b, c = float(res[my - 1, mx]), float(res[my, mx]), float(res[my + 1, mx])
-        denom = a - 2.0 * b + c
-        if abs(denom) > 1e-6:
-            oy = max(-0.5, min(0.5, 0.5 * (a - c) / denom))
-    return (mx + ox, my + oy)
-
-
-def _estimate_aim_bg_shift(prev_small: Frame, curr_small: Frame) -> tuple[float, float]:
-    """Estimate static-background screen shift `(bg_dx, bg_dy)` between two 1/4-res aim crops.
-
-    While holding LMB, the game camera smoothly pans (~0.55x) toward the cast reticle and
-    jumps vertically (~±80 px at 720p) when crossing an elevation cliff. Matching four
-    quadrant patches at 1/4 resolution (~3-4 ms) captures both smooth pans and large
-    single-step elevation jumps while staying immune to local player/reticle motion and
-    uniform/blank test frames.
-    """
-    if prev_small.shape != curr_small.shape or prev_small.size == 0:
-        return (0.0, 0.0)
-    sh, sw = prev_small.shape[:2]
-    if sh < 80 or sw < 120 or float(np.std(prev_small)) < 2.5 or float(np.std(curr_small)) < 2.5:
-        return (0.0, 0.0)
-    px = min(36, sw // 5)
-    py = min(28, sh // 4)
-    pw = max(24, (sw - 2 * px) // 2)
-    ph = max(20, (sh - 2 * py) // 2)
-    quadrants = (
-        (px, py),
-        (sw - px - pw, py),
-        (px, sh - py - ph),
-        (sw - px - pw, sh - py - ph),
-    )
-    shifts: list[tuple[float, float, float]] = []
-    for tx, ty in quadrants:
-        tpl = prev_small[ty : ty + ph, tx : tx + pw]
-        if float(np.std(tpl)) < 3.5:
-            continue
-        sx0, sy0 = max(0, tx - px), max(0, ty - py)
-        sx1, sy1 = min(sw, tx + pw + px), min(sh, ty + ph + py)
-        search = curr_small[sy0:sy1, sx0:sx1]
-        if search.shape[0] < ph or search.shape[1] < pw:
-            continue
-        res = cv2.matchTemplate(search, tpl, cv2.TM_CCOEFF_NORMED)
-        _, mv, _, ml = cv2.minMaxLoc(res)
-        if float(mv) >= 0.62:
-            rx, ry = _subpixel_peak_2d(res, int(ml[0]), int(ml[1]))
-            shifts.append(((sx0 + rx - tx) * 4.0, (sy0 + ry - ty) * 4.0, float(mv)))
-    if not shifts:
-        return (0.0, 0.0)
-    if len(shifts) >= 2:
-        mx = float(np.median([s[0] for s in shifts]))
-        my = float(np.median([s[1] for s in shifts]))
-        good = [(x, y) for x, y, _ in shifts if math.hypot(x - mx, y - my) <= 18.0]
-        if len(good) >= 2:
-            return (
-                float(np.median([p[0] for p in good])),
-                float(np.median([p[1] for p in good])),
-            )
-        best = max(shifts, key=lambda s: s[2])
-        return (best[0], best[1]) if best[2] >= 0.78 else (0.0, 0.0)
-    return (shifts[0][0], shifts[0][1]) if shifts[0][2] >= 0.75 else (0.0, 0.0)
-
-
-class _AimCameraMotionTracker:
-    """Tracks frame-to-frame background translation during LMB aiming for world-space servoing."""
-
-    def __init__(self) -> None:
-        self._prev_small: Frame | None = None
-        self._last_step: tuple[float, float] = (0.0, 0.0)
-        self._move_shift: tuple[float, float] = (0.0, 0.0)
-        self._fish_shift: tuple[float, float] = (0.0, 0.0)
-
-    @staticmethod
-    def _prep(frame: Frame) -> Frame | None:
-        if frame.ndim != 3 or frame.shape[0] < 360 or frame.shape[1] < 640:
-            return None
-        h, w = frame.shape[:2]
-        roi = frame[int(h * 0.16) : int(h * 0.88), int(w * 0.14) : int(w * 0.90)]
-        small = cv2.resize(roi, (roi.shape[1] // 4, roi.shape[0] // 4), interpolation=cv2.INTER_AREA)
-        return cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-
-    def observe(self, frame: Frame) -> tuple[float, float]:
-        small = self._prep(frame)
-        if small is None:
-            self._last_step = (0.0, 0.0)
-            return self._last_step
-        if self._prev_small is None:
-            self._prev_small = small
-            self._last_step = (0.0, 0.0)
-            return self._last_step
-        dx, dy = _estimate_aim_bg_shift(self._prev_small, small)
-        self._prev_small = small
-        self._last_step = (dx, dy)
-        self._move_shift = (self._move_shift[0] + dx, self._move_shift[1] + dy)
-        self._fish_shift = (self._fish_shift[0] + dx, self._fish_shift[1] + dy)
-        return self._last_step
-
-    def mark_move_origin(self) -> None:
-        self._move_shift = (0.0, 0.0)
-
-    def consume_fish_shift(self) -> tuple[float, float]:
-        shift = self._fish_shift
-        self._fish_shift = (0.0, 0.0)
-        return shift
-
-    @property
-    def move_shift(self) -> tuple[float, float]:
-        return self._move_shift
-
-    @property
-    def last_step(self) -> tuple[float, float]:
-        return self._last_step
 
 
 @dataclass

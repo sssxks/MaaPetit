@@ -208,8 +208,6 @@ from .coastal.target_tracking import (
     capture_view_scale as capture_view_scale,
     _ref_dist as _ref_dist,
     _is_pond_target as _is_pond_target,
-    _subpixel_peak_2d as _subpixel_peak_2d,
-    _estimate_aim_bg_shift as _estimate_aim_bg_shift,
     _AimCameraMotionTracker as _AimCameraMotionTracker,
     _ReticleHistory as _ReticleHistory,
     _ai_conf_of as _ai_conf_of,
