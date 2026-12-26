@@ -27,7 +27,7 @@ public final class CoastalRun extends Instrumentation {
         String mode = args.getString("mode", "probe");
         boolean field = mode.equals("probe") || mode.equals("cast") || mode.equals("patrol");
         CoastalCore core = new CoastalCore();
-        try (CoastalModels models = new CoastalModels(getTargetContext().getAssets(), threads())) {
+        try (CoastalModels models = new CoastalModels(getTargetContext().getAssets(), threads(), profile("fish"))) {
             String status = switch (mode) {
                 case "probe", "cast", "patrol" -> live(core, models, mode, patrol(mode));
                 case "sequence" -> {
@@ -66,6 +66,11 @@ public final class CoastalRun extends Instrumentation {
         return parsed;
     }
 
+    private String profile(String model) {
+        if (!"replay".equals(args.getString("mode")) || !"yes".equals(args.getString("operators"))) return null;
+        return new File(getTargetContext().getCacheDir(), model).getAbsolutePath();
+    }
+
     private int threads() {
         if (!"replay".equals(args.getString("mode"))) return 0;
         int count = Integer.parseInt(args.getString("threads", "0"));
@@ -100,14 +105,20 @@ public final class CoastalRun extends Instrumentation {
             File trace = new File(getTargetContext().getCacheDir(), "coastal.trace");
             Debug.startMethodTracingSampling(trace.getAbsolutePath(), 32 * 1024 * 1024, 5000);
         }
-        try {
-            return replayFrames(core, models, files);
+        try (var mask = "yes".equals(args.getString("scan"))
+                ? new CoastMask(getTargetContext(), profile("shore")) : null) {
+            String result = replayFrames(core, models, mask, files);
+            if (profile("fish") != null) {
+                report("fishProfile=" + models.finishProfile());
+                if (mask != null) report("shoreProfile=" + mask.finishProfile());
+            }
+            return result;
         } finally {
             if (sample) Debug.stopMethodTracing();
         }
     }
 
-    private String replayFrames(CoastalCore core, CoastalModels models, File[] files) throws Exception {
+    private String replayFrames(CoastalCore core, CoastalModels models, CoastMask mask, File[] files) throws Exception {
         for (File file : files) {
             Bitmap frame = BitmapFactory.decodeFile(file.getAbsolutePath());
             if (frame == null) throw new IllegalArgumentException(file.getName());
@@ -115,14 +126,17 @@ public final class CoastalRun extends Instrumentation {
                 long start = SystemClock.elapsedRealtimeNanos();
                 int flags = core.observe(frame);
                 long hud = SystemClock.elapsedRealtimeNanos();
-                boolean detect = "yes".equals(args.getString("all")) || file.getName().startsWith("aim");
+                if (mask != null) mask.segment(core);
+                long coast = SystemClock.elapsedRealtimeNanos();
+                boolean detect = mask != null || "yes".equals(args.getString("all")) || file.getName().startsWith("aim");
                 var scene = detect ? models.detect(core) : null;
                 long end = SystemClock.elapsedRealtimeNanos();
                 String predictions = "";
                 if (scene != null) {
                     var result = scene.json();
                     result.put("hudUs", (hud - start) / 1000);
-                    result.put("detectUs", (end - hud) / 1000);
+                    if (mask != null) result.put("shoreUs", (coast - hud) / 1000);
+                    result.put("detectUs", (end - coast) / 1000);
                     if (scene.reticle() != null && scene.reticle().state() == CoastalModels.State.MISS) {
                         int[] point = CoastalCore.rodButton();
                         int[] drag = CoastalCore.drag(point[0], point[1], scene);

@@ -46,12 +46,13 @@ public final class CoastalModels implements AutoCloseable {
         final FloatBuffer input;
         final long[] shape;
 
-        Model(AssetManager assets, String path, int width, int height, int threads) throws IOException, OrtException {
+        Model(AssetManager assets, String path, int width, int height, int threads, String profile) throws IOException, OrtException {
             shape = new long[]{1, 3, height, width};
             input = ByteBuffer.allocateDirect(3 * width * height * Float.BYTES)
                     .order(ByteOrder.nativeOrder()).asFloatBuffer();
             try (InputStream stream = assets.open(path);
                  OrtSession.SessionOptions options = new OrtSession.SessionOptions()) {
+                if (profile != null) options.enableProfiling(profile);
                 if (threads > 0) options.setIntraOpNumThreads(threads);
                 ByteArrayOutputStream data = new ByteArrayOutputStream();
                 byte[] chunk = new byte[16384];
@@ -75,12 +76,12 @@ public final class CoastalModels implements AutoCloseable {
         }
     }
 
-    CoastalModels(AssetManager assets, int threads) throws IOException, OrtException {
+    CoastalModels(AssetManager assets, int threads, String profile) throws IOException, OrtException {
         byte[] miss = loadPattern(assets, "cast_bobber_miss.png");
         byte[] hit = loadPattern(assets, "cast_bobber_hit.png");
-        fish = new Model(assets, "fish_det.onnx", 640, 384, threads);
+        fish = new Model(assets, "fish_det.onnx", 640, 384, threads, profile);
         try {
-            reticle = new Model(assets, "reticle_cls.onnx", 96, 96, threads);
+            reticle = new Model(assets, "reticle_cls.onnx", 96, 96, threads, null);
             try {
                 finder = new CoastalCore.Finder(miss, hit);
             } catch (RuntimeException | LinkageError error) {
@@ -119,6 +120,8 @@ public final class CoastalModels implements AutoCloseable {
         core.desktopView(pixels);
         return new Detection(detectFish(), detectReticle());
     }
+
+    String finishProfile() throws OrtException { return fish.session.endProfiling(); }
 
     record Box(float x, float y, float w, float h, float score, boolean gold) {
         double cx() { return Math.rint(x) + Math.max(1, Math.rint(w)) / 2; }
