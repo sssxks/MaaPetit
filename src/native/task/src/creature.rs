@@ -155,6 +155,8 @@ pub fn harvest_aliases() -> &'static AliasesByLanguage {
 
 pub struct Catalog {
     entries: HashMap<String, (Kind, Rarity)>,
+    // Only inspect spans that can start at the current character.
+    widths: HashMap<char, Vec<usize>>,
 }
 
 impl Catalog {
@@ -188,7 +190,7 @@ impl Catalog {
             }
             entries.insert(name, (kind, rarity));
         }
-        Self { entries }
+        Self::new(entries)
     }
 
     pub fn desktop() -> Self {
@@ -196,7 +198,28 @@ impl Catalog {
         for e in handbook() {
             entries.insert(e.names["zh-CN"].clone(), (e.kind, tier(e.rank)));
         }
-        Self { entries }
+        Self::new(entries)
+    }
+
+    fn new(entries: HashMap<String, (Kind, Rarity)>) -> Self {
+        let mut widths = HashMap::<char, Vec<usize>>::new();
+        let mut index = |key: &str| {
+            if let Some(first) = key.chars().next() {
+                let lengths = widths.entry(first).or_default();
+                if !lengths.contains(&key.len()) {
+                    lengths.push(key.len());
+                }
+            }
+        };
+        for key in entries.keys() {
+            index(key);
+        }
+        for (&key, &target) in long_aliases() {
+            if entries.contains_key(target) {
+                index(key);
+            }
+        }
+        Self { entries, widths }
     }
 
     pub fn entries(&self) -> impl Iterator<Item = Creature<'_>> {
@@ -318,26 +341,31 @@ impl Catalog {
             Cow::Owned(s) => Some(s.as_str()),
             Cow::Borrowed(_) => None,
         }) {
-            let names = self.entries().map(|e| (e.name, e));
-            let aliases = long_aliases()
-                .iter()
-                .filter_map(|&(k, n)| Some((k, self.get(n)?)));
-            for (key, entry) in names.chain(aliases).filter(|(_, e)| allow(e.kind)) {
-                let pos = if rightmost {
-                    body.rfind(key)
-                } else {
-                    body.find(key)
+            for (pos, (start, first)) in body.char_indices().enumerate() {
+                let Some(widths) = self.widths.get(&first) else {
+                    continue;
                 };
-                let Some(pos) = pos else { continue };
-                let pos = body[..pos].chars().count();
-                let len = key.chars().count();
-                let score = if rightmost {
-                    (pos + len, len)
-                } else {
-                    (len, usize::MAX - pos)
-                };
-                if best.is_none_or(|(old, _)| score > old) {
-                    best = Some((score, entry));
+                for &width in widths {
+                    let Some(key) = body.get(start..start + width) else {
+                        continue;
+                    };
+                    let len = key.chars().count();
+                    let score = if rightmost {
+                        (pos + len, len)
+                    } else {
+                        (len, usize::MAX - pos)
+                    };
+                    if best.is_some_and(|(old, _)| score <= old) {
+                        continue;
+                    }
+                    // Short regional aliases are safe only in exact and tail contexts.
+                    let entry = self.get(key).filter(|e| allow(e.kind)).or_else(|| {
+                        let target = long_aliases().get(key)?;
+                        self.get(target).filter(|e| allow(e.kind))
+                    });
+                    if let Some(entry) = entry {
+                        best = Some((score, entry));
+                    }
                 }
             }
         }
@@ -403,8 +431,8 @@ fn max_phrase() -> usize {
     *MAX
 }
 
-fn long_aliases() -> &'static [(&'static str, &'static str)] {
-    static LONG: LazyLock<Vec<(&str, &str)>> = LazyLock::new(|| {
+fn long_aliases() -> &'static HashMap<&'static str, &'static str> {
+    static LONG: LazyLock<HashMap<&str, &str>> = LazyLock::new(|| {
         let harvest = &harvest_aliases().chinese;
         FishSpecies::all()
             .iter()
