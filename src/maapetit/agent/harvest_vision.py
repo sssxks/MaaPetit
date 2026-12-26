@@ -35,11 +35,7 @@ from maapetit.agent.game_view import hud_roi, ocr_roi, panel_roi, scale_bottom_a
 from maapetit.agent.img_types import Frame, MaskBool
 from maapetit.agent.zh_text import ZH_RECIPE_AND_CROP_ALIASES
 
-# Lightweight ROI slice for skipping duplicate OCR while a toast stays stationary.
-_TOAST_SIG_X0 = 64
-_TOAST_SIG_X1 = 320
-_TOAST_SIG_Y0 = 326
-_TOAST_SIG_Y1 = 454
+_TOAST_STRIP = (64, 326, 256, 128)
 
 
 class _HarvestOcrRuntime(Protocol):
@@ -133,32 +129,23 @@ def extract_creature_dialogue_info(texts: Iterable[str]) -> CreatureCatchObserva
     return CreatureCatchObservation(*row, source="dialogue") if row else None
 
 
-def _compute_toast_text_mask(
-    frame: Frame,
-    *,
-    horizontal_scale: float = 1.0,
-) -> MaskBool | None:
-    """Compute a downsampled neutral-white glyph mask inside the left toast text strip.
+def _toast_mask(frame: Frame, horizontal_scale: float) -> tuple[tuple[int, int], bytes] | None:
+    """Anchor on the left edge and copy whole rows to avoid a strided copy per pixel."""
+    x, y, w, h = hud_roi(_TOAST_STRIP, horizontal_scale) if horizontal_scale < 0.999 else _TOAST_STRIP
+    if frame.ndim != 3 or frame.shape[0] < y + h or frame.shape[1] < x + w:
+        return None
+    dtype = np.uint8 if frame.dtype == np.uint8 else np.float64
+    strip = np.ascontiguousarray(frame[y:y + h:2, x:x + w], dtype=dtype)
+    return (strip.shape[0], (w + 1) // 2), _native.HarvestWatcher.mask(strip)
 
-    Insensitive to 3D world movement behind the translucent pill while catching any new,
-    stacked, or swapped toast line in <0.05ms so stationary non-creature toasts skip OCR.
-    On ultrawide the left-anchored toast is squeezed towards the screen edge, so the
-    reference strip is mapped with `hud_roi` instead of being sampled at fixed x.
-    """
-    if frame.ndim != 3:
+
+def _compute_toast_text_mask(frame: Frame, *, horizontal_scale: float = 1.0) -> MaskBool | None:
+    """Expose the same glyph mask as a boolean array for frame inspection."""
+    result = _toast_mask(frame, horizontal_scale)
+    if result is None:
         return None
-    x0, x1, y0, y1 = _TOAST_SIG_X0, _TOAST_SIG_X1, _TOAST_SIG_Y0, _TOAST_SIG_Y1
-    if horizontal_scale < 0.999:
-        x0, y0, w, h = hud_roi(
-            (_TOAST_SIG_X0, _TOAST_SIG_Y0, _TOAST_SIG_X1 - _TOAST_SIG_X0, _TOAST_SIG_Y1 - _TOAST_SIG_Y0),
-            horizontal_scale,
-        )
-        x1, y1 = x0 + w, y0 + h
-    if frame.shape[0] < y1 or frame.shape[1] < x1:
-        return None
-    small = frame[y0:y1:2, x0:x1:2]
-    packed = _native.HarvestWatcher.mask(small.tobytes(), small.shape[2])
-    return np.frombuffer(packed, dtype=np.bool_).reshape(small.shape[:2])
+    shape, packed = result
+    return np.frombuffer(packed, dtype=np.bool_).reshape(shape)
 
 
 class ResidentHarvestWatcher:
@@ -225,9 +212,8 @@ class ResidentHarvestWatcher:
             frame, center_y=CATCH_TOAST_UPPER_BADGE_CY, horizontal_scale=h_scale,
         )
 
-        text_mask = _compute_toast_text_mask(frame, horizontal_scale=h_scale)
         flags = ((upper_rarity, upper_is_friend), (bottom_rarity, bottom_is_friend))
-        mask = ((text_mask.shape[0], text_mask.shape[1]), text_mask.tobytes()) if text_mask is not None else None
+        mask = _toast_mask(frame, h_scale)
         if not self._state.read_toast(flags, mask):
             return []
 

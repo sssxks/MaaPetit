@@ -79,3 +79,13 @@ def test_ocr_failure_commits_toast_but_retries_bubble(monkeypatch):
     assert upgrade is not None and upgrade.mode == "upgrade"
     assert upgrade.observation.is_radiant and not upgrade.observation.is_new
     assert upgrade.observation.origin is owner and owner.account_key == "A"
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.float32, np.float64])
+def test_mask_on_strided_frames_and_color_thresholds(dtype):
+    frame = np.zeros((454, 640, 3), dtype=dtype)[:, ::2]
+    frame[326, 64:72:2] = [(185, 230, 210), (185, 231, 210), (184, 184, 184), (255, 255, 255)]
+    mask = vision._compute_toast_text_mask(frame)
+    assert mask is not None and mask.shape == (64, 128)
+    assert mask[0, :4].tolist() == [True, False, False, True]
+    assert vision._compute_toast_text_mask(frame[:-1]) is None

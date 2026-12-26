@@ -54,15 +54,24 @@ impl Signature {
     }
 }
 
-pub fn glyphs(bytes: &[u8], channels: std::num::NonZeroUsize) -> Vec<u8> {
-    bytes
-        .chunks_exact(channels.get())
-        .map(|pixel| {
-            let low = *pixel.iter().min().unwrap();
-            let high = *pixel.iter().max().unwrap();
-            u8::from(low >= 185 && high - low <= 45)
-        })
-        .collect()
+/// Neutral bright strokes on the translucent toast.
+pub fn glyph<T: Copy + PartialOrd + From<u8> + std::ops::Sub<Output = T>>(
+    mut channels: impl Iterator<Item = T>,
+) -> bool {
+    let Some(first) = channels.next() else {
+        return false;
+    };
+    let (mut low, mut high) = (first, first);
+    for value in channels {
+        if value < low {
+            low = value;
+        } else if value > high {
+            high = value;
+        } else if value.partial_cmp(&low).is_none() {
+            return false;
+        }
+    }
+    low >= T::from(185) && high - low <= T::from(45)
 }
 
 #[derive(Default)]

@@ -1,5 +1,10 @@
 use crate::{creature::CreatureCatalog, species::badge};
+use petit_task::harvest::state::{self, Decision, Marks, Recent, Signature, Watcher};
 use petit_task::harvest::{Badge, Hit, Materials, Observation, Resident, Slot};
+use pyo3::{
+    buffer::{Element, PyBuffer},
+    types::{PyBytes, PyList},
+};
 use pyo3::{exceptions::PyValueError, prelude::*};
 use std::collections::{HashMap, HashSet};
 
@@ -89,8 +94,6 @@ impl HarvestReader {
         )
     }
 }
-use petit_task::harvest::state::{self, Decision, Marks, Recent, Signature, Watcher};
-use pyo3::types::{PyBytes, PyList};
 
 type Input = (Vec<Ocr>, Rect, f64);
 type Mask<'a> = ([usize; 2], &'a [u8]);
@@ -115,6 +118,38 @@ fn recent(record: Bound<'_, PyAny>) -> PyResult<Recent> {
     })
 }
 
+fn mask_bytes<'py, T>(py: Python<'py>, strip: PyBuffer<T>) -> PyResult<Bound<'py, PyBytes>>
+where
+    T: Element + Copy + PartialOrd + From<u8> + std::ops::Sub<Output = T>,
+{
+    let &[height, width, channels] = strip.shape() else {
+        return Err(PyValueError::new_err("expected H×W×C strip"));
+    };
+    if width == 0
+        || channels == 0
+        || width
+            .checked_mul(height)
+            .and_then(|n| n.checked_mul(channels))
+            != Some(strip.item_count())
+    {
+        return Err(PyValueError::new_err("invalid toast strip"));
+    }
+    // Copy the sampled rows while Python owns the capture buffer.
+    let pixels = strip.to_vec(py)?;
+    let cols = width.div_ceil(2);
+    PyBytes::new_with(py, cols * height, |mask| {
+        for (row, out) in pixels
+            .chunks_exact(width * channels)
+            .zip(mask.chunks_exact_mut(cols))
+        {
+            for (pixel, sample) in row.chunks_exact(channels).step_by(2).zip(out) {
+                *sample = u8::from(state::glyph(pixel.iter().copied()));
+            }
+        }
+        Ok(())
+    })
+}
+
 #[pymethods]
 impl HarvestWatcher {
     #[new]
@@ -134,10 +169,12 @@ impl HarvestWatcher {
     const DIALOGUE_DEDUP_WINDOW: f64 = state::DEDUP;
 
     #[staticmethod]
-    fn mask<'py>(py: Python<'py>, pixels: &[u8], channels: usize) -> PyResult<Bound<'py, PyBytes>> {
-        let channels = std::num::NonZeroUsize::new(channels)
-            .ok_or_else(|| PyValueError::new_err("empty pixel"))?;
-        Ok(PyBytes::new(py, &state::glyphs(pixels, channels)))
+    fn mask<'py>(frame: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBytes>> {
+        if let Ok(bytes) = PyBuffer::<u8>::get(frame) {
+            mask_bytes(frame.py(), bytes)
+        } else {
+            mask_bytes(frame.py(), PyBuffer::<f64>::get(frame)?)
+        }
     }
 
     fn begin(&mut self, now: f64, records: &Bound<'_, PyList>) -> PyResult<()> {
