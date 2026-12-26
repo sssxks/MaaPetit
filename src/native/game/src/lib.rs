@@ -15,7 +15,10 @@ pub use pc::flick::{
     FlickAxis, FlickChange, FlickChangeDetector, FlickDirection, FlickFitError, FlickMeasurement,
     FlickModel, FlickMotion, FlickObservation, FlickReport, FlickSample, FlickSkip, FlickTrial,
 };
-pub use pc::pond::{PondCurve, PondError, PondResponse};
+pub use pc::pond::{
+    POND_MAX_INTERVAL, POND_MAX_SPEED, PondCurve, PondError, PondFrame, PondMotion, PondResponse,
+    PondStep, REST_SECONDS, SWIM_SECONDS, remaining_fraction,
+};
 pub use pc::servo::{
     Correction, GainObservation, ReticleCalibration, ReticleControl, ReticleResponse,
     reticle_chunks,
