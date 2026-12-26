@@ -26,6 +26,8 @@ pub(super) fn register_recognition() -> maa_framework::MaaResult<()> {
 
 pub(super) const ACTIONS: &[(&str, Action)] = &[
     #[cfg(windows)]
+    ("maapetit.flower_placement", flower::run),
+    #[cfg(windows)]
     ("maapetit.close_game", close_game::run),
     ("maapetit.claim_mail", claim::mail),
     ("maapetit.claim_events", claim::events),
