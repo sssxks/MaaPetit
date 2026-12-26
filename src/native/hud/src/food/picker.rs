@@ -17,10 +17,11 @@ impl Serving {
 
 impl FoodView<'_> {
     pub fn servings(self) -> Vec<Vec<Serving>> {
+        let gold = |[r, g, b]: [u8; 3]| {
+            r.saturating_sub(b) > 63 && r > 168 && (123..221).contains(&g) && b > 37
+        };
         let mut coins = self
-            .blobs([340, 165, 950, 385], |[r, g, b]| {
-                r.saturating_sub(b) > 63 && r > 168 && (123..221).contains(&g) && b > 37
-            })
+            .blobs([340, 165, 950, 385], gold)
             .into_iter()
             .filter_map(|bbox| {
                 if !(14..=18).contains(&bbox.width) || !(14..=18).contains(&bbox.height) {
@@ -28,7 +29,9 @@ impl FoodView<'_> {
                 }
                 let x = bbox.x + bbox.width / 2;
                 let y = bbox.y + bbox.height / 2;
-                if y < 183 {
+                // Citrus slices inside the drink icon have a coin-sized gold
+                // outline, but the interior is much paler than a price coin.
+                if y < 183 || self.count([x - 8, y - 8, x + 8, y + 8], gold) < 162 {
                     return None;
                 }
                 let col = (x + 42 - 375) / 84;
