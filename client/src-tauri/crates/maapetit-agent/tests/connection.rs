@@ -350,12 +350,24 @@ fn check_replay(
         assert_eq!(history[1]["matched"], false);
     }
     // A real shop frame is neither the mailbox nor a valid target for input.
-    for entry in ["MaaPetit_ClaimMail", "MaaPetit_ClaimEvents"] {
+    let guarded = [
+        "MaaPetit_ClaimMail",
+        "MaaPetit_ClaimEvents",
+        #[cfg(windows)]
+        "MaaPetit_CoastalFishing",
+        #[cfg(windows)]
+        "MaaPetit_InlandLakeFishing",
+        #[cfg(windows)]
+        "MaaPetit_BazaarBridgeFishing",
+        #[cfg(windows)]
+        "MaaPetit_CoastalPatrolTest",
+    ];
+    for entry in guarded {
         assert!(tasker.post_task(entry, "{}")?.wait().failed());
     }
     let log = fs::read_dir(data.join("debug/messages"))?.next().unwrap()?;
     let contents = fs::read_to_string(log.path())?;
-    for entry in ["MaaPetit_ClaimMail", "MaaPetit_ClaimEvents"] {
+    for entry in guarded {
         assert!(contents
             .lines()
             .any(|line| line.contains(entry) && line.contains("游戏不在前台")));
