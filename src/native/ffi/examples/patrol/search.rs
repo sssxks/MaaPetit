@@ -117,7 +117,7 @@ impl Scans {
     }
 }
 
-fn outcomes(casts: &[&Cast]) -> Value {
+pub(super) fn outcomes(casts: &[&Cast]) -> Value {
     json!({
         "releases": casts.len(),
         "bites": casts.iter().filter_map(|c| c.hook()).count(),

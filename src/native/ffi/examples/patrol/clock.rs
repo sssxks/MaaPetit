@@ -44,6 +44,8 @@ impl Window {
                     catches += usize::from(cast.caught && self.includes(landed));
                     previous = Some((true, landed));
                 }
+            } else if let Some(splash) = &cast.splash {
+                waiting += self.duration(cast.released, cast.released + splash.elapsed);
             }
         }
         let elapsed = self.end - self.start;

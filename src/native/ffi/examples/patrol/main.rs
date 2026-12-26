@@ -4,6 +4,7 @@
 mod clock;
 mod landing;
 mod search;
+mod splash;
 
 use landing::Sampling;
 use search::Scans;
@@ -28,6 +29,7 @@ struct Cast {
     released: u64,
     aim: u64,
     distance: Option<f64>,
+    splash: Option<splash::Splash>,
     wait: Option<Wait>,
     landed: Option<u64>,
     caught: bool,
@@ -38,12 +40,20 @@ struct Wait {
     dip: i64,
     elapsed: u64,
     hooked: bool,
+    rest: Option<Center>,
 }
 
 impl Cast {
     fn last_event(&self) -> u64 {
-        self.landed
-            .unwrap_or_else(|| self.released + self.wait.as_ref().map_or(0, |w| w.elapsed))
+        self.landed.unwrap_or_else(|| {
+            self.released
+                + self
+                    .wait
+                    .as_ref()
+                    .map(|w| w.elapsed)
+                    .or_else(|| self.splash.as_ref().map(|s| s.elapsed))
+                    .unwrap_or_default()
+        })
     }
 
     fn dip(&self) -> Option<u64> {
@@ -121,19 +131,30 @@ fn parse(text: &str) -> Result<Patrol> {
                 released,
                 aim,
                 distance,
+                splash: None,
                 wait: None,
                 landed: None,
                 caught: false,
                 sampling: None,
             });
         } else if let Some(cast) = casts.last_mut() {
-            if line.starts_with("firstDipMs=") {
+            if line.starts_with("splashMs=") {
+                let splash = splash::Splash::parse(line)?;
+                ensure!(
+                    cast.splash.is_none()
+                        && cast.wait.is_none()
+                        && cast.released.checked_add(splash.elapsed).is_some(),
+                    "unexpected splash"
+                );
+                cast.splash = Some(splash);
+            } else if line.starts_with("firstDipMs=") {
                 let dip = field(line, "firstDipMs=")?.parse()?;
                 let elapsed = field(line, "waitMs=")?.parse()?;
                 let hooked = field(line, "hooked=")?.parse()?;
                 ensure!(
                     cast.wait.is_none()
                         && cast.released.checked_add(elapsed).is_some()
+                        && cast.splash.as_ref().is_none_or(|s| s.elapsed <= elapsed)
                         && dip >= -1
                         && (dip <= 0 || dip as u64 <= elapsed),
                     "inconsistent wait at {} ms",
@@ -143,6 +164,7 @@ fn parse(text: &str) -> Result<Patrol> {
                     dip,
                     elapsed,
                     hooked,
+                    rest: splash::resting_position(line, dip)?,
                 });
             } else if line.starts_with("sampleUs=") {
                 ensure!(
@@ -221,6 +243,7 @@ fn profile(patrol: &Patrol) -> Value {
         "evidence": Sampling::profile(casts),
         "search": patrol.scans.profile(casts),
         "trace": patrol.trace,
+        "splash": splash::profile(casts),
         "ms": {
             "previous_evidence_to_press": stats(casts.windows(2).filter_map(|p|
                 (p[1].released - p[1].aim).checked_sub(p[0].landed?))),
