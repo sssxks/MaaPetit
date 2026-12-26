@@ -152,40 +152,59 @@ impl<'a> Params<'a> {
             Cow::Owned(vec![0; outputs])
         };
         ensure!(raw_bias.len() == outputs, "invalid bias length");
-        let n = outputs.next_multiple_of(16);
-        let depth = (channels * kernel * kernel).next_multiple_of(4);
-        let mut weights = vec![0; n * depth];
-        let mut bias = vec![0; n];
-        let mut scale = vec![1.; n];
-        for o in 0..outputs {
-            let mut sum = 0i32;
-            for xy in 0..kernel * kernel {
-                for c in 0..channels {
-                    let v = w[(o * channels + c) * kernel * kernel + xy];
-                    let p = xy * channels + c;
-                    let index = (o / 16) * depth * 16 + (p / 4) * 64 + (o % 16) * 4 + p % 4;
-                    weights[index] = v;
-                    sum += v as i8 as i32;
-                }
-            }
-            bias[o] = raw_bias[o]
-                .checked_sub(sum * i32::from(x.zero))
-                .context("bias overflow")?;
-            scale[o] = x.scale * scales[o] / y.scale;
-        }
-        Ok(Conv {
-            channels,
-            outputs,
-            kernel,
-            stride: strides[0] as usize,
-            pad_value: x.zero,
-            zero: y.zero,
-            weights,
-            bias,
-            scale,
-            activation: vec![],
-        })
+        pack(
+            [outputs, channels, kernel, strides[0] as usize],
+            &w,
+            &raw_bias,
+            &scales,
+            x,
+            y,
+        )
     }
+}
+
+// Both imported QLinearConv and native quantization start from OIHW.
+pub(super) fn pack(
+    [outputs, channels, kernel, stride]: [usize; 4],
+    w: &[u8],
+    raw_bias: &[i32],
+    scales: &[f32],
+    x: Quant,
+    y: Quant,
+) -> Result<Conv> {
+    let n = outputs.next_multiple_of(16);
+    let depth = (channels * kernel * kernel).next_multiple_of(4);
+    let mut weights = vec![0; n * depth];
+    let mut bias = vec![0; n];
+    let mut scale = vec![1.; n];
+    for o in 0..outputs {
+        let mut sum = 0i32;
+        for xy in 0..kernel * kernel {
+            for c in 0..channels {
+                let v = w[(o * channels + c) * kernel * kernel + xy];
+                let p = xy * channels + c;
+                let index = (o / 16) * depth * 16 + (p / 4) * 64 + (o % 16) * 4 + p % 4;
+                weights[index] = v;
+                sum += v as i8 as i32;
+            }
+        }
+        bias[o] = raw_bias[o]
+            .checked_sub(sum * i32::from(x.zero))
+            .context("bias overflow")?;
+        scale[o] = x.scale * scales[o] / y.scale;
+    }
+    Ok(Conv {
+        channels,
+        outputs,
+        kernel,
+        stride,
+        pad_value: x.zero,
+        zero: y.zero,
+        weights,
+        bias,
+        scale,
+        activation: vec![],
+    })
 }
 
 pub(super) fn remap(from: Quant, to: Quant) -> Vec<u8> {

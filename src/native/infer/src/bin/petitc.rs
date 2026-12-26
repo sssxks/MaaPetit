@@ -1,44 +1,67 @@
+//! Offline compiler. The calibration reader takes consecutive NCHW float32
+//! input tensors, matching the ONNX input exactly.
 use anyhow::{Context, Result, bail};
-use std::path::PathBuf;
+use petit_infer::{Calibrator, Model};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+fn quantize(onnx: &[u8], file: &Path) -> Result<Model> {
+    let mut c = Calibrator::new(onnx)?;
+    let mut data = std::fs::File::open(file)?;
+    let mut frame = vec![0f32; c.model().input_shape().iter().product()];
+    let bytes = bytemuck::cast_slice_mut(&mut frame);
+    while data.read(&mut bytes[..1])? != 0 {
+        data.read_exact(&mut bytes[1..])
+            .context("truncated calibration frame")?;
+        c.observe(bytemuck::cast_slice(bytes))?;
+    }
+    println!("{} calibration frames", c.samples());
+    c.finish()
+}
 
 fn main() -> Result<()> {
     let mut args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
-    let fused_resize = args.len() == 4
-        && args[0].as_os_str() == "build"
-        && args[3].as_os_str() == "--fused-resize";
+    let cmd = args
+        .first()
+        .and_then(|p| p.to_str())
+        .unwrap_or("")
+        .to_owned();
+    let fused_resize = cmd != "inspect"
+        && args
+            .last()
+            .is_some_and(|s| s.as_os_str() == "--fused-resize");
     if fused_resize {
         args.pop();
     }
-    match args.as_slice() {
-        [cmd, inputs @ ..] if cmd.as_os_str() == "inspect" && !inputs.is_empty() => {
+    let (mut model, out) = match (cmd.as_str(), args.as_slice()) {
+        ("inspect", [_, inputs @ ..]) if !inputs.is_empty() => {
             for path in inputs {
                 let blob = std::fs::read(path).with_context(|| path.display().to_string())?;
                 let info =
                     petit_infer::inspect(&blob).with_context(|| path.display().to_string())?;
                 println!("{}\n{info}", path.display());
             }
+            return Ok(());
         }
-        [cmd, input, out] if cmd.as_os_str() == "build" => {
-            let bytes = std::fs::read(input)?;
-            let mut model = petit_infer::compile(&bytes)?;
-            if fused_resize {
-                model = model.with_fused_resize();
-            }
-            println!(
-                "{:?} -> {:?}, {} steps, arena {} / {} bytes",
-                model.input_shape(),
-                model.output_shape(),
-                model.steps(),
-                model.arena_bytes(),
-                model.unshared_bytes()
-            );
-            let artifact = model.encode()?;
-            petit_infer::Model::load(&artifact)?;
-            std::fs::write(out, artifact)?;
-        }
+        ("build", [_, input, out]) => (petit_infer::compile(&std::fs::read(input)?)?, out),
+        ("quantize", [_, input, data, out]) => (quantize(&std::fs::read(input)?, data)?, out),
         _ => bail!(
-            "usage: petitc inspect MODEL.onnx ... | petitc build MODEL.onnx OUTPUT.petit [--fused-resize]"
+            "usage: petitc inspect MODEL.onnx ... | petitc build MODEL.onnx OUTPUT.petit [--fused-resize] | petitc quantize MODEL.onnx CALIBRATION.f32 OUTPUT.petit [--fused-resize]"
         ),
+    };
+    if fused_resize {
+        model = model.with_fused_resize();
     }
+    println!(
+        "{:?} -> {:?}, {} steps, arena {} / {} bytes",
+        model.input_shape(),
+        model.output_shape(),
+        model.steps(),
+        model.arena_bytes(),
+        model.unshared_bytes()
+    );
+    let artifact = model.encode()?;
+    Model::load(&artifact)?;
+    std::fs::write(out, artifact)?;
     Ok(())
 }

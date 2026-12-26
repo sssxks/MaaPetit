@@ -1,0 +1,307 @@
+//! Compile calibrated features directly to the runtime's packed INT8 format.
+//! Convolution weights are signed and symmetric per output; activation bytes
+//! are affine per tensor. Only the model boundaries and decoder need floats.
+use super::calibration::{Calibrator, Range};
+use super::params::{pack, remap};
+use super::reference::{Filter, Reference};
+use crate::Model;
+use crate::op::{Binary, Depthwise, Op, Quant, Step};
+use crate::shape::{self, Shape};
+use anyhow::{Context, Result, bail, ensure};
+
+impl Range {
+    fn quant(self) -> Quant {
+        let scale = ((self.max - self.min) / 255.).max(1e-12);
+        Quant {
+            scale,
+            zero: (-self.min / scale).round_ties_even() as u8,
+        }
+    }
+}
+
+impl Filter {
+    fn quantize(&self, x: Quant, y: Quant) -> Result<Op> {
+        let mut scales = Vec::with_capacity(self.outputs);
+        let mut weights = Vec::with_capacity(self.weights.len());
+        let mut biases = Vec::with_capacity(self.outputs);
+        let size = self.weights.len() / self.outputs;
+        for (&bias, row) in self.bias.iter().zip(self.weights.chunks_exact(size)) {
+            let peak = row.iter().fold(0f32, |m, v| m.max(v.abs()));
+            // Nearly empty channels can still carry a bias. Keep its integer
+            // representation in range without saturating the following dot.
+            let scale = (peak / 127.)
+                .max(bias.abs() / x.scale / (1u64 << 29) as f32)
+                .max(1e-12);
+            let qbias = (bias / (scale * x.scale)).round_ties_even();
+            ensure!(
+                qbias.is_finite() && scale.is_finite(),
+                "invalid weight scale"
+            );
+            weights.extend(
+                row.iter()
+                    .map(|v| (v / scale).round_ties_even().clamp(-127., 127.) as i8 as u8),
+            );
+            scales.push(scale);
+            biases.push(qbias as i32);
+        }
+        if self.depthwise {
+            let mut packed = vec![0; weights.len()];
+            for (c, row) in weights.as_chunks::<9>().0.iter().enumerate() {
+                for (i, &w) in row.iter().enumerate() {
+                    packed[i * self.outputs + c] = w;
+                }
+            }
+            let scale = scales.into_iter().map(|v| x.scale * v / y.scale).collect();
+            Ok(Op::Depthwise(Box::new(Depthwise {
+                stride: self.stride,
+                input_zero: x.zero,
+                zero: y.zero,
+                weights: packed,
+                bias: biases,
+                scale,
+            })))
+        } else {
+            let geometry = [self.outputs, self.channels, self.size, self.stride];
+            Ok(Op::Conv(Box::new(pack(
+                geometry, &weights, &biases, &scales, x, y,
+            )?)))
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Value {
+    id: usize,
+    // Some means a packed NHWC image. None keeps the original float layout.
+    quant: Option<Quant>,
+}
+
+#[derive(Default)]
+struct Plan {
+    steps: Vec<Step>,
+    shapes: Vec<Shape>,
+}
+
+impl Plan {
+    fn push(&mut self, name: &str, inputs: Vec<usize>, op: Op) -> Result<usize> {
+        let id = self.steps.len();
+        let step = Step {
+            name: name.to_owned(),
+            inputs,
+            op,
+        };
+        self.shapes
+            .push(shape::infer(&step, &self.shapes).with_context(|| format!("lowering {name}"))?);
+        self.steps.push(step);
+        Ok(id)
+    }
+
+    fn float(&mut self, value: Value) -> Result<usize> {
+        let Some(q) = value.quant else {
+            return Ok(value.id);
+        };
+        let key = self.steps[value.id].name.clone();
+        let t = self.push(
+            &format!("{key}.nchw"),
+            vec![value.id],
+            Op::Transpose(vec![0, 3, 1, 2]),
+        )?;
+        self.push(&format!("{key}.float"), vec![t], Op::Dequantize(q))
+    }
+
+    fn image(&mut self, v: Value, range: Range) -> Result<(usize, Quant)> {
+        if let Some(q) = v.quant {
+            return Ok((v.id, q));
+        }
+        let key = self.steps[v.id].name.clone();
+        let q = range.quant();
+        let id = self.push(&format!("{key}.q"), vec![v.id], Op::Quantize(q))?;
+        let t = self.push(
+            &format!("{key}.nhwc"),
+            vec![id],
+            Op::Transpose(vec![0, 2, 3, 1]),
+        )?;
+        Ok((t, q))
+    }
+}
+
+impl Calibrator {
+    /// Consume the calibration graph. Only integer convolutions and ordinary
+    /// runtime operations survive this pass.
+    pub fn finish(self) -> Result<Model> {
+        ensure!(self.samples > 0, "expected at least one calibration frame");
+        let model = self.session.into_model();
+        let ranges = self.ranges;
+        let mut uses = vec![0; model.steps()];
+        for step in &model.steps {
+            for &id in &step.inputs {
+                uses[id] += 1;
+            }
+        }
+        let mut clips = vec![None; model.steps()];
+        for (i, s) in model.steps.iter().enumerate() {
+            if matches!(&s.op,Op::Calibration(op) if matches!(**op,Reference::Clip(_))) {
+                let src = s.inputs[0];
+                if uses[src] == 1
+                    && matches!(&model.steps[src].op,Op::Calibration(op) if matches!(**op,Reference::Conv(_)))
+                {
+                    clips[src] = Some(i);
+                }
+            }
+        }
+        let mut plan = Plan::default();
+        let mut values: Vec<Value> = Vec::with_capacity(model.steps());
+        for (i, Step { name, inputs, op }) in model.steps.into_iter().enumerate() {
+            let q = ranges[clips[i].unwrap_or(i)].quant();
+            let packed = |id, scale| Value {
+                id,
+                quant: Some(scale),
+            };
+            let v = |k: usize| values[inputs[k]];
+            let dims = &model.shapes[i].dims;
+            let value = match op {
+                Op::Calibration(layer) => match *layer {
+                    Reference::Conv(filter) => {
+                        let (src, x) = plan.image(v(0), ranges[inputs[0]])?;
+                        let kernel = filter.quantize(x, q)?;
+                        packed(plan.push(&name, vec![src], kernel)?, q)
+                    }
+                    Reference::Clip(ceiling) => {
+                        if clips[inputs[0]] == Some(i) {
+                            v(0)
+                        } else {
+                            let (src, x) = plan.image(v(0), ranges[inputs[0]])?;
+                            let table = (0..=255)
+                                .map(|b| {
+                                    let raw = (b as f32 - x.zero as f32) * x.scale;
+                                    ((raw.clamp(0., ceiling) / q.scale).round_ties_even()
+                                        + q.zero as f32) as u8
+                                })
+                                .collect();
+                            packed(plan.push(&name, vec![src], Op::Lookup(table))?, q)
+                        }
+                    }
+                    Reference::Nearest2x => {
+                        let (src, x) = plan.image(v(0), ranges[inputs[0]])?;
+                        let [1, c, h, w] = dims[..] else {
+                            bail!("expected NCHW resize")
+                        };
+                        let flat = plan.push(
+                            &format!("{name}.rows"),
+                            vec![src],
+                            Op::Reshape(vec![h * w / 4, c]),
+                        )?;
+                        let indices = (0..h * w)
+                            .map(|j| (j / w / 2) * (w / 2) + (j % w) / 2)
+                            .collect();
+                        let up = Op::GatherRows {
+                            dims: vec![1, h, w],
+                            indices,
+                        };
+                        packed(plan.push(&name, vec![flat], up)?, x)
+                    }
+                },
+                Op::Resize { height, width }
+                    if v(0).quant.is_some()
+                        && i + 1 < ranges.len()
+                        && model.shapes[inputs[0]].dims[2..] == [height / 2, width / 2]
+                        && height % 2 == 0
+                        && width % 2 == 0 =>
+                {
+                    Value {
+                        id: plan.push(&name, vec![v(0).id], Op::Upsample2x)?,
+                        quant: v(0).quant,
+                    }
+                }
+                Op::Binary(Binary::Add)
+                    if v(0).quant.is_some()
+                        && v(1).quant.is_some()
+                        && model.shapes[inputs[0]].dims == model.shapes[inputs[1]].dims =>
+                {
+                    let add = Op::QuantAdd([v(0).quant.unwrap(), v(1).quant.unwrap(), q]);
+                    packed(plan.push(&name, vec![v(0).id, v(1).id], add)?, q)
+                }
+                Op::Concat { axis: 1, .. }
+                    if dims.len() == 4 && inputs.iter().all(|&j| values[j].quant.is_some()) =>
+                {
+                    let tables = inputs
+                        .iter()
+                        .map(|&j| remap(values[j].quant.unwrap(), q))
+                        .collect();
+                    let ids = inputs.iter().map(|&j| values[j].id).collect();
+                    packed(plan.push(&name, ids, Op::Concat { axis: 3, tables })?, q)
+                }
+                other => {
+                    let ids = inputs
+                        .iter()
+                        .map(|&j| plan.float(values[j]))
+                        .collect::<Result<_>>()?;
+                    Value {
+                        id: plan.push(&name, ids, other)?,
+                        quant: None,
+                    }
+                }
+            };
+            values.push(value);
+        }
+        let last = plan.float(*values.last().context("missing quantized output")?)?;
+        ensure!(
+            last + 1 == plan.steps.len()
+                && plan.shapes[last].dims == model.shapes.last().unwrap().dims,
+            "invalid output layout"
+        );
+        Model::prepare(super::optimize::optimize(plan.steps, &plan.shapes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn constant_and_zero_filters_do_not_overflow_the_bias() -> Result<()> {
+        let real = Range { min: -1., max: 1. }.quant();
+        let f = Filter {
+            outputs: 2,
+            channels: 1,
+            size: 1,
+            stride: 1,
+            depthwise: false,
+            weights: vec![0., 0.],
+            bias: vec![0., -0.25],
+        };
+        let Op::Conv(c) = f.quantize(real, real)? else {
+            panic!("expected packed convolution")
+        };
+        c.validate()?;
+        assert_eq!(c.bias[0], 0);
+        assert!((c.bias[1] as f32 * c.scale[1] * real.scale + 0.25).abs() < 1e-6);
+        Ok(())
+    }
+
+    #[test]
+    fn weights_use_independent_scales_and_fold_the_activation_zero() -> Result<()> {
+        let q = Quant {
+            scale: 0.25,
+            zero: 113,
+        };
+        let f = Filter {
+            outputs: 2,
+            channels: 2,
+            size: 1,
+            stride: 1,
+            depthwise: false,
+            weights: vec![-1., 0.5, 0.01, -0.01],
+            bias: vec![0.; 2],
+        };
+        let Op::Conv(c) = f.quantize(q, q)? else {
+            panic!("expected packed convolution")
+        };
+        c.validate()?;
+        assert_eq!(&c.weights[4..6], &[127, (-127i8) as u8]);
+        assert_eq!(c.bias[1], 0);
+        let sum = i32::from(c.weights[0] as i8) + i32::from(c.weights[1] as i8);
+        assert_eq!(c.bias[0] + 113 * sum, 0);
+        Ok(())
+    }
+}

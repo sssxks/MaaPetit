@@ -5,6 +5,7 @@ mod lower;
 mod node;
 mod optimize;
 mod params;
+mod quantize;
 mod reference;
 pub(crate) use reference::Reference;
 

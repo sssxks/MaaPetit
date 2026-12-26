@@ -55,6 +55,11 @@ impl Session {
             cpu,
         })
     }
+    #[cfg(feature = "compiler")]
+    pub(crate) fn into_model(self) -> Model {
+        self.model
+    }
+
     pub fn model(&self) -> &Model {
         &self.model
     }
