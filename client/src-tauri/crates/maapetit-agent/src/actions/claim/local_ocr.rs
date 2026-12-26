@@ -115,16 +115,19 @@ impl Reader {
 
 fn decode(labels: &[String], scores: &[f32], minimum: f32) -> Option<String> {
     let mut result = String::new();
-    let mut previous = 0;
-    for row in scores.chunks_exact(labels.len()) {
-        let (index, &score) = row.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1))?;
-        if index != 0 && index != previous {
-            if !score.is_finite() || score < minimum {
-                return None;
-            }
-            result.push_str(&labels[index]);
+    let mut sum = 0.;
+    let mut count = 0;
+    for (index, score) in petit_hud::ctc(scores, labels.len()) {
+        let token = &labels[index];
+        if !score.is_finite() || score < 0.85 {
+            return None;
         }
-        previous = index;
+        sum += score;
+        count += 1;
+        result.push_str(token);
+    }
+    if count == 0 || sum < minimum * count as f32 {
+        return None;
     }
     Some(result)
 }
