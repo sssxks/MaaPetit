@@ -62,3 +62,16 @@ fn append(node: &str, text: &str) -> io::Result<()> {
         .open(dir.join(format!("{}-{pid}.log", now.format("%Y%m%d"))))?
         .write_all(&line)
 }
+
+pub(super) fn notify(context: &maa_framework::context::Context, node: &str, text: &str) {
+    write(node, text);
+    let focus = serde_json::json!({
+        "MaaPetit_Daily_Message": {"focus": {"Node.Action.Starting": text}}
+    });
+    if context
+        .run_task("MaaPetit_Daily_Message", &focus.to_string())
+        .is_err()
+    {
+        eprintln!("{text}");
+    }
+}
