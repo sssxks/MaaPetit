@@ -153,7 +153,8 @@ impl Chop {
     }
 
     fn collect<H: Host>(&self, h: &H) -> Result<Option<H::Frame>> {
-        let mut delay = if self.pickup.is_some() { self.wait } else { 0. };
+        let pickup = self.pickup.filter(|_| h.pickup_ready());
+        let mut delay = if pickup.is_some() { self.wait } else { 0. };
         let mut remaining = (0.72 - delay).max(0.12);
         let deadline = h.now() + delay + remaining;
         let mut holds = 0;
@@ -171,7 +172,7 @@ impl Chop {
             if fresh {
                 last = frame;
             }
-            let Some(duration) = self.pickup else { break };
+            let Some(duration) = pickup else { break };
             if holds == 2 {
                 break;
             }

@@ -43,9 +43,12 @@ trait Host {
     ) -> Result<(Self::Frame, u32)>;
     fn prompt(&self, f: &Self::Frame) -> Prompt;
 
+    fn pickup_ready(&self) -> bool {
+        true
+    }
     fn pickup_walking(&self, f: &Self::Frame) -> Result {
         self.check()?;
-        if self.prompt(f) == Prompt::Pick {
+        if self.pickup_ready() && self.prompt(f) == Prompt::Pick {
             self.check()?;
             self.hold("interact", 0.65)?;
             self.log("随手拾取：赶路时识别到「拾取」，已长按交互键。");
@@ -57,3 +60,6 @@ mod axe;
 mod pickup;
 #[cfg(test)]
 mod tests;
+
+mod desktop;
+mod food;
