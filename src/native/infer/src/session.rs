@@ -32,13 +32,13 @@ impl Session {
     }
     pub fn parallel(mut model: Model, cpu: kernels::Cpu, threads: usize) -> Result<Self> {
         ensure!((1..=32).contains(&threads), "expected 1..=32 threads");
-        let depth = model
+        let scratch = model
             .steps
             .iter_mut()
             .filter_map(|step| match &mut step.op {
                 Op::Conv(c) => {
                     cpu.prepare(c);
-                    Some(c.depth())
+                    Some(cpu.scratch(c))
                 }
                 Op::Distribution(p) => {
                     p.prepare();
@@ -50,7 +50,7 @@ impl Session {
             .unwrap_or(0);
         Ok(Self {
             arena: vec![0.; model.words],
-            team: Team::new(threads, cpu.scratch(depth))?,
+            team: Team::new(threads, scratch)?,
             model,
             cpu,
         })

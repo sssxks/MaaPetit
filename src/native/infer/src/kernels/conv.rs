@@ -152,8 +152,8 @@ impl Cpu {
         let _ = conv;
     }
 
-    pub(crate) fn scratch(self, depth: usize) -> usize {
-        depth * self.tile
+    pub(crate) fn scratch(self, c: &Conv) -> usize {
+        (c.depth() + c.outputs) * self.tile
     }
 
     pub(crate) fn tile(self) -> usize {
@@ -199,16 +199,29 @@ impl Cpu {
                     super::lookup::activate(group, &c.activation);
                 }
             }
+            let tail = &mut dst[complete..];
+            if !tail.is_empty() {
+                // Short spatial rows can still have thousands of channels.
+                // Inactive lanes touch only initialized, private scratch.
+                let (patch, rest) = scratch.split_at_mut(depth * tile);
+                let tmp = &mut rest[..step];
+                for (i, row) in patch
+                    .chunks_exact_mut(depth)
+                    .take(tail.len() / c.outputs)
+                    .enumerate()
+                {
+                    window(c, x, dims, start + i, row);
+                }
+                // SAFETY: same full input and output tile as above.
+                unsafe { kernel(c, patch, tmp) };
+                tail.copy_from_slice(&tmp[..tail.len()]);
+                if !c.activation.is_empty() {
+                    super::lookup::activate(tail, &c.activation);
+                }
+            }
+        } else {
+            scalar(self.center, c, x, dims, start, dst, scratch);
         }
-        scalar(
-            self.center,
-            c,
-            x,
-            dims,
-            start,
-            &mut dst[(start - origin) * c.outputs..],
-            scratch,
-        );
     }
 }
 
@@ -245,7 +258,7 @@ mod tests {
                     &[1, 7, 11, channels],
                     0,
                     &mut out,
-                    &mut vec![0; cpu.scratch(c.depth())],
+                    &mut vec![0; cpu.scratch(&c)],
                 );
                 out
             };
