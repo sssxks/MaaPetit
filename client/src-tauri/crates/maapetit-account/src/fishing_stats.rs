@@ -509,7 +509,7 @@ pub fn build_fishing_stats_response(account_key: Option<String>) -> Result<Value
 }
 
 /// Read one explicitly selected ledger without cleanup or migration writes.
-fn build_fishing_stats_readonly_in_root(root: &Path, account_key: &str) -> Result<Value, String> {
+pub fn build_fishing_stats_readonly_in_root(root: &Path, account_key: &str) -> Result<Value, String> {
     read_scoped_stats(root, account_key, None)
 }
 

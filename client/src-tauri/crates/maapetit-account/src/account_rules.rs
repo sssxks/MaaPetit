@@ -31,7 +31,7 @@ pub(super) fn multi_account_stats_enabled_in(root: &Path) -> bool {
     read_multi_account_stats(root).unwrap_or(true)
 }
 
-pub(super) fn read_multi_account_stats(root: &Path) -> Result<bool, String> {
+pub fn read_multi_account_stats(root: &Path) -> Result<bool, String> {
     let cfg_path = root.join("config/mxu-MaaPetit.json");
     let doc = read_json(&cfg_path)?.unwrap_or_default();
     Ok(doc.get("settings")

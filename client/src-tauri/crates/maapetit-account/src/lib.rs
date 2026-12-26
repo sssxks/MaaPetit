@@ -17,13 +17,14 @@ mod sessions;
 mod stats_query;
 mod wishlist;
 
+pub use account_rules::read_multi_account_stats;
 pub use account_state::{ScanReportError, get_account_state, read_album_sync, read_bag_scan};
 pub use backpack_counts::{get_backpack, save_backpack_scan};
 pub use bot_stats::{resolve_bot_stats_account, BotStatsAccount};
 pub use cuisine::{get_cuisine_record, update_cuisine_record};
 pub use fishing_report::{fishing_report_stats, fishing_report_totals};
 pub use fishing_stats::{
-    build_fishing_stats_readonly, clear_fishing_stats, get_fishing_stats,
+    build_fishing_stats_readonly, build_fishing_stats_readonly_in_root, clear_fishing_stats, get_fishing_stats,
     get_bot_fishing_stats_readonly, get_fishing_stats_readonly, island_fishing_keys,
 };
 pub use harvest_stats::{
