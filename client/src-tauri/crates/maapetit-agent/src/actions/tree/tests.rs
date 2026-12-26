@@ -1,0 +1,181 @@
+use super::*;
+use serde_json::{json, Value};
+use std::cell::{Cell, RefCell};
+
+#[derive(Default)]
+struct Replay {
+    time: Cell<f64>,
+    frame: Cell<u32>,
+    events: RefCell<Vec<Value>>,
+    low: u32,
+    vitality: u32,
+    missing: u32,
+    stop: u32,
+    prompt: u32,
+}
+impl Replay {
+    fn event(&self, value: Value) {
+        self.events.borrow_mut().push(value)
+    }
+}
+impl Host for Replay {
+    type Frame = u32;
+    fn now(&self) -> f64 {
+        self.time.get()
+    }
+    fn check(&self) -> Result {
+        if self.stop > 0 && self.frame.get() >= self.stop {
+            Err(Stop::Stopped)
+        } else {
+            Ok(())
+        }
+    }
+    fn wait(&self, s: f64) -> Result {
+        self.check()?;
+        self.event(json!((s * 1e6).round() as i64));
+        self.time.set(self.now() + s);
+        Ok(())
+    }
+    fn hold(&self, k: &str, s: f64) -> Result {
+        self.pressed(k, || self.wait(s))
+    }
+    fn pressed<T>(&self, k: &str, body: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.check()?;
+        self.event(json!(format!("+{k}")));
+        let r = body();
+        self.event(json!(format!("-{k}")));
+        r
+    }
+    fn capture(&self) -> Option<u32> {
+        self.event(json!("cap"));
+        let n = self.frame.get() + 1;
+        self.frame.set(n);
+        (n != self.missing).then_some(n)
+    }
+    fn log(&self, _: &str) {}
+    fn count(&self, n: u32, _: &str) {
+        self.event(json!(format!("count{n}")))
+    }
+    fn axe(&self, _: &u32) -> bool {
+        true
+    }
+    fn equip(&self, _: Option<&u32>) -> Result {
+        Ok(())
+    }
+    fn walking(&self) -> Result {
+        self.capture();
+        Ok(())
+    }
+    fn vitality(&self, f: &u32) -> bool {
+        *f == self.vitality
+    }
+    fn low(&self, f: &u32) -> bool {
+        *f == self.low
+    }
+    fn stamina(&self, f: u32, enabled: bool, attempt: Option<u32>) -> Result<(u32, u32)> {
+        if attempt.is_some() && !enabled {
+            return Err(Stop::NoStamina);
+        }
+        Ok((f, u32::from(attempt.is_some())))
+    }
+    fn prompt(&self, _: &u32) -> Prompt {
+        match self.prompt {
+            1 => Prompt::Other,
+            2 => Prompt::Pick,
+            _ => Prompt::Pending,
+        }
+    }
+}
+
+#[test]
+fn stop_while_swinging_releases_attack_without_interacting() {
+    let h = Replay {
+        stop: 3,
+        ..Replay::default()
+    };
+    assert_eq!(
+        blind::Layout::parse(&json!({})).unwrap().run(&h),
+        Err(Stop::Stopped)
+    );
+    assert_eq!(h.events.borrow().last().unwrap(), "-primary_action");
+}
+
+#[test]
+fn blind_alternates_facing_and_ends_after_final_pickup() {
+    let h = Replay {
+        prompt: 2,
+        ..Replay::default()
+    };
+    blind::Layout::parse(&json!({"columns":2,"rows":"1","side":"left"}))
+        .unwrap()
+        .run(&h)
+        .unwrap();
+    let events = h.events.into_inner();
+    let keys: Vec<_> = events
+        .iter()
+        .filter_map(Value::as_str)
+        .filter_map(|s| s.strip_prefix('+'))
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "forward",
+            "forward",
+            "left",
+            "primary_action",
+            "interact",
+            "interact",
+            "forward",
+            "forward",
+            "left",
+            "left",
+            "backward",
+            "backward",
+            "right",
+            "primary_action",
+            "interact",
+            "interact"
+        ]
+    );
+    assert_eq!(events.last().unwrap(), "count2");
+}
+
+#[test]
+fn disabled_pickup_still_checks_vitality() {
+    let h = Replay {
+        vitality: 8,
+        ..Replay::default()
+    };
+    assert_eq!(
+        blind::Layout::parse(&json!({"auto_pickup":false}))
+            .unwrap()
+            .run(&h),
+        Err(Stop::Vitality)
+    );
+    assert_eq!(h.frame.get(), 8);
+}
+
+#[test]
+fn replay_oracle() {
+    let Some(path) = std::env::var_os("TREE_ORACLE") else {
+        return;
+    };
+    type Case = (Value, u32, u32, u32, u32, bool, Vec<Value>);
+    let cases: Vec<Case> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    for (p, low, vitality, missing, prompt, ok, expected) in cases {
+        let h = Replay {
+            low,
+            vitality,
+            missing,
+            prompt,
+            ..Replay::default()
+        };
+        let outcome = blind::Layout::parse(&p).unwrap().run(&h);
+        assert_eq!(
+            matches!(outcome, Ok(()) | Err(Stop::Vitality | Stop::NoStamina)),
+            ok,
+            "{p}"
+        );
+        assert_eq!(h.events.into_inner(), expected, "{p}");
+    }
+}

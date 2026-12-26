@@ -125,3 +125,70 @@ impl Layout {
         })
     }
 }
+
+use super::{
+    swing::{Chop, Swing},
+    Host, Stop,
+};
+
+impl Layout {
+    pub(super) fn run(&self, h: &impl Host) -> super::Result {
+        let mut done = 0;
+        let mut eaten = 0;
+        let total = self.rows * self.columns;
+        let seconds = |ms: u32| f64::from(ms) / 1000.;
+        h.check()?;
+        h.equip(None)?;
+        h.walking()?;
+        let pickup = self.pickup.map(seconds);
+        let plan = pickup.map_or_else(|| "自动拾取已关闭".into(), |s| format!("长按拾取 {s:.1}s"));
+        h.log(&format!(
+            "盲砍：{} 列 × {} 行，每棵挥斧 {} 秒，{plan}。",
+            self.columns, self.rows, self.hold
+        ));
+        for step in self.route() {
+            h.check()?;
+            match step {
+                Step::Turn(key) => {
+                    h.hold(key, seconds(self.turn_ms))?;
+                    h.wait(seconds(self.turn_wait))?;
+                }
+                Step::Walk(key, ms) => {
+                    h.hold(key, seconds(ms))?;
+                    h.wait(0.25)?;
+                    if self.pickup_on_move {
+                        h.check()?;
+                        if let Some(f) = h.capture() {
+                            h.pickup_walking(&f)?;
+                        }
+                    }
+                }
+                Step::Chop(face) => {
+                    let Some(f) = h.capture() else {
+                        h.log("盲砍停止：画面不可用。");
+                        return Err(Stop::MissingFrame);
+                    };
+                    if h.vitality(&f) {
+                        h.log("盲砍停止：联机生机值耗尽。");
+                        return Err(Stop::Vitality);
+                    }
+                    let chop = Chop {
+                        face,
+                        facing: false,
+                        turn: Some((seconds(self.turn_ms), seconds(self.face_wait))),
+                        swing: Swing::Held(self.hold),
+                        pickup,
+                        wait: seconds(self.pickup_wait),
+                        eat: self.eat,
+                    };
+                    chop.execute(h, f, &mut eaten, None)?;
+                    h.check()?;
+                    done += 1;
+                    h.count(done, "actions");
+                    h.log(&format!("盲砍：已完成 {done}/{total} 个点位。"));
+                }
+            }
+        }
+        h.check()
+    }
+}

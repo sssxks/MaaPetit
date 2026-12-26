@@ -27,6 +27,8 @@ mod shop;
 #[cfg(windows)]
 pub(crate) mod start_game;
 mod template;
+#[cfg(all(windows, test))]
+mod tree;
 mod vision;
 mod zh;
 
