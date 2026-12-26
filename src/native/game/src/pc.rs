@@ -1,5 +1,6 @@
 //! Desktop patrol detections use the center-cropped 1280 x 720 reference view.
 pub(super) mod camera;
+pub(super) mod flick;
 pub(super) mod servo;
 pub mod steering;
 pub mod verification;
