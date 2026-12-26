@@ -1,3 +1,4 @@
+use super::viewport::Anchor;
 use super::{pixels::Pixels, policy::Hit, Point, Roi};
 use std::time::Duration;
 
@@ -14,7 +15,7 @@ macro_rules! stops {
 stops! {
     Manual=>("manual_stop","已手动停止"),
     Input=>("input_failed","游戏失去焦点或输入中断"),
-    Capture=>("capture_failed","无法获取 1280×720 游戏画面"),
+    Capture=>("capture_failed","截图失败或无法确认游戏画面比例"),
     Ocr=>("ocr_failed","文字识别失败"),
     WrongTab=>("wrong_shop_tab","当前不在「杂货小物」商店页签且未能切换成功"),
     NoShop=>("shop_not_found","未检测到杂货商店界面，请先在游戏内打开商店「杂货小物」页面"),
@@ -35,8 +36,14 @@ pub(super) type Result<T = ()> = std::result::Result<T, Stop>;
 pub(super) trait Screen {
     fn pixels(&self) -> Pixels<'_>;
     fn read(&self, roi: Roi) -> Result<Vec<Hit>>;
+    fn read_at(&self, anchor: Anchor, roi: Roi) -> Result<Vec<Hit>> {
+        self.read(self.pixels().view.search(roi, anchor))
+    }
     fn find(&self, roi: Roi, words: &[&str]) -> Result<Option<Hit>> {
-        let mut hits = self.read(roi)?;
+        self.find_at(Anchor::Auto, roi, words)
+    }
+    fn find_at(&self, anchor: Anchor, roi: Roi, words: &[&str]) -> Result<Option<Hit>> {
+        let mut hits = self.read_at(anchor, roi)?;
         for word in words {
             if let Some(i) = hits.iter().position(|h| h.text.contains(word)) {
                 return Ok(Some(hits.swap_remove(i)));

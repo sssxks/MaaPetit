@@ -12,6 +12,7 @@ pub(super) enum Dialog {
 
 pub(super) struct Pixels<'a> {
     data: &'a [u8],
+    pub view: super::viewport::View,
     cream: OnceCell<Vec<(Roi, i32)>>,
 }
 
@@ -31,6 +32,7 @@ impl<'a> Pixels<'a> {
         assert_eq!(data.len(), (W * H * 3) as usize);
         Self {
             data,
+            view: super::viewport::REFERENCE,
             cream: OnceCell::new(),
         }
     }

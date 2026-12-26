@@ -1,5 +1,6 @@
 //! Network checks are gated by the centered prompt on the normal path.
 //! During recovery every frame is checked and every reconnect consumes budget.
+use super::viewport::Anchor::{Hud, Panel};
 use super::{
     pixels::Pixels,
     policy::{contains, Hit},
@@ -105,20 +106,21 @@ fn dark(f: &Pixels, roi: [i32; 4], limit: f64) -> f64 {
 }
 pub(super) fn prompt(f: &Pixels) -> bool {
     let Some(body) = band(
-        f.sample([415, 232, 450, 60], 3)
-            .chain(f.sample([415, 376, 450, 36], 3)),
+        f.sample(f.view.band([415, 232, 450, 60]), 3)
+            .chain(f.sample(f.view.band([415, 376, 450, 36]), 3)),
         true,
     ) else {
         return false;
     };
     let Some(header) = band(
-        f.sample([420, 178, 145, 30], 2)
-            .chain(f.sample([715, 178, 145, 30], 2)),
+        f.sample(f.view.band([420, 178, 145, 30]), 2)
+            .chain(f.sample(f.view.band([715, 178, 145, 30]), 2)),
         false,
     ) else {
         return false;
     };
-    body - header >= 75. && dark(f, [435, 434, 410, 40], 125f64.min(body - 70.)) >= 0.30
+    body - header >= 75.
+        && dark(f, f.view.band([435, 434, 410, 40]), 125f64.min(body - 70.)) >= 0.30
 }
 fn classify(hits: &[Hit], f: &Pixels) -> Option<Point> {
     let text = hits.iter().map(|h| h.text.as_str()).collect::<String>();
@@ -140,21 +142,28 @@ fn classify(hits: &[Hit], f: &Pixels) -> Option<Point> {
     {
         return None;
     }
+    let view = f.view;
+    let split = view.panel_x(620);
+    let separation = super::round(100. * view.horizontal());
     let buttons = hits
         .iter()
-        .filter(|h| h.rect[2] > 0 && h.rect[3] > 0 && h.center().1 >= 390);
+        .filter(|h| h.rect[2] > 0 && h.rect[3] > 0 && h.center().1 >= view.panel_y(390));
     let forbidden: Vec<_> = buttons
         .clone()
         .filter(|h| contains(&h.text, &["退出", "离开", "关闭游戏", "取消"]))
         .collect();
     let exit = forbidden
         .iter()
-        .any(|h| h.center().0 < 620 && contains(&h.text, &["退出", "离开"]));
+        .any(|h| h.center().0 < split && contains(&h.text, &["退出", "离开"]));
     let mut generic = None;
     let mut confirm = None;
     for hit in buttons {
         let p = hit.center();
-        if (exit && p.0 < 635) || forbidden.iter().any(|h| (h.center().0 - p.0).abs() < 100) {
+        if (exit && p.0 < view.panel_x(635))
+            || forbidden
+                .iter()
+                .any(|h| (h.center().0 - p.0).abs() < separation)
+        {
             continue;
         }
         if contains(&hit.text, &["重新连接", "重连"]) {
@@ -177,9 +186,9 @@ fn classify(hits: &[Hit], f: &Pixels) -> Option<Point> {
     }
     generic.or(confirm).or_else(|| {
         (exit
-            && forbidden.iter().all(|h| h.center().0 < 620)
-            && dark(f, [655, 434, 195, 40], 125.) >= 0.40)
-            .then_some((752, 454))
+            && forbidden.iter().all(|h| h.center().0 < split)
+            && dark(f, f.view.band([655, 434, 195, 40]), 125.) >= 0.40)
+            .then_some((view.panel_x(752), view.panel_y(454)))
     })
 }
 
@@ -252,7 +261,7 @@ impl Guard {
         if !prompt(&pixels) {
             return Ok(false);
         }
-        let Some(point) = classify(&frame.read(NETWORK)?, &pixels) else {
+        let Some(point) = classify(&frame.read_at(Panel, NETWORK)?, &pixels) else {
             return Ok(false);
         };
         let mut last = host.now();
@@ -275,7 +284,7 @@ impl Guard {
             remaining()?;
             let f = host.capture()?;
             remaining()?;
-            let modal = classify(&f.read(NETWORK)?, &f.pixels());
+            let modal = classify(&f.read_at(Panel, NETWORK)?, &f.pixels());
             let (now, left) = remaining()?;
             if let Some(p) = modal {
                 ready = None;
@@ -287,16 +296,17 @@ impl Guard {
                 }
                 continue;
             }
-            if f.find([320, 180, 640, 380], MANUAL)?.is_some()
-                && f.find([380, 70, 520, 140], &["欢迎进入游戏"])?.is_none()
+            if f.find_at(Panel, [320, 180, 640, 380], MANUAL)?.is_some()
+                && f.find_at(Panel, [380, 70, 520, 140], &["欢迎进入游戏"])?
+                    .is_none()
             {
                 host.log("断线重连时出现账号登录或验证弹窗，无法自动重连。");
                 return Err(Stop::Disconnect);
             }
             let roi = [480, 545, 320, 95];
-            let enter = match f.find(roi, &["开始游戏"])? {
+            let enter = match f.find_at(Panel, roi, &["开始游戏"])? {
                 Some(h) => Some(h),
-                None => f.find(roi, &["进入游戏", "点击进入"])?,
+                None => f.find_at(Panel, roi, &["进入游戏", "点击进入"])?,
             };
             let (now, left) = remaining()?;
             if let Some(h) = enter {
@@ -315,7 +325,8 @@ impl Guard {
             if now - last >= Duration::from_millis(1200)
                 && !prompt(&f.pixels())
                 && (f
-                    .find(
+                    .find_at(
+                        Hud,
                         [860, 0, 420, 120],
                         &[
                             "活动中心",
@@ -327,7 +338,7 @@ impl Guard {
                         ],
                     )?
                     .is_some()
-                    || f.find([0, 610, 220, 110], &["显示鼠标"])?.is_some())
+                    || f.find_at(Hud, [0, 610, 220, 110], &["显示鼠标"])?.is_some())
             {
                 let (now, left) = remaining()?;
                 if ready.is_some_and(|t| now - t >= Duration::from_millis(500)) {
@@ -341,7 +352,7 @@ impl Guard {
             ready = None;
             let (now, _) = remaining()?;
             if popup.is_none_or(|t| now - t >= Duration::from_secs(1)) {
-                let cont = f.find([300, 520, 680, 200], POPUP)?;
+                let cont = f.find_at(Panel, [300, 520, 680, 200], POPUP)?;
                 let (now, left) = remaining()?;
                 if let Some(h) = cont {
                     popup = Some(now);

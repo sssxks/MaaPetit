@@ -105,7 +105,7 @@ impl<H: Host> Shop<'_, H> {
                 Ok(Verified {
                     before: Some(n), ..
                 }) => Some(n),
-                Ok(_) => m.stock(&frame.read(m.bag())?),
+                Ok(_) => m.stock(&frame.read_at(Anchor::Auto, m.bag())?),
             };
             self.host.check()?;
             if after == Some(before + 10) {

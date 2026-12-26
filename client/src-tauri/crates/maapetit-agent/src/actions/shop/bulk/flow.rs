@@ -5,6 +5,7 @@ use super::{
     policy::{Order, FORBIDDEN},
     reward::Rewards,
     runtime::{Host, Result, Screen, Stop},
+    viewport::Anchor,
     Card, Item, Modal, Point, ITEMS,
 };
 use std::time::Duration;
@@ -229,7 +230,7 @@ impl<H: Host> Shop<'_, H> {
         if !self.icons.preview(&frame.pixels(), m, k) {
             return Ok(Err("preview_mismatch"));
         }
-        let hits = frame.read(m.ocr_roi())?;
+        let hits = frame.read_at(Anchor::Auto, m.ocr_roi())?;
         self.host.check()?;
         Ok(m.validate(k, &hits)
             .map(|before| Verified { modal: m, before }))
@@ -304,7 +305,7 @@ impl<H: Host> Shop<'_, H> {
                     }
                     let before = match verified.before {
                         Some(n) => Some(n),
-                        None => m.stock(&frame.read(m.bag())?),
+                        None => m.stock(&frame.read_at(Anchor::Auto, m.bag())?),
                     };
                     return Ok(Prepared {
                         buy: m.buy(),
