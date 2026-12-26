@@ -95,6 +95,12 @@ pub fn scan_servings<P: ServingPicker>(
             for (i, mark) in after.iter_mut().enumerate().take(page.read) {
                 *mark = !keep.contains(&(offset + i));
             }
+            // Cancel discards every provisional change. A scan never
+            // needs to restore a marker that has already served its
+            // purpose. Selections that confirm a subset must restore it.
+            if paging == Paging::Overlap && offset != 0 && keep.is_empty() {
+                after[ROW - 1] = false;
+            }
             picker.marks(&before[..len], &after[..len])?;
         }
         if !page.more() {
@@ -209,6 +215,29 @@ mod tests {
             ]
         );
         assert!(!picker.actions.contains(&"close"));
+    }
+
+    #[test]
+    fn read_only_markers_are_discarded_by_cancel() {
+        let mut picker = Recording::default();
+        scan_servings(
+            &mut picker,
+            Paging::Overlap,
+            27,
+            378,
+            &BTreeSet::new(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            picker.marks,
+            [
+                (vec![], vec![13]),
+                (vec![6], vec![6, 13]),
+                (vec![6], vec![6])
+            ]
+        );
+        assert_eq!(picker.actions.iter().filter(|&&x| x == "close").count(), 1);
     }
 
     #[test]
