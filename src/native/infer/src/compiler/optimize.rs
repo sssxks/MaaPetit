@@ -91,6 +91,71 @@ fn sample(i: usize, steps: &mut [Step], shapes: &[Shape]) {
     steps[i].inputs[0] = src;
 }
 
+// Recover a quantized distribution focal loss (DFL) head. Read the packed
+// logits before any layout changes, preserving each level's own quantization.
+fn distribution(i: usize, steps: &mut [Step], shapes: &[Shape]) {
+    let Op::Conv(c) = &steps[i].op else { return };
+    if (c.channels, c.outputs, c.kernel, c.stride) != (16, 1, 1, 1) || !c.activation.is_empty() {
+        return;
+    }
+    let t = steps[i].inputs[0];
+    if !transpose(&steps[t], &[0, 1, 3, 2]) {
+        return;
+    }
+    let q = steps[t].inputs[0];
+    let Op::Quantize(probability) = steps[q].op else {
+        return;
+    };
+    let s = steps[q].inputs[0];
+    if !matches!(steps[s].op, Op::Softmax(2)) {
+        return;
+    }
+    let r = steps[s].inputs[0];
+    if !matches!(&steps[r].op,Op::Reshape(d) if matches!(d[..],[1,4,16,_])) {
+        return;
+    }
+    let j = steps[r].inputs[0];
+    if !matches!(&steps[j].op,Op::Concat{axis:2,tables} if tables.is_empty())
+        || !matches!(shapes[j].dims[..], [1, 64, _])
+        || steps[j].inputs.len() > 8
+    {
+        return;
+    }
+    let mut levels = Vec::new();
+    let mut inputs = Vec::new();
+    for &d in &steps[j].inputs {
+        let Op::Dequantize(logit) = steps[d].op else {
+            return;
+        };
+        let view = steps[d].inputs[0];
+        if !matches!(steps[view].op, Op::Reshape(_)) {
+            return;
+        }
+        let transpose_id = steps[view].inputs[0];
+        if !transpose(&steps[transpose_id], &[0, 3, 1, 2]) {
+            return;
+        }
+        let input = steps[transpose_id].inputs[0];
+        if !matches!(shapes[input].dims[..], [1, _, _, 64]) {
+            return;
+        }
+        levels.push(logit);
+        inputs.push(input);
+    }
+    let kernel = std::array::from_fn(|k| c.weights[64 * (k / 4) + k % 4] as i8);
+    let projection = crate::op::Projection {
+        levels,
+        probability,
+        kernel,
+        bias: c.bias[0],
+        scale: c.scale[0],
+        zero: c.zero,
+        exp: Vec::new(),
+    };
+    steps[i].inputs = inputs;
+    steps[i].op = Op::Distribution(Box::new(projection));
+}
+
 pub(super) fn optimize(mut steps: Vec<Step>, shapes: &[Shape]) -> Vec<Step> {
     let mut uses = vec![0; steps.len()];
     for step in &steps {
@@ -99,6 +164,7 @@ pub(super) fn optimize(mut steps: Vec<Step>, shapes: &[Shape]) -> Vec<Step> {
         }
     }
     for i in 1..steps.len() {
+        distribution(i, &mut steps, shapes);
         sample(i, &mut steps, shapes);
         join_nhwc(i, &mut steps, shapes, &uses);
         if matches!(steps[i].op, Op::Lookup(_)) {

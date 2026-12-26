@@ -40,6 +40,10 @@ impl Session {
                     cpu.prepare(c);
                     Some(c.depth())
                 }
+                Op::Distribution(p) => {
+                    p.prepare();
+                    None
+                }
                 _ => None,
             })
             .max()
@@ -200,6 +204,14 @@ fn dispatch(
             x.dims(0),
             &mut bytemuck::cast_slice_mut(out)[..n],
         ),
+        Op::Distribution(p) => {
+            let grain = 128.max(n.div_ceil(frame.threads() * 8));
+            frame.chunks(
+                &mut bytemuck::cast_slice_mut(out)[..n],
+                grain,
+                |offset, out, _| p.run(x, dims[2], offset, out),
+            );
+        }
         Op::Lookup(table) => {
             kernels::lookup(x.bytes(0), table, &mut bytemuck::cast_slice_mut(out)[..n])
         }

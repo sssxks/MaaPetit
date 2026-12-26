@@ -32,6 +32,19 @@ pub(crate) struct Linear {
     pub mix: f32,
 }
 
+/// Four sides, each represented by 16 quantized logits per spatial location.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Projection {
+    pub levels: Vec<Quant>,
+    pub probability: Quant,
+    pub kernel: [i8; 16],
+    pub bias: i32,
+    pub scale: f32,
+    pub zero: u8,
+    #[serde(skip)]
+    pub exp: Vec<f32>,
+}
+
 /// Weights are interleaved by groups of 16 outputs and 4 input bytes.
 /// The bias accounts for the input zero point with *unsigned* activations.
 /// Both the scalar implementation and dot-product kernels use this format.
@@ -140,6 +153,7 @@ pub(crate) enum Op {
         cols: Vec<Linear>,
         quant: Quant,
     },
+    Distribution(Box<Projection>),
 }
 
 impl Op {
@@ -165,6 +179,7 @@ impl Op {
             Self::Sigmoid => "Sigmoid",
             Self::Binary(_) => "Binary",
             Self::Sample { .. } => "Sample",
+            Self::Distribution(_) => "Distribution",
         }
     }
 }

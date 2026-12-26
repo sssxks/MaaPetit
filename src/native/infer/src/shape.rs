@@ -73,7 +73,7 @@ pub(crate) fn infer(step: &Step, values: &[Shape]) -> Result<Shape> {
             return Shape::new(Float, dims.clone());
         }
         QuantAdd(_) | Binary(_) => ensure!(ids.len() == 2, "expected two inputs"),
-        Concat { .. } => ensure!(!ids.is_empty(), "empty concat"),
+        Concat { .. } | Distribution(_) => ensure!(!ids.is_empty(), "expected inputs"),
         _ => ensure!(ids.len() == 1, "expected one input"),
     }
     let x = &values[ids[0]];
@@ -108,6 +108,31 @@ pub(crate) fn infer(step: &Step, values: &[Shape]) -> Result<Shape> {
                     c.outputs,
                 ],
             )
+        }
+        Distribution(p) => {
+            ensure!(
+                (1..=8).contains(&ids.len()) && ids.len() == p.levels.len(),
+                "invalid distribution levels"
+            );
+            p.probability.validate()?;
+            ensure!(
+                p.scale.is_finite()
+                    && p.scale > 0.
+                    && p.bias.unsigned_abs() < i32::MAX as u32 - 16 * 128 * 255,
+                "invalid projection"
+            );
+            let mut locations = 0;
+            for (&src, &level) in ids.iter().zip(&p.levels) {
+                level.validate()?;
+                let s = &values[src];
+                s.expect(Byte)?;
+                ensure!(
+                    matches!(s.dims[..], [1, _, _, 64]),
+                    "expected packed distribution logits"
+                );
+                locations += s.len() / 64;
+            }
+            Shape::new(Byte, vec![1, 4, locations, 1])
         }
         Lookup(table) => {
             x.expect(Byte)?;
