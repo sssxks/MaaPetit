@@ -1,0 +1,225 @@
+use crate::op::{Op, Step};
+use anyhow::{Context, Result, ensure};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Byte,
+    Float,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Shape {
+    pub kind: Kind,
+    pub dims: Vec<usize>,
+}
+
+pub(crate) fn elements(dims: &[usize]) -> Result<usize> {
+    ensure!(dims.len() <= 8, "rank exceeds 8");
+    let n = dims
+        .iter()
+        .try_fold(1usize, |a, b| a.checked_mul(*b))
+        .context("shape overflow")?;
+    ensure!(
+        (1..=64 * 1024 * 1024).contains(&n),
+        "invalid tensor size {dims:?}"
+    );
+    Ok(n)
+}
+
+impl Shape {
+    pub fn len(&self) -> usize {
+        self.dims.iter().product()
+    }
+
+    pub fn words(&self) -> usize {
+        match self.kind {
+            Kind::Float => self.len(),
+            Kind::Byte => self.len().div_ceil(4),
+        }
+    }
+
+    fn new(kind: Kind, dims: Vec<usize>) -> Result<Self> {
+        elements(&dims)?;
+        Ok(Self { kind, dims })
+    }
+
+    fn expect(&self, kind: Kind) -> Result<()> {
+        ensure!(self.kind == kind, "expected {kind:?}, got {:?}", self.kind);
+        Ok(())
+    }
+}
+
+pub(crate) fn infer(step: &Step, values: &[Shape]) -> Result<Shape> {
+    use Kind::*;
+    use Op::*;
+    let ids = &step.inputs;
+    ensure!(
+        ids.iter().all(|&i| i < values.len()),
+        "forward or dangling reference"
+    );
+    match &step.op {
+        Input(dims) => {
+            ensure!(
+                values.is_empty() && ids.is_empty(),
+                "expected a single input at step 0"
+            );
+            return Shape::new(Float, dims.clone());
+        }
+        Constant { dims, data } => {
+            ensure!(
+                !values.is_empty() && ids.is_empty() && data.len() == elements(dims)?,
+                "invalid constant"
+            );
+            return Shape::new(Float, dims.clone());
+        }
+        QuantAdd(_) | Binary(_) => ensure!(ids.len() == 2, "expected two inputs"),
+        Concat { .. } => ensure!(!ids.is_empty(), "empty concat"),
+        _ => ensure!(ids.len() == 1, "expected one input"),
+    }
+    let x = &values[ids[0]];
+    let dims = &x.dims;
+    let rank = dims.len();
+    match &step.op {
+        Input(_) | Constant { .. } => unreachable!(),
+        Quantize(q) => {
+            q.validate()?;
+            x.expect(Float)?;
+            Shape::new(Byte, dims.clone())
+        }
+        Dequantize(q) => {
+            q.validate()?;
+            x.expect(Byte)?;
+            Shape::new(Float, dims.clone())
+        }
+        Conv(c) => {
+            c.validate()?;
+            x.expect(Byte)?;
+            ensure!(
+                rank == 4 && dims[0] == 1 && dims[3] == c.channels,
+                "expected NHWC input with {} channels, got {dims:?}",
+                c.channels
+            );
+            Shape::new(
+                Byte,
+                vec![
+                    1,
+                    dims[1].div_ceil(c.stride),
+                    dims[2].div_ceil(c.stride),
+                    c.outputs,
+                ],
+            )
+        }
+        Lookup(table) => {
+            x.expect(Byte)?;
+            ensure!(table.len() == 256, "lookup table size");
+            Ok(x.clone())
+        }
+        QuantAdd(q) => {
+            x.expect(Byte)?;
+            let y = &values[ids[1]];
+            y.expect(Byte)?;
+            ensure!(x.dims == y.dims, "quantized residual shape mismatch");
+            for v in q {
+                v.validate()?;
+            }
+            Ok(x.clone())
+        }
+        Concat { axis, tables } => {
+            ensure!(*axis < rank, "invalid concat axis");
+            ensure!(
+                tables.is_empty()
+                    || (x.kind == Byte
+                        && tables.len() == ids.len()
+                        && tables.iter().all(|t| matches!(t.len(), 0 | 256))),
+                "invalid concat tables"
+            );
+            let mut out = dims.clone();
+            out[*axis] = 0;
+            for &id in ids {
+                let y = &values[id];
+                y.expect(x.kind)?;
+                ensure!(
+                    y.dims.len() == rank
+                        && dims
+                            .iter()
+                            .enumerate()
+                            .all(|(d, n)| d == *axis || *n == y.dims[d]),
+                    "concat shape mismatch"
+                );
+                out[*axis] = out[*axis]
+                    .checked_add(y.dims[*axis])
+                    .context("concat overflow")?;
+            }
+            Shape::new(x.kind, out)
+        }
+        MaxPool { size } => {
+            x.expect(Byte)?;
+            ensure!(
+                rank == 4 && dims[0] == 1 && *size == 5,
+                "unsupported max pool"
+            );
+            Ok(x.clone())
+        }
+        Reshape(to) => {
+            ensure!(elements(to)? == x.len(), "reshape changes size");
+            Shape::new(x.kind, to.clone())
+        }
+        Transpose(perm) => {
+            let mut axes = perm.clone();
+            axes.sort_unstable();
+            ensure!(axes.iter().copied().eq(0..rank), "not a permutation");
+            Shape::new(x.kind, perm.iter().map(|&d| dims[d]).collect())
+        }
+        GatherRows { dims: to, indices } => {
+            ensure!(
+                rank == 2 && elements(to)? == indices.len() && indices.iter().all(|&i| i < dims[0]),
+                "invalid gather"
+            );
+            let mut out = to.clone();
+            out.push(dims[1]);
+            Shape::new(x.kind, out)
+        }
+        Slice { start, dims: to } => {
+            ensure!(
+                start.len() == rank
+                    && to.len() == rank
+                    && (0..rank).all(|d| start[d] <= dims[d] && to[d] <= dims[d] - start[d]),
+                "slice out of range"
+            );
+            Shape::new(x.kind, to.clone())
+        }
+        Resize { height, width } => {
+            x.expect(Float)?;
+            ensure!(rank == 4 && dims[0] == 1, "expected NCHW");
+            Shape::new(Float, vec![1, dims[1], *height, *width])
+        }
+        PadLast(pad) => {
+            let mut out = dims.clone();
+            let end = out.last_mut().context("pad scalar")?;
+            *end = end.checked_add(*pad).context("pad overflow")?;
+            Shape::new(x.kind, out)
+        }
+        Softmax(axis) => {
+            x.expect(Float)?;
+            ensure!(*axis < rank, "softmax axis");
+            Ok(x.clone())
+        }
+        Sigmoid => {
+            x.expect(Float)?;
+            Ok(x.clone())
+        }
+        Binary(_) => {
+            x.expect(Float)?;
+            let y = &values[ids[1]];
+            y.expect(Float)?;
+            let mut out = vec![1; rank.max(y.dims.len())];
+            for shape in [dims, &y.dims] {
+                for (a, &b) in out.iter_mut().rev().zip(shape.iter().rev()) {
+                    ensure!(*a == 1 || b == 1 || *a == b, "broadcast shape mismatch");
+                    *a = (*a).max(b);
+                }
+            }
+            Shape::new(Float, out)
+        }
+    }
+}

@@ -1,0 +1,157 @@
+//! Portable operations. Tensor IDs are positions in a topologically sorted tape.
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Step {
+    pub name: String,
+    pub inputs: Vec<usize>,
+    pub op: Op,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Quant {
+    pub scale: f32,
+    pub zero: u8,
+}
+
+impl Quant {
+    pub fn validate(self) -> Result<()> {
+        ensure!(
+            self.scale.is_finite() && self.scale > 0.,
+            "invalid quantization scale"
+        );
+        Ok(())
+    }
+}
+
+/// Weights are interleaved by groups of 16 outputs and 4 input bytes.
+/// The bias accounts for the input zero point with *unsigned* activations.
+/// Both the scalar implementation and dot-product kernels use this format.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Conv {
+    pub channels: usize,
+    pub outputs: usize,
+    pub kernel: usize,
+    pub stride: usize,
+    pub pad_value: u8,
+    pub zero: u8,
+    #[serde(with = "serde_bytes")]
+    pub weights: Vec<u8>,
+    pub bias: Vec<i32>,
+    pub scale: Vec<f32>,
+    #[serde(with = "serde_bytes")]
+    pub activation: Vec<u8>,
+}
+
+impl Conv {
+    pub fn depth(&self) -> usize {
+        (self.channels * self.kernel * self.kernel).next_multiple_of(4)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            (1..=4096).contains(&self.channels) && (1..=4096).contains(&self.outputs),
+            "invalid channels"
+        );
+        ensure!(
+            matches!(self.kernel, 1 | 3) && matches!(self.stride, 1 | 2),
+            "invalid convolution geometry"
+        );
+        let n = self.outputs.next_multiple_of(16);
+        ensure!(
+            self.weights.len() == n * self.depth() && self.scale.len() == n && self.bias.len() == n,
+            "packed weight dimensions"
+        );
+        ensure!(
+            self.scale.iter().all(|s| s.is_finite() && *s > 0.),
+            "invalid multiplier"
+        );
+        ensure!(
+            matches!(self.activation.len(), 0 | 256),
+            "invalid activation table"
+        );
+        // The worst case dot product plus bias must fit both scalar and SIMD accumulators.
+        let bound = self.depth() as i64 * 128 * 255;
+        ensure!(
+            self.bias
+                .iter()
+                .all(|&v| i64::from(v).abs() + bound <= i64::from(i32::MAX)),
+            "convolution may overflow i32"
+        );
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy)]
+pub(crate) enum Binary {
+    Add,
+    Sub,
+    Mul,
+    Div,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) enum Op {
+    Input(Vec<usize>),
+    Constant {
+        dims: Vec<usize>,
+        data: Vec<f32>,
+    },
+    Quantize(Quant),
+    Dequantize(Quant),
+    Conv(Box<Conv>),
+    Lookup(#[serde(with = "serde_bytes")] Vec<u8>),
+    QuantAdd([Quant; 3]),
+    Concat {
+        axis: usize,
+        tables: Vec<Vec<u8>>,
+    },
+    MaxPool {
+        size: usize,
+    },
+    Reshape(Vec<usize>),
+    Transpose(Vec<usize>),
+    GatherRows {
+        dims: Vec<usize>,
+        indices: Vec<usize>,
+    },
+    Slice {
+        start: Vec<usize>,
+        dims: Vec<usize>,
+    },
+    Resize {
+        height: usize,
+        width: usize,
+    },
+    PadLast(usize),
+    Softmax(usize),
+    Sigmoid,
+    Binary(Binary),
+}
+
+impl Op {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Input(_) => "Input",
+            Self::Constant { .. } => "Constant",
+            Self::Quantize(_) => "Quantize",
+            Self::Dequantize(_) => "Dequantize",
+            Self::Conv(c) if c.kernel == 1 => "Conv1x1",
+            Self::Conv(_) => "Conv3x3",
+            Self::Lookup(_) => "Lookup",
+            Self::QuantAdd(_) => "QuantAdd",
+            Self::Concat { .. } => "Concat",
+            Self::MaxPool { .. } => "MaxPool",
+            Self::Reshape(_) => "Reshape",
+            Self::Transpose(_) => "Transpose",
+            Self::GatherRows { .. } => "Gather",
+            Self::Slice { .. } => "Slice",
+            Self::Resize { .. } => "Resize",
+            Self::PadLast(_) => "Pad",
+            Self::Softmax(_) => "Softmax",
+            Self::Sigmoid => "Sigmoid",
+            Self::Binary(_) => "Binary",
+        }
+    }
+}
