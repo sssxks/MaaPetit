@@ -54,9 +54,9 @@ pub(super) fn save(
     if !ledger["days"].is_object() {
         return Err(DAMAGED.into());
     }
-    let data = &mut ledger["days"][day];
-    if data.is_null() {
-        *data = json!({"sessions":[]});
+    let data = object(&mut ledger["days"][day])?;
+    if !data.as_object().unwrap().contains_key("sessions") {
+        data["sessions"] = json!([]);
     }
     let sessions = data
         .get_mut("sessions")
@@ -85,6 +85,22 @@ pub(super) fn save(
         Value::Null
     };
     update(ledger, kind, day, &previous, entry)?;
+    // A running session's hourly rate can fall as the elapsed time grows.
+    // Keeping the old maximum would preserve a rate no session ever finished with.
+    let best = ledger["days"]
+        .as_object()
+        .unwrap()
+        .values()
+        .filter_map(|day| day["sessions"].as_array())
+        .flatten()
+        .filter_map(|s| {
+            let duration = s["duration_secs"].as_u64()?;
+            let catches = s["catches"].as_u64()?;
+            (duration >= 180 && catches >= 3)
+                .then(|| (catches as f64 * 36000.0 / duration as f64).round_ties_even() / 10.)
+        })
+        .fold(0.0, f64::max);
+    ledger["totals"]["best_catches_per_hour"] = json!(best);
     doc["updated_at"] = entry["updated_at"].clone();
     let bytes = serde_json::to_vec(&doc).map_err(|_| "统计记录编码失败。")?;
     if bytes.len() > 64 * 1024 * 1024 {

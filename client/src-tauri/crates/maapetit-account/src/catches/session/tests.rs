@@ -220,3 +220,30 @@ fn split_activity_at_hours_and_game_day_reset_without_losing_catches() {
     assert_eq!(s.take_commits()[1]["data"]["reason"], "rollover");
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn running_rates_and_duration_limits_follow_latest_committed_snapshot() {
+    let root = make_temp_root("rate");
+    let mut s = begin(&root, "default", CatchKind::Fishing);
+    for _ in 0..3 {
+        s.note(caught("草鱼"));
+    }
+    let t = s.current.last;
+    let tick = s.tick;
+    s.advance_to(t, tick + Duration::from_secs(180)).unwrap();
+    s.persist(None, "").unwrap();
+    assert_eq!(journal(&s)["totals"]["best_catches_per_hour"], 60.0);
+    s.advance_to(t, tick + Duration::from_secs(300)).unwrap();
+    s.persist(Some(SessionEnd::Completed), "已达到 5 分钟")
+        .unwrap();
+    assert_eq!(journal(&s)["totals"]["best_catches_per_hour"], 36.0);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let report = runtime
+        .block_on(fishing_report_stats(&root, "fixture", &[17], None))
+        .unwrap();
+    assert!(matches!(report.stop(),Some(FishingStop::TimeLimit{minutes}) if minutes.get()==5));
+    fs::remove_dir_all(root).unwrap();
+}

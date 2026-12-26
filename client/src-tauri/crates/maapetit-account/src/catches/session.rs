@@ -223,7 +223,7 @@ impl CatchSession {
         top.sort_by_key(|(_, n)| std::cmp::Reverse(n.as_u64()));
         top.truncate(4);
         Some(
-            json!({"caught":self.count()>0,"sessionId":entry["session_id"],"revision":entry["revision"],
+            json!({"caught":entry["catches"]!=0,"sessionId":entry["session_id"],"revision":entry["revision"],
             "name":entry["last_catch"]["name"].as_str().unwrap_or_default(),"catches":entry["catches"],
             "species":names.len(),"gold":entry["gold_rarity_catches"],"purple":entry["purple_catches"],
             "radiant":entry["radiant_catches"],"discoveries":entry["new_catches"],"top":top}),
@@ -247,12 +247,10 @@ impl CatchSession {
         let last = self.current.last;
         if start > last {
             let cutoff = midnight(last) + TimeDelta::days(1);
-            let wall = (now - last).num_milliseconds().max(1) as f64;
+            let wall = (now - last).as_seconds_f64();
             let saved = self.current.active;
-            self.current.advance(
-                cutoff,
-                active * (cutoff - last).num_milliseconds() as f64 / wall,
-            );
+            self.current
+                .advance(cutoff, active * (cutoff - last).as_seconds_f64() / wall);
             if let Err(error) = self.persist(Some(SessionEnd::Completed), "跨日切换") {
                 self.current.active = saved;
                 self.current.last = last;
@@ -265,7 +263,7 @@ impl CatchSession {
                 start,
             );
             self.current
-                .advance(now, active * (now - start).num_milliseconds() as f64 / wall);
+                .advance(now, active * (now - start).as_seconds_f64() / wall);
         } else {
             self.current.advance(now.max(last), active);
         }
@@ -396,7 +394,11 @@ impl CatchSession {
         entry["ended_at"] = json!(status.map(|_| iso(segment.last)));
         entry["stop_reason"] = json!(reason.chars().take(80).collect::<String>());
         if let Some(end) = status {
-            entry["reason_code"] = json!(settled(end, reason));
+            let (code, value) = settled(end, reason);
+            entry["reason_code"] = json!(code);
+            if let Some(value) = value {
+                entry["reason_value"] = json!(value);
+            }
         }
         let previous = segment.previous.as_ref().unwrap_or(&Value::Null);
         let revision = previous["revision"].as_u64().unwrap_or(0) + 1;
@@ -435,18 +437,35 @@ impl CatchSession {
     }
 }
 
-fn settled(end: SessionEnd, reason: &str) -> &'static str {
+fn settled(end: SessionEnd, reason: &str) -> (&'static str, Option<u64>) {
     if !matches!(end, SessionEnd::Completed | SessionEnd::Stopped) {
-        return "unknown";
+        return ("unknown", None);
     }
-    match reason {
-        "手动停止" => "manual",
-        "体力耗尽" => "stamina",
-        "快捷栏已无食物" => "food_depleted",
-        "快捷栏未配置食物" => "food_unassigned",
-        "联机生机值已耗尽" => "coop_energy",
-        _ => "unknown",
+    for (prefix, suffix, code) in [
+        ("已钓够 ", " 条", "catch_limit"),
+        ("已达到 ", " 分钟", "time_limit"),
+    ] {
+        if let Some(n) = reason
+            .strip_prefix(prefix)
+            .and_then(|s| s.strip_suffix(suffix))
+            .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|&n| n > 0)
+        {
+            return (code, Some(n));
+        }
     }
+    (
+        match reason {
+            "手动停止" => "manual",
+            "体力耗尽" => "stamina",
+            "快捷栏已无食物" => "food_depleted",
+            "快捷栏未配置食物" => "food_unassigned",
+            "联机生机值已耗尽" => "coop_energy",
+            _ => "unknown",
+        },
+        None,
+    )
 }
 
 #[cfg(test)]
