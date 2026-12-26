@@ -12,25 +12,16 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
-import re
+from functools import lru_cache
 from typing import Any, Protocol
 
 import numpy as np
 
-from maapetit.agent.creature_catalog import (
-    CreatureEntry,
-    CreatureKind,
-    is_known_non_creature_name,
-    lookup_creature,
-    match_english_creature_in_text,
-    match_known_creature_at_tail,
-    match_known_creature_in_text,
-    resolve_truncated_creature_name,
-)
+from maapetit import _native
+from maapetit.agent.creature_catalog import CreatureKind, _INDEX, known_non_creature_names
 from maapetit.agent.daily.runtime import OCRHit
 from maapetit.agent.fishing_vision import (
     CATCH_TOAST_BOTTOM_BADGE_CY,
-    CATCH_TOAST_BOTTOM_ROW_MIN_Y,
     CATCH_TOAST_MIN_OCR_SCORE,
     CATCH_TOAST_STACK_ROI,
     CATCH_TOAST_UPPER_BADGE_CY,
@@ -38,26 +29,14 @@ from maapetit.agent.fishing_vision import (
     DIALOGUE_TEXT_ROI,
     classify_catch_toast_rarity,
     filter_catch_ocr_hits,
-    has_friend_subline_in_toast_slot,
     is_friend_catch_toast,
-    is_radiant_catch_text,
     runtime_horizontal_scale,
     score_catch_toast_frame,
 )
-from maapetit.agent.fish_rarity import normalize_english_ocr_text
 from maapetit.agent.game_view import hud_roi, ocr_roi, panel_roi, scale_bottom_anchored_roi
 from maapetit.agent.img_types import Frame, MaskBool
-from maapetit.agent.zh_text import to_simplified
+from maapetit.agent.zh_text import ZH_RECIPE_AND_CROP_ALIASES
 
-# Vertical split inside `CATCH_TOAST_STACK_ROI = (64, 326, 450, 128)`:
-# The newest (bottom) toast row sits at y≈386..438; any previous stacked row shifts above y≈382.
-_BOTTOM_TOAST_ROW_MIN_Y = CATCH_TOAST_BOTTOM_ROW_MIN_Y
-_UPPER_TOAST_BADGE_CY = CATCH_TOAST_UPPER_BADGE_CY
-_BOTTOM_TOAST_BADGE_CY = CATCH_TOAST_BOTTOM_BADGE_CY
-# Tight intra-slot line merge tolerance (<=10px): keeps horizontal splits (`草莓蟹` + `x1`)
-# on one line while preventing a co-op friend-name sub-line (~20px below) from merging into it.
-_TOAST_SAME_LINE_TOL_Y = 10
-_FRIEND_TOAST_RAW_PREFIX = "__friend__:"
 # Lightweight ROI slice for skipping duplicate OCR while a toast stays stationary.
 _TOAST_SIG_X0 = 64
 _TOAST_SIG_X1 = 320
@@ -65,29 +44,6 @@ _TOAST_SIG_Y0 = 326
 _TOAST_SIG_Y1 = 454
 _TOAST_SIG_MIN_BRIGHT_PX = 12
 _TOAST_SIG_MAX_XOR_RATIO = 0.10
-
-_LEADING_PREFIX_RE = re.compile(
-    r"^(?:恭喜)?(?:获得了?|钓到了?|钓上了?|抓到了?|捕到了?|捉到了?|夹到了?|捕获了?|捡到了?|拾到了?|[+＋]\s*\d+)\s*"
-)
-_TRAILING_QTY_RE = re.compile(r"\s*(?:[xX×*＋+]\s*\d+|\d+\s*[条尾个只份])+$")
-_RADIANT_SUFFIX_RE = re.compile(r"(?:的?焕彩个体|[（(\[【·•\s]+焕彩[）)\]】]?|的?焕彩$).*$")
-_ENGLISH_GAIN_PREFIX_RE = re.compile(r"^(?:obtained|received|caught|captured|found)\s*:?\s+", re.IGNORECASE)
-_ENGLISH_RADIANT_LABEL_RE = re.compile(r"\s*[\[(（]\s*radiant\s*[\])）]\s*$", re.IGNORECASE)
-_NON_NAME_CHARS_RE = re.compile(r"[^\u4e00-\u9fffA-Za-z0-9·•\-]")
-_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
-_SENTENCE_END_RE = re.compile(r"[。！？!][\"'”’」』】》）)]*$")
-
-_CREATURE_CATCH_CUE_RE = re.compile(
-    r"(?:第一次(?:钓到|钓上|抓到|捕到|捉到|夹到|拾到|捡到|发现|找到|获得|捕获)了?|"
-    r"钓到了|钓上了|抓到了|捕到了|捉到了|夹到了|捕获了|竟然是少见的|是少见的|上钩了|……是)"
-)
-_NEW_CATCH_CUE_RE = re.compile(r"(?:第一次|首次|初次|新图鉴)")
-_ENGLISH_CATCH_CUE_RE = re.compile(
-    r"\b(?:my first|caught a radiant variant of|i(?:ve)? (?:just )?(?:caught|captured|found|collected)|"
-    r"(?:what a catch|a catch|got you)|new radiant glow)\b"
-)
-_ENGLISH_NEW_CUE_RE = re.compile(r"\b(?:my first|first time)\b")
-
 
 class _HarvestOcrRuntime(Protocol):
     @property
@@ -135,68 +91,17 @@ class _RecentCatchRecord:
     account_key: str = field(default="", repr=False)
 
 
-def _clean_toast_line_text(raw_line: str) -> str:
-    """Strip gain verbs, quantity suffixes, and radiant tags from one left-side toast line."""
-    cleaned = _RADIANT_SUFFIX_RE.sub("", to_simplified(raw_line))
-    cleaned = _LEADING_PREFIX_RE.sub("", cleaned)
-    cleaned = _TRAILING_QTY_RE.sub("", cleaned)
-    cleaned = _ENGLISH_RADIANT_LABEL_RE.sub("", cleaned)
-    cleaned = _TRAILING_QTY_RE.sub("", cleaned)
-    return _ENGLISH_GAIN_PREFIX_RE.sub("", cleaned).strip()
+@lru_cache(maxsize=1)
+def _reader_for(names: frozenset[str]) -> _native.HarvestReader:
+    return _native.HarvestReader(_INDEX, names, ZH_RECIPE_AND_CROP_ALIASES)
 
 
-def _is_known_non_creature_toast_line(raw_line: str) -> bool:
-    """Return True if a left-side gain toast line resolves to a known non-creature item or dish."""
-    text = str(raw_line or "").strip()
-    if not text:
-        return False
-    cleaned = _clean_toast_line_text(text)
-    if not cleaned or lookup_creature(cleaned) is not None:
-        return False
-    if is_known_non_creature_name(cleaned):
-        return True
-    compact = _NON_NAME_CHARS_RE.sub("", cleaned)
-    if compact and _CJK_RE.search(compact):
-        if lookup_creature(compact) is not None:
-            return False
-        if is_known_non_creature_name(compact):
-            return True
-    return False
+def _reader() -> _native.HarvestReader:
+    return _reader_for(known_non_creature_names())
 
 
-def _match_toast_line_to_creature(
-    raw_line: str,
-    *,
-    observed_rarity: str | None = None,
-) -> tuple[CreatureEntry | None, bool]:
-    """Resolve one left-side gain toast OCR line strictly against the 317-creature catalog."""
-    text = str(raw_line or "").strip()
-    if not text:
-        return (None, False)
-    is_radiant = is_radiant_catch_text((text,))
-    cleaned = _clean_toast_line_text(text)
-    if not cleaned:
-        return (None, is_radiant)
-
-    entry = lookup_creature(cleaned)
-    if entry is not None:
-        return (entry, is_radiant)
-    if is_known_non_creature_name(cleaned):
-        return (None, is_radiant)
-
-    compact = _NON_NAME_CHARS_RE.sub("", cleaned)
-    if compact and _CJK_RE.search(compact):
-        entry = lookup_creature(compact)
-        if entry is not None:
-            return (entry, is_radiant)
-        if is_known_non_creature_name(compact):
-            return (None, is_radiant)
-        if "%" not in text and "％" not in text and not any(ch.isdigit() for ch in compact):
-            trunc = resolve_truncated_creature_name(compact, observed_rarity=observed_rarity)
-            if trunc is not None:
-                return (trunc, is_radiant)
-
-    return (None, is_radiant)
+def _hits(hits: Sequence[OCRHit]) -> list[_native._HarvestHit]:
+    return [(str(hit.text or ""), float(hit.score), hit.box) for hit in hits]
 
 
 def extract_creature_toast_rows(
@@ -215,189 +120,20 @@ def extract_creature_toast_rows(
     `bottom_is_friend` / `upper_is_friend`, or by an OCR friend-name sub-line inside the slot).
     Returns `(observations, bottom_raw_text, bottom_observation)`.
     """
-    rx, ry, rw, rh = roi
-    x_max = rx + rw
-    y_max = ry + rh
-
-    slot_is_friend: dict[bool, bool] = {
-        False: bool(upper_is_friend)
-        or (
-            ry < _BOTTOM_TOAST_ROW_MIN_Y
-            and has_friend_subline_in_toast_slot(
-                hits,
-                roi=roi,
-                slot_y_min=ry,
-                slot_y_max=_BOTTOM_TOAST_ROW_MIN_Y,
-                slot_cy=_UPPER_TOAST_BADGE_CY,
-                min_main_score=min_score,
-            )
-        ),
-        True: bool(bottom_is_friend)
-        or has_friend_subline_in_toast_slot(
-            hits,
-            roi=roi,
-            slot_y_min=_BOTTOM_TOAST_ROW_MIN_Y,
-            slot_y_max=max(y_max + 1, 460),
-            slot_cy=_BOTTOM_TOAST_BADGE_CY,
-            min_main_score=min_score,
-        ),
-    }
-
-    # Partition high-confidence hits by toast slot (upper vs bottom), then cluster into tight
-    # horizontal lines (`<= _TOAST_SAME_LINE_TOL_Y`) so a friend sub-line never merges into the item row.
-    slot_groups: dict[bool, list[list[tuple[int, int, str]]]] = {False: [], True: []}
-    for hit in hits:
-        text = str(hit.text or "").strip()
-        if not text or float(hit.score) < min_score:
-            continue
-        bx, by, bw, bh = (int(hit.box[0]), int(hit.box[1]), int(hit.box[2]), int(hit.box[3]))
-        if abs(bw - rw) <= 4 and abs(bh - rh) <= 4 and bh >= 44:
-            continue
-        cx = bx + bw // 2
-        cy = by + bh // 2
-        if not (rx <= cx <= x_max and ry <= cy <= y_max):
-            continue
-        is_bottom = cy >= _BOTTOM_TOAST_ROW_MIN_Y
-        groups = slot_groups[is_bottom]
-        placed = False
-        for grp in groups:
-            if abs(grp[0][0] - cy) <= _TOAST_SAME_LINE_TOL_Y:
-                grp.append((cy, bx, text))
-                placed = True
-                break
-        if not placed:
-            groups.append([(cy, bx, text)])
-
-    observations: list[CreatureCatchObservation] = []
-    bottom_raw = ""
-    bottom_obs: CreatureCatchObservation | None = None
-
-    for is_bottom in (False, True):
-        groups = slot_groups[is_bottom]
-        groups.sort(key=lambda grp: sum(item[0] for item in grp) / len(grp))
-        if slot_is_friend[is_bottom]:
-            if is_bottom:
-                if groups:
-                    groups[0].sort(key=lambda item: item[1])
-                    top_compact = "".join(item[2] for item in groups[0]).strip()
-                    bottom_raw = f"{_FRIEND_TOAST_RAW_PREFIX}{top_compact}"
-                else:
-                    bottom_raw = _FRIEND_TOAST_RAW_PREFIX
-            continue
-
-        obs_rarity = bottom_rarity if is_bottom else upper_rarity
-        for grp in groups:
-            grp.sort(key=lambda item: item[1])
-            parts = [item[2] for item in grp]
-            row_text_spaced = " ".join(parts).strip()
-            row_text_compact = "".join(parts).strip()
-            if is_bottom:
-                bottom_raw = row_text_compact
-
-            # Reject the whole toast row when its full text is a known non-creature (crop, material,
-            # dish such as `海胆龙虾汤 x1`), preventing OCR-split parts (`海胆`) from false-matching.
-            if _is_known_non_creature_toast_line(row_text_compact) or (
-                row_text_spaced != row_text_compact
-                and _is_known_non_creature_toast_line(row_text_spaced)
-            ):
-                continue
-
-            matched_entry: CreatureEntry | None = None
-            row_radiant = is_radiant_catch_text(parts)
-            for candidate_text in (row_text_compact, row_text_spaced, *parts):
-                entry, rad = _match_toast_line_to_creature(candidate_text, observed_rarity=obs_rarity)
-                if rad:
-                    row_radiant = True
-                if entry is not None:
-                    matched_entry = entry
-                    break
-
-            if matched_entry is not None:
-                resolved_rarity = matched_entry.rarity
-                if resolved_rarity == "normal" and obs_rarity in ("gold", "purple"):
-                    resolved_rarity = obs_rarity
-                obs = CreatureCatchObservation(
-                    name=matched_entry.name,
-                    kind=matched_entry.kind,
-                    rarity=resolved_rarity,
-                    is_radiant=row_radiant,
-                    is_new=False,
-                    source="toast",
-                )
-                observations.append(obs)
-                if is_bottom:
-                    bottom_obs = obs
-
-    return observations, bottom_raw, bottom_obs
+    rows, raw, bottom = _reader().rows(
+        _hits(hits), roi, min_score, ((upper_rarity, upper_is_friend), (bottom_rarity, bottom_is_friend))
+    )
+    return (
+        [CreatureCatchObservation(*row) for row in rows],
+        raw,
+        CreatureCatchObservation(*bottom) if bottom else None,
+    )
 
 
 def extract_creature_dialogue_info(texts: Iterable[str]) -> CreatureCatchObservation | None:
-    """Extract a cataloged creature catch (including `焕彩` / `第一次`) from a cream dialogue bubble.
-
-    Strict against regular NPC chatter: requires an explicit catch or radiant cue,
-    a completed clause, and membership in the 317-creature catalog.
-    """
-    lines = [str(t or "").strip() for t in texts if str(t or "").strip()]
-    if not lines:
-        return None
-
-    is_radiant = is_radiant_catch_text(lines)
-    joined = "".join(lines)
-    joined_spaced = " ".join(lines)
-    compact = to_simplified("".join(joined.split()))
-    normalized_en = normalize_english_ocr_text(joined_spaced)
-
-    # 1. English catch dialogue path.
-    if _ENGLISH_CATCH_CUE_RE.search(normalized_en):
-        en_entry = match_english_creature_in_text(normalized_en)
-        if en_entry is not None:
-            is_new = bool(_ENGLISH_NEW_CUE_RE.search(normalized_en))
-            return CreatureCatchObservation(
-                name=en_entry.name,
-                kind=en_entry.kind,
-                rarity=en_entry.rarity,
-                is_radiant=is_radiant,
-                is_new=is_new,
-                source="dialogue",
-            )
-
-    # 2. Chinese catch dialogue path.
-    has_radiant_suffix = _RADIANT_SUFFIX_RE.search(compact) is not None
-    cue_matches = list(_CREATURE_CATCH_CUE_RE.finditer(compact))
-    if not cue_matches and not has_radiant_suffix and not is_radiant:
-        return None
-
-    catch_clause_raw = compact[cue_matches[-1].start() :] if cue_matches else compact
-    catch_clause_core = _RADIANT_SUFFIX_RE.sub("", catch_clause_raw)
-    has_terminal_punct = bool(_SENTENCE_END_RE.search(catch_clause_raw))
-    clause_complete = has_radiant_suffix or has_terminal_punct
-
-    # Wait until the radiant/catch sentence finishes typing so descriptive prefixes are not misread.
-    if not clause_complete:
-        return None
-
-    is_new = bool(_NEW_CATCH_CUE_RE.search(compact))
-    entry = match_known_creature_at_tail(catch_clause_core)
-    if entry is None:
-        entry = match_known_creature_in_text(catch_clause_core, prefer_rightmost=True)
-        if entry is not None:
-            body = catch_clause_core.rstrip("。！？!…，,、 \t\r\n\"'”’」』】》）)")
-            max_len = min(12, len(body))
-            for length in range(max_len, 1, -1):
-                tail = body[-length:]
-                if entry.name in tail and is_known_non_creature_name(tail):
-                    return None
-    if entry is None:
-        return None
-
-    return CreatureCatchObservation(
-        name=entry.name,
-        kind=entry.kind,
-        rarity=entry.rarity,
-        is_radiant=is_radiant,
-        is_new=is_new,
-        source="dialogue",
-    )
+    """Recognize a completed catch sentence from ordered dialogue fragments."""
+    row = _reader().dialogue([str(text or "") for text in texts])
+    return CreatureCatchObservation(*row, source="dialogue") if row else None
 
 
 def _compute_toast_text_mask(
@@ -535,18 +271,18 @@ class ResidentHarvestWatcher:
 
         self._toast_absent_since = None
         bottom_rarity_raw, _ = classify_catch_toast_rarity(
-            frame, center_y=_BOTTOM_TOAST_BADGE_CY, horizontal_scale=h_scale,
+            frame, center_y=CATCH_TOAST_BOTTOM_BADGE_CY, horizontal_scale=h_scale,
         )
         upper_rarity_raw, _ = classify_catch_toast_rarity(
-            frame, center_y=_UPPER_TOAST_BADGE_CY, horizontal_scale=h_scale,
+            frame, center_y=CATCH_TOAST_UPPER_BADGE_CY, horizontal_scale=h_scale,
         )
         bottom_rarity = bottom_rarity_raw if bottom_rarity_raw in ("gold", "purple", "normal") else None
         upper_rarity = upper_rarity_raw if upper_rarity_raw in ("gold", "purple", "normal") else None
         bottom_is_friend = is_friend_catch_toast(
-            frame, center_y=_BOTTOM_TOAST_BADGE_CY, horizontal_scale=h_scale,
+            frame, center_y=CATCH_TOAST_BOTTOM_BADGE_CY, horizontal_scale=h_scale,
         )
         upper_is_friend = is_friend_catch_toast(
-            frame, center_y=_UPPER_TOAST_BADGE_CY, horizontal_scale=h_scale,
+            frame, center_y=CATCH_TOAST_UPPER_BADGE_CY, horizontal_scale=h_scale,
         )
 
         text_mask = _compute_toast_text_mask(frame, horizontal_scale=h_scale)

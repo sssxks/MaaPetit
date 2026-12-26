@@ -32,6 +32,21 @@ class CreatureCatalog:
     ) -> str | None: ...
     def in_english(self, text: str, kinds: tuple[str, ...] | None) -> str | None: ...
 
+_HarvestRect = tuple[int, int, int, int]
+_HarvestHit = tuple[str, float, _HarvestRect]
+_HarvestReading = tuple[str, Literal["fish", "shore", "insect"], str, bool, bool]
+_HarvestSlot = tuple[str | None, bool]
+
+class HarvestReader:
+    def __init__(
+        self, catalog: CreatureCatalog, names: frozenset[str], aliases: dict[str, str]
+    ) -> None: ...
+    def dialogue(self, lines: list[str]) -> _HarvestReading | None: ...
+    def rows(
+        self, data: list[_HarvestHit], roi: _HarvestRect, min: float,
+        flags: tuple[_HarvestSlot, _HarvestSlot],
+    ) -> tuple[list[_HarvestReading], str, _HarvestReading | None]: ...
+
 class CompiledModel:
     def __init__(self, artifact: bytes, threads: int = ...) -> None: ...
     @property

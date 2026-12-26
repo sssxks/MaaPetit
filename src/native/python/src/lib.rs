@@ -6,6 +6,7 @@ mod dishes;
 mod fishing;
 mod flick;
 mod grid;
+mod harvest;
 mod inference;
 mod placement;
 mod plan;
@@ -104,6 +105,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     plan::register(m)?;
     recast::register(m)?;
     m.add_class::<creature::CreatureCatalog>()?;
+    m.add_class::<harvest::HarvestReader>()?;
     species::register(m)?;
     placement::register(m)?;
     m.add_function(wrap_pyfunction!(corner_indices, m)?)?;

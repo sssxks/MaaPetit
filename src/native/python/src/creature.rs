@@ -4,7 +4,7 @@ use pyo3::prelude::*;
 use std::collections::HashMap;
 
 #[pyclass(frozen, module = "maapetit._native")]
-pub(super) struct CreatureCatalog(Catalog);
+pub(super) struct CreatureCatalog(pub(super) Catalog);
 
 type Aliases = HashMap<String, &'static str>;
 
