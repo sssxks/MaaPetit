@@ -156,12 +156,13 @@ pub(super) struct Backpack<'a, 's> {
     pos: usize,
     index: usize,
     pages: usize,
-    previous: Option<Slot>,
+    cursor: ScanCursor<'a>,
     picker_closed: bool,
 }
 impl<'a, 's> Backpack<'a, 's> {
     fn clear_previous(&mut self) -> Result {
-        if let Some(s) = self.previous {
+        self.cursor.ready = None;
+        if let Some(s) = self.cursor.previous {
             let frame = self.shop.capture()?;
             if !frame.shop() || frame.picker() || !frame.marked(s) {
                 return Err("上一格勾选状态已变化");
@@ -169,7 +170,7 @@ impl<'a, 's> Backpack<'a, 's> {
             self.shop.click(s.x + 15, s.y - 22)?;
             self.shop
                 .until(|f| !f.picker() && !f.marked(s), "未能清空待售列表")?;
-            self.previous = None;
+            self.cursor.previous = None;
         }
         Ok(())
     }
@@ -188,7 +189,7 @@ impl<'a, 's> Backpack<'a, 's> {
             pos: 0,
             index: 0,
             pages: 1,
-            previous: None,
+            cursor: ScanCursor::default(),
             picker_closed: false,
         })
     }
@@ -244,7 +245,10 @@ impl DishInventory for Backpack<'_, '_> {
             .plan
             .map(|p| p.get(&index).ok_or("选择位置失效"))
             .transpose()?;
-        let fresh = self.shop.capture()?;
+        let fresh = match self.cursor.ready.take() {
+            Some(frame) => frame,
+            None => self.shop.capture()?,
+        };
         if !fresh.consumables()
             || fresh.menu()
             || !grid::similar(
@@ -276,7 +280,7 @@ impl DishInventory for Backpack<'_, '_> {
         }
         let dish =
             self.shop
-                .inspect_food(index, *slot, &fresh, self.names, target, &mut self.previous)?;
+                .inspect_food(index, *slot, &fresh, self.names, target, &mut self.cursor)?;
         self.picker_closed = dish.as_ref().is_some_and(|d| {
             d.prices.len() > 1 && target.is_none_or(|t| t.keep.len() < d.prices.len())
         });

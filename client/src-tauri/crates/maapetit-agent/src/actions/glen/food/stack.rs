@@ -96,13 +96,13 @@ fn market_refusal(text: &str) -> bool {
 }
 
 impl Shop<'_> {
-    fn read_food(
-        &self,
+    fn read_food<'a>(
+        &'a self,
         mut dish: Dish,
         s: Slot,
         names: &RecipeNames,
         target: Option<&Target>,
-        previous: &mut Option<Slot>,
+        cursor: &mut ScanCursor<'a>,
         before: &View<'_>,
     ) -> Result<Option<Dish>> {
         // The detail card itself is bright below y=187. Compare the text
@@ -128,17 +128,17 @@ impl Shop<'_> {
             let mut reader = self.reader.borrow_mut();
             let reader = &mut *reader;
             petit_task::read_while_releasing(
-                previous,
+                &mut cursor.previous,
                 move || (read_bill(pixels, reader), read_label(pixels, reader, names)),
                 |&old| -> Result {
                     if !f.marked(old) {
                         return Err("上一格勾选状态已变化");
                     }
                     self.click(old.x + 15, old.y - 22)?;
-                    self.until(
+                    cursor.ready = Some(self.until(
                         |v| !v.picker() && v.panel() && !v.marked(old) && v.marked(s),
                         "未能切换料理",
-                    )?;
+                    )?);
                     Ok(())
                 },
             )?
@@ -199,7 +199,7 @@ impl Shop<'_> {
         dish.prices = if count == 1 {
             vec![u32::try_from(total).map_err(|_| "单价异常")?]
         } else {
-            self.pick(count, total, target)?
+            self.pick(count, total, target, &mut cursor.ready)?
         };
         if let Some(t) = target {
             let wanted = dish_amount(&dish.prices, &t.keep);
@@ -210,14 +210,14 @@ impl Shop<'_> {
         }
         Ok(Some(dish))
     }
-    pub(super) fn inspect_food(
-        &self,
+    pub(super) fn inspect_food<'a>(
+        &'a self,
         index: usize,
         s: Slot,
         before: &View<'_>,
         names: &RecipeNames,
         target: Option<&Target>,
-        previous: &mut Option<Slot>,
+        cursor: &mut ScanCursor<'a>,
     ) -> Result<Option<Dish>> {
         if before.marked(s) || before.picker() {
             return Err("已有勾选或弹窗");
@@ -232,16 +232,22 @@ impl Shop<'_> {
             stamina: 0,
         };
         self.click(s.x, s.y)?;
-        let result = self.read_food(dish, s, names, target, previous, before);
+        let result = self.read_food(dish, s, names, target, cursor, before);
         if target.is_some_and(|t| t.keep.len() < t.dish.prices.len())
             && matches!(result, Ok(Some(_)))
         {
             return result;
         }
-        let frame = self.capture()?;
+        // A successful release or picker dismissal already produced the
+        // current frame. Never reuse one across errors or preselection.
+        let frame = match cursor.ready.take() {
+            Some(v) if target.is_none() && result.is_ok() => v,
+            _ => self.capture()?,
+        };
         if !frame.picker() && frame.marked(s) && frame.panel() {
             if target.is_none() && result.is_ok() {
-                *previous = Some(s);
+                cursor.previous = Some(s);
+                cursor.ready = Some(frame);
                 return result;
             }
             self.click(s.x + 15, s.y - 22)?;

@@ -111,13 +111,14 @@ impl View<'_> {
     }
 }
 
-struct Picker<'a, 's> {
-    shop: &'a Shop<'s>,
+struct Picker<'a, 's, 'v> {
+    ready: &'a mut Option<View<'v>>,
+    shop: &'v Shop<'s>,
     jobs: &'a PriceQueue<GrayImage, &'static str>,
     cells: Vec<Cell>,
     closed: bool,
 }
-impl Picker<'_, '_> {
+impl Picker<'_, '_, '_> {
     fn close(&mut self, confirm: bool) -> Result {
         if !self.shop.capture()?.picker() {
             return Err("逐份窗口已变化");
@@ -125,12 +126,14 @@ impl Picker<'_, '_> {
         self.closed = true;
         self.shop.click(if confirm { 753 } else { 521 }, 544)?;
 
-        self.shop
-            .until(|f| !f.picker() && f.panel(), "未返回料理详情")?;
+        *self.ready = Some(
+            self.shop
+                .until(|f| !f.picker() && f.panel(), "未返回料理详情")?,
+        );
         Ok(())
     }
 }
-impl ServingPicker for Picker<'_, '_> {
+impl ServingPicker for Picker<'_, '_, '_> {
     type Reading = PriceRead<&'static str>;
     type Error = &'static str;
     fn queue(&mut self, page: ServingPage) -> Result<Self::Reading> {
@@ -217,11 +220,12 @@ impl ServingPicker for Picker<'_, '_> {
     }
 }
 impl Shop<'_> {
-    pub(super) fn pick(
-        &self,
+    pub(super) fn pick<'v>(
+        &'v self,
         count: usize,
         total: u64,
         target: Option<&Target>,
+        ready: &mut Option<View<'v>>,
     ) -> Result<Vec<u32>> {
         self.click(829, 531)?;
         self.until(|f| f.picker(), "未打开逐份窗口")?;
@@ -243,6 +247,7 @@ impl Shop<'_> {
             |jobs| {
                 let mut picker = Picker {
                     shop: self,
+                    ready,
                     jobs,
                     cells: vec![],
                     closed: false,

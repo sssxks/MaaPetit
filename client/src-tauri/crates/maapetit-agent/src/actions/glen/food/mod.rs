@@ -36,6 +36,12 @@ struct Inventory {
     uid: String,
     dishes: Vec<Dish>,
 }
+#[derive(Default)]
+struct ScanCursor<'a> {
+    previous: Option<Slot>,
+    ready: Option<View<'a>>,
+}
+
 struct Target {
     dish: Dish,
     keep: BTreeSet<usize>,
