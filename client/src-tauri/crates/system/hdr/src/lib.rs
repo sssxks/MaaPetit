@@ -27,6 +27,8 @@ mod stream;
 
 #[cfg(windows)]
 pub use ffi::HdrControllerHandle;
+#[cfg(windows)]
+pub use stream::FrameReader;
 #[cfg(target_os = "macos")]
 pub use macos_capture::MacOSStreamControllerHandle;
 pub use managed::{BoundAgentClient, BoundTasker, ManagedController};

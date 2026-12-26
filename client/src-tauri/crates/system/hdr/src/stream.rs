@@ -1,6 +1,8 @@
 //! Demand-driven, single-reader transport. The host owns the request event.
 //! The subscriber owns an exclusive reply event and a page-file mapping.
 //! One request hands the image to the host until it signals the reply.
+mod reader;
+pub use reader::FrameReader;
 use super::controller_proxy::{CaptureState, DisplayState};
 use crate::wgc_capture::StreamSize;
 use std::io;
