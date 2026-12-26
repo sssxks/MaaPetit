@@ -570,15 +570,20 @@ pub(super) async fn start_single_agent(launch: AgentLaunch) -> Result<Agent, Str
         #[cfg(windows)]
         cmd.env("MAAPETIT_VIDEO_CHANNEL", crate::MaaState::video_channel(&instance_id));
 
-        let notify_ready = is_python_executable(&exec_path)
-            && args.windows(2).any(|pair| pair[0] == "-m" && pair[1] == "maapetit.agent");
+        let notify_ready = if agent.is_native_agent() {
+            cmd.env("MAAFW_BINARY_PATH", crate::commands::library_path::get_maafw_dir()?);
+            true
+        } else if is_python_executable(&exec_path) {
+            cmd.env("PYTHONIOENCODING", "utf-8").env("PYTHONUTF8", "1");
+            args.windows(2).any(|pair| pair[0] == "-m" && pair[1] == "maapetit.agent")
+        } else {
+            false
+        };
         if notify_ready {
             cmd.env("MAAPETIT_NOTIFY_READY", "1");
         }
         cmd.args(&args)
             .current_dir(&cwd)
-            .env("PYTHONIOENCODING", "utf-8")
-            .env("PYTHONUTF8", "1")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 

@@ -478,6 +478,15 @@ pub struct AgentConfig {
     pub timeout: Option<i64>,
 }
 
+impl AgentConfig {
+    pub fn is_native_agent(&self) -> bool {
+        let program = std::path::Path::new(&self.child_exec);
+        program.file_name().is_some_and(|name| {
+            name == "maapetit-agent" || name == "maapetit-agent.exe"
+        })
+    }
+}
+
 /// 任务配置
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskConfig {
