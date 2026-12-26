@@ -3086,6 +3086,10 @@ dependencies = [
  "chrono",
  "image",
  "maa-framework",
+ "petit-flower",
+ "petit-game",
+ "petit-hud",
+ "petit-task",
  "serde",
  "serde_json",
  "tempfile",
@@ -4148,6 +4152,33 @@ name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
+
+[[package]]
+name = "petit-flower"
+version = "0.1.0"
+
+[[package]]
+name = "petit-game"
+version = "0.1.0"
+dependencies = [
+ "petit-hud",
+ "petit-task",
+]
+
+[[package]]
+name = "petit-hud"
+version = "0.1.0"
+dependencies = [
+ "petit-flower",
+]
+
+[[package]]
+name = "petit-task"
+version = "0.1.0"
+dependencies = [
+ "petit-flower",
+ "serde_json",
+]
 
 [[package]]
 name = "phf"
