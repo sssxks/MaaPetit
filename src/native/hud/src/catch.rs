@@ -51,6 +51,14 @@ fn lines(asset: &str) -> impl Iterator<Item = &str> {
         .map(|line| line.strip_suffix('\r').unwrap_or(line))
 }
 
+// The OCR model may miss spaces between title-cased English words.
+// Only accept complete catalog entries, never a matching substring.
+fn fold_english(text: &mut String) -> bool {
+    text.make_ascii_lowercase();
+    text.retain(|c| !matches!(c, ' ' | '-' | '\''));
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_lowercase())
+}
+
 struct Species {
     name: CString,
     votes: u8,
@@ -76,8 +84,21 @@ impl Reader {
         };
         let mut catalog = HashMap::new();
         let mut species = Vec::new();
-        for name in lines(names).filter(|s| !s.is_empty()) {
+        // One canonical name per row, followed by optional tab-separated
+        // English aliases from the desktop catalog. All spellings vote together.
+        for row in lines(names).filter(|s| !s.is_empty()) {
+            let mut fields = row.split('\t');
+            let name = fields.next()?;
+            if name.is_empty() {
+                return None;
+            }
             catalog.insert(normalize(name), species.len());
+            for alias in fields {
+                let mut key = alias.to_owned();
+                if !fold_english(&mut key) || catalog.insert(key, species.len()).is_some() {
+                    return None;
+                }
+            }
             species.push(Species {
                 name: CString::new(name).ok()?,
                 votes: 0,
@@ -169,11 +190,18 @@ impl Reader {
             }
             previous = best;
         }
-        // A dropped glyph can turn a longer name into another valid species.
-        if count == 0
-            || total < 0.8 * count as f32
-            || (count * 16 + 2 * PADDING).abs_diff(crop_width) > 7
-        {
+        if count == 0 || total < 0.8 * count as f32 {
+            return None;
+        }
+        // A dropped word or glyph can turn a longer name into a valid species.
+        let width = crop_width.saturating_sub(2 * PADDING);
+        if self.text.is_ascii() {
+            if !fold_english(&mut self.text)
+                || !(5 * self.text.len()..=14 * self.text.len()).contains(&width)
+            {
+                return None;
+            }
+        } else if (count * 16).abs_diff(width) > 7 {
             return None;
         }
         self.catalog.get(&self.text).copied()
@@ -245,6 +273,28 @@ mod tests {
         scores[1] = 0.53;
         assert!(!r.vote(&scores, 40));
         assert_eq!(r.result().unwrap().to_str().unwrap(), "鳀鱼");
+    }
+
+    #[test]
+    fn english_votes_require_a_complete_name_and_share_the_canonical_species() {
+        let mut reader = Reader::new("鲑鱼\tbay salmon", "B\na\ny\nS\nl\nm\no\nn").unwrap();
+        let scores = |ids: &[usize]| {
+            let mut row = vec![0.; 10 * ids.len()];
+            for (t, &id) in ids.iter().enumerate() {
+                row[t * 10 + id] = 1.;
+            }
+            row
+        };
+        let name = scores(&[1, 2, 3, 9, 4, 2, 5, 6, 7, 8]);
+        let partial = scores(&[4, 2, 5, 6, 7, 8]);
+        for _ in 0..2 {
+            reader.vote(&partial, 72);
+            reader.vote(&name, 175);
+        }
+        reader.vote(&name, 108);
+        assert!(reader.result().is_none());
+        reader.vote(&scores(&[1, 2, 3, 4, 2, 5, 6, 7, 8]), 108);
+        assert_eq!(reader.result().unwrap().to_str().unwrap(), "鲑鱼");
     }
 
     #[test]

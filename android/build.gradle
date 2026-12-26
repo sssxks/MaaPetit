@@ -71,8 +71,14 @@ def fishNames = tasks.register('fishNames', Exec) {
     outputs.file names
     workingDir '..'
     commandLine 'uv', 'run', '--no-project', '--python', '3.12', 'python', '-c',
-            "import sys; sys.path.insert(0, 'src'); from maapetit.agent.fish_rarity import ALL_KNOWN_FISH_NAMES; " +
-            "from pathlib import Path; Path(sys.argv[1]).write_text(chr(10).join(sorted(ALL_KNOWN_FISH_NAMES)), encoding='utf-8')",
+            """import sys
+from pathlib import Path
+sys.path.insert(0, 'src')
+from maapetit.agent.fish_rarity import ALL_KNOWN_FISH_NAMES, ENGLISH_FISH_ALIASES
+names = {name: [name] for name in sorted(ALL_KNOWN_FISH_NAMES)}
+for alias, name in ENGLISH_FISH_ALIASES.items():
+    names[name].append(alias)
+Path(sys.argv[1]).write_text(chr(10).join(chr(9).join(row) for row in names.values()), encoding='utf-8')""",
             names.get().asFile
 }
 def coastalModels = tasks.register('coastalModels', Sync) {
