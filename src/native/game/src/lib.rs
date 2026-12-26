@@ -9,7 +9,10 @@ mod touch;
 pub use food::{Dish, FoodDevice, FoodInventory, FoodJob, FoodSelection, FoodShop};
 pub use motion::{FishMotion, Swim};
 pub use pc::camera::AimCamera;
-pub use pc::flick::{FlickAxis, FlickDirection, FlickSample};
+pub use pc::flick::{
+    FlickAxis, FlickDirection, FlickMeasurement, FlickMotion, FlickObservation, FlickSample,
+    FlickSkip, FlickTrial,
+};
 pub use pc::servo::{
     Correction, GainObservation, ReticleCalibration, ReticleControl, reticle_chunks,
 };

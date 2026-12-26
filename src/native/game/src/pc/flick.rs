@@ -256,3 +256,169 @@ impl FlickAxis {
         })
     }
 }
+
+impl FlickDirection {
+    const BOTH: [Self; 2] = [Self::X, Self::Y];
+    fn height(self, z: f64) -> f64 {
+        match self {
+            Self::X => 0.,
+            Self::Y => z,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct FlickObservation {
+    pub frame_id: i64,
+    pub captured_at: f64,
+    pub track_epoch: i64,
+    pub reticle_xy: [f64; 2],
+    pub fish_xy: [f64; 2],
+    pub red: bool,
+    pub association_valid: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct FlickMotion {
+    pub before: FlickObservation,
+    pub sent: [i64; 2],
+    pub aim_y: f64,
+    pub frame_h: f64,
+    pub vertical_scale: f64,
+    pub expected: [f64; 2],
+    pub direct: bool,
+    pub probing: bool,
+    pub retry: bool,
+    /// Fish speed known before sending the command.
+    pub speed: [f64; 2],
+    pub perspective: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlickSkip {
+    Discontinuous,
+    RedOrProbe,
+    ZeroScale,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FlickMeasurement {
+    pub sample: FlickSample,
+    pub predicted: f64,
+    pub valid: bool,
+    pub selected: bool,
+}
+
+/// Frozen for one cast. Arrays are always [X,Y]; z is the planned height
+/// of each individual command. The caller owns the pending motion.
+#[derive(Clone, Default, Debug)]
+pub struct FlickTrial {
+    pub frozen: [FlickAxis; 2],
+    pub uncertain: [bool; 2],
+    pub best: [Option<FlickSample>; 2],
+}
+
+impl FlickTrial {
+    pub fn normalized_z(y_norm: f64) -> f64 {
+        0.5 - y_norm.max(0.).min(1.)
+    }
+    pub fn plan_z(start_y: f64, aim_y: f64, frame_h: f64) -> f64 {
+        Self::normalized_z((start_y + aim_y) / (2. * frame_h))
+    }
+
+    pub fn gain(&self, axis: FlickDirection, z: f64) -> f64 {
+        1. / self.frozen[axis as usize].predict(axis.height(z)).0
+    }
+
+    pub fn confidence(&self, axis: FlickDirection, z: f64) -> u8 {
+        if self.uncertain[axis as usize] {
+            0
+        } else {
+            self.frozen[axis as usize].confidence(axis.height(z))
+        }
+    }
+
+    pub fn perspective(
+        &self,
+        start_x: f64,
+        aim_x: f64,
+        dy: i64,
+        scale: f64,
+        frame_w: f64,
+        z: f64,
+    ) -> f64 {
+        if dy == 0 || self.frozen.iter().any(|a| a.weight == 0.) {
+            return 0.;
+        }
+        ((start_x + aim_x) / (2. * frame_w) - 0.5) * dy as f64 * scale
+            / self.gain(FlickDirection::Y, z)
+    }
+
+    /// Compare fish-relative motion, cancelling camera translation. Only
+    /// directness then measurement quality may displace an earlier sample.
+    pub fn settle(
+        &mut self,
+        m: &FlickMotion,
+        after: &FlickObservation,
+    ) -> Result<[Option<FlickMeasurement>; 2], FlickSkip> {
+        let a = &m.before;
+        let dt = after.captured_at - a.captured_at;
+        if !a.association_valid
+            || !after.association_valid
+            || a.track_epoch != after.track_epoch
+            || dt <= 0.
+            || after.frame_id <= a.frame_id
+        {
+            return Err(FlickSkip::Discontinuous);
+        }
+        if a.red || after.red || m.probing || m.retry {
+            return Err(FlickSkip::RedOrProbe);
+        }
+        if m.frame_h == 0. || (m.sent[1] != 0 && m.vertical_scale == 0.) {
+            return Err(FlickSkip::ZeroScale);
+        }
+        let z = Self::plan_z(a.reticle_xy[1], m.aim_y, m.frame_h);
+        Ok(FlickDirection::BOTH.map(|axis| {
+            let i = axis as usize;
+            let u = m.sent[i];
+            if u == 0 {
+                return None;
+            }
+            let scale = if i == 1 { m.vertical_scale } else { 1. };
+            let d = ((after.reticle_xy[i] - after.fish_xy[i]) - (a.reticle_xy[i] - a.fish_xy[i]))
+                / scale;
+            let perspective = if i == 0 && m.sent[1] != 0 {
+                m.perspective
+            } else {
+                0.
+            };
+            let sample = FlickSample {
+                u,
+                d,
+                z,
+                expected: m.expected[i] / scale,
+                sigma: 2_f64.hypot(m.speed[i] * dt) / scale,
+                direct: m.direct,
+                frame_span: m.frame_h / scale,
+                perspective,
+                quality_override: None,
+            };
+            let passive = self.frozen[i].coupling() * perspective;
+            let predicted = u as f64 * self.frozen[i].predict(axis.height(z)).0 + passive;
+            let valid = (d - passive) * u as f64 > 0. && d.is_finite() && sample.quality() != 0.;
+            let selected = valid
+                && self.best[i].is_none_or(|old| {
+                    (sample.direct, sample.quality()) > (old.direct, old.quality())
+                });
+            if selected {
+                self.best[i] = Some(sample);
+            }
+            Some(FlickMeasurement {
+                sample,
+                predicted,
+                valid,
+                selected,
+            })
+        }))
+    }
+}
