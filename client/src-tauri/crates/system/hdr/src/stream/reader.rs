@@ -170,3 +170,74 @@ impl Drop for FrameReader {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stream::{Reply, SharedImage};
+    use windows::Win32::System::Threading::{
+        OpenMutexW, MUTEX_MODIFY_STATE, SYNCHRONIZATION_SYNCHRONIZE,
+    };
+
+    #[test]
+    fn host_can_open_both_mappings_after_subscribe_returns() -> io::Result<()> {
+        let name = format!("Local\\MaaPetitFrames-v4-{:032x}", GUID::new()?.to_u128());
+        // SAFETY: unique test server, same auto-reset request as the desktop.
+        let request = own(unsafe { CreateEventW(None, false, false, &HSTRING::from(&name))? });
+        let mut reader = FrameReader::subscribe(&name, (1920, 1080), (2, 1))?;
+        assert!(FrameReader::subscribe(&name, (1920, 1080), (2, 1)).is_err());
+        let host = std::thread::spawn(move || -> io::Result<()> {
+            let mut image = SharedImage::open(&HSTRING::from(format!("{name}-image")))?;
+            // SAFETY: the server owns all three event/mutex handles.
+            let reply = own(unsafe {
+                OpenEventW(
+                    EVENT_MODIFY_STATE,
+                    false,
+                    &HSTRING::from(format!("{name}-ready")),
+                )?
+            });
+            let owner = own(unsafe {
+                OpenMutexW(
+                    SYNCHRONIZATION_SYNCHRONIZE | MUTEX_MODIFY_STATE,
+                    false,
+                    &HSTRING::from(format!("{name}-owner")),
+                )?
+            });
+            for n in 0..3 {
+                assert_eq!(
+                    unsafe { WaitForSingleObject(raw(&request), 2000) },
+                    WAIT_OBJECT_0
+                );
+                image.respond(|_, after, buf| match n {
+                    0 => {
+                        buf.fill(7);
+                        Reply::Frame(23)
+                    }
+                    1 => {
+                        assert_eq!(after, 23);
+                        Reply::Quiet
+                    }
+                    _ => Reply::Frame(23),
+                });
+                unsafe { SetEvent(raw(&reply))? };
+            }
+            assert_eq!(
+                unsafe { WaitForSingleObject(raw(&owner), 2000) },
+                WAIT_OBJECT_0
+            );
+            drop(image);
+            unsafe {
+                ReleaseMutex(raw(&owner))?;
+                SetEvent(raw(&reply))?
+            };
+            Ok(())
+        });
+        let mut data = vec![];
+        assert!(reader.snapshot(&mut data)?);
+        assert_eq!(data, vec![7; 6]);
+        assert!(!reader.snapshot(&mut data)?);
+        assert!(reader.snapshot(&mut data).is_err());
+        drop(reader);
+        host.join().unwrap()
+    }
+}
