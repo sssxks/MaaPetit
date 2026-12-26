@@ -12,7 +12,7 @@ fn square(x: f64) -> f64 {
 
 // Compensate the rounded squares and sums, then correct the square root.
 // Chaining two rounded hypots shifts the change detector's 3-sigma boundary.
-fn norm<const N: usize>(values: [f64; N]) -> f64 {
+pub(super) fn norm<const N: usize>(values: [f64; N]) -> f64 {
     let max = values.iter().fold(0_f64, |m, v| m.max(v.abs()));
     if max.is_infinite() {
         return max;

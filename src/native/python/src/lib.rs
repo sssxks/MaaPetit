@@ -4,6 +4,7 @@ mod desktop_navigation;
 mod dishes;
 mod fishing;
 mod flick;
+mod pond;
 mod grid;
 mod inference;
 mod placement;
@@ -77,6 +78,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     desktop_cast::register(m)?;
     dishes::register(m)?;
     flick::register(m)?;
+    pond::register(m)?;
     m.add_class::<audio::KnockDetector>()?;
     m.add_class::<audio::KnockTimer>()?;
     m.add_class::<audio::AudioResampler>()?;
