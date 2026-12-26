@@ -9,6 +9,7 @@ Supply disjoint sets of full game screenshots for calibration and validation.
 """
 
 import argparse
+import copy
 import ctypes
 import json
 from collections import Counter
@@ -30,6 +31,7 @@ from PIL import Image, ImageOps
 SOURCE = Path("resource/model/fish/fish_det.onnx")
 FRAMES = Path(".build/riir-android")
 OUT = FRAMES / "q8" / "mixed"
+BOX_SCORE_FLOOR = np.float32(0.10)
 
 
 def tensor(path: Path):
@@ -206,6 +208,80 @@ def quantize(paths, candidate, *, spatial=False):
     print(Counter(n.op_type for n in model.graph.node))
 
 
+def skip_empty_boxes(model):
+    """Preserve scores. Below 0.10 no supported coastal decoder uses coordinates."""
+    graph = model.graph
+    join = graph.node[-1]
+    if join.name != "/model.22/Concat_3" or join.op_type != "Concat":
+        raise ValueError("Expected the fish head's final box and score concatenation")
+    boxes, scores = join.input
+
+    def dependencies(output):
+        required = {output}
+        for node in reversed(graph.node):
+            if required.intersection(node.output):
+                required.update(node.input)
+        return required
+
+    private = dependencies(boxes) - dependencies(scores)
+    shared = []
+    regression = []
+    for node in list(graph.node)[:-1]:
+        if private.intersection(node.output):
+            regression.append(node)
+        else:
+            shared.append(node)
+
+    # Keep DQ next to each regression tower's first Conv. Crossing the If
+    # boundary with floats instead prevents ORT from fusing those three QDQs.
+    producers = {output: node for node in shared for output in node.output}
+    inputs = []
+    for node in regression:
+        if node.op_type != "Conv" or node.input[0] not in producers:
+            continue
+        dq = copy.deepcopy(producers[node.input[0]])
+        if dq.op_type != "DequantizeLinear":
+            raise ValueError("Expected quantized pyramid features")
+        dq.name += "_boxes"
+        dq.output[0] += "_boxes"
+        node.input[0] = dq.output[0]
+        inputs.insert(0, dq)
+    if len(inputs) != 3:
+        raise ValueError("Expected three regression towers")
+
+    h = onnx.helper
+    shape = [1, 4, 5040]
+
+    def output(name):
+        return h.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape)
+
+    full = h.make_graph(inputs + regression, "detect_boxes", [], [output(boxes)])
+    zeros = onnx.numpy_helper.from_array(np.zeros(shape, np.float32))
+    empty = h.make_graph(
+        [h.make_node("Constant", [], ["none"], value=zeros)],
+        "empty",
+        [],
+        [output("none")],
+    )
+    graph.initializer.append(
+        onnx.numpy_helper.from_array(np.asarray(BOX_SCORE_FLOOR), "floor")
+    )
+    join.input[0] = "coordinates"
+    shared.extend(
+        [
+            h.make_node("ReduceMax", [scores], ["best"], keepdims=0),
+            h.make_node("GreaterOrEqual", ["best", "floor"], ["found"]),
+            h.make_node(
+                "If", ["found"], ["coordinates"], then_branch=full, else_branch=empty
+            ),
+            join,
+        ]
+    )
+    del graph.node[:]
+    graph.node.extend(shared)
+    onnx.checker.check_model(model)
+
+
 def session(model, threads, profile_dir=None):
     options = ort.SessionOptions()
     options.intra_op_num_threads = threads
@@ -214,7 +290,7 @@ def session(model, threads, profile_dir=None):
     if profile_dir is not None:
         options.enable_profiling = True
         options.profile_file_prefix = str(
-            profile_dir / ("original" if model == SOURCE else "int8")
+            profile_dir / ("candidate" if model.parent == profile_dir else "baseline")
         )
     return ort.InferenceSession(str(model), options, providers=["CPUExecutionProvider"])
 
@@ -238,8 +314,8 @@ def profile_ops(model, threads, frames, profile_dir):
         )
 
 
-def benchmark(threads, frames, candidate):
-    models = (SOURCE, candidate)
+def benchmark(threads, frames, candidate, baseline=SOURCE):
+    models = (baseline, candidate)
     runtimes = [session(m, threads) for m in models]
     samples = [[], []]
     for i in range(12):
@@ -290,7 +366,9 @@ def compare_boxes(original, candidate):
     }
 
 
-def decisions(dll, threads, calibration, validation, candidate, *, verify):
+def decisions(
+    dll, threads, calibration, validation, candidate, *, reference=None, gated=False
+):
     # Use the same NMS, score gates and nearest-first order as CoastalModels.
     decode = ctypes.CDLL(str(dll.resolve())).maapetit_fish_boxes_v1
     array = np.ctypeslib.ndpointer(dtype=np.float32, flags="C_CONTIGUOUS")
@@ -298,7 +376,7 @@ def decisions(dll, threads, calibration, validation, candidate, *, verify):
     decode.restype = ctypes.c_int32
     boxes = np.empty((5040, 6), np.float32)
     runtimes = [session(m, threads) for m in (SOURCE, candidate)]
-    plain = session(candidate.parent / "plain.onnx", threads) if verify else None
+    plain = session(reference, threads) if reference else None
     report = {}
     for split, images in (("validation", validation), ("calibration", calibration)):
         differences = Counter()
@@ -314,9 +392,10 @@ def decisions(dll, threads, calibration, validation, candidate, *, verify):
                     raise ValueError(f"Decode failed on {path}")
                 rows.append(boxes[:count].tolist())
             if plain is not None:
-                np.testing.assert_array_equal(
-                    plain.run(None, frame)[0], output, err_msg=str(path)
-                )
+                expected = plain.run(None, frame)[0]
+                if gated and expected[:, 4:].max() < BOX_SCORE_FLOOR:
+                    expected[:, :4] = 0
+                np.testing.assert_array_equal(expected, output, err_msg=str(path))
             comparison = compare_boxes(*rows)
             differences.update({key: len(value) for key, value in comparison.items()})
             report[str(path)] = {
@@ -347,27 +426,46 @@ def main():
     parser.add_argument(
         "--reuse", action="store_true", help="Evaluate the existing candidate"
     )
+    parser.add_argument(
+        "--skip-empty-boxes",
+        action="store_true",
+        help="Build a separate CPU experiment from an existing INT8 candidate. Skip regression below score 0.10.",
+    )
     args = parser.parse_args()
     if {p.resolve() for p in args.calibration} & {p.resolve() for p in args.validation}:
         parser.error("Calibration and validation paths overlap")
     directory = OUT.with_name("spatial") if args.spatial_gather else OUT
     candidate = directory / SOURCE.name
-    if not args.reuse:
+    reference = None
+    if args.skip_empty_boxes:
+        reference = candidate
+        candidate = directory.with_name(directory.name + "-gated") / SOURCE.name
+        if not args.reuse:
+            model = onnx.load(reference)
+            skip_empty_boxes(model)
+            candidate.parent.mkdir(exist_ok=True)
+            onnx.save(model, candidate)
+    elif not args.reuse:
         quantize(args.calibration, candidate, spatial=args.spatial_gather)
+        reference = directory / "plain.onnx"
     decisions(
         args.dll,
         args.threads,
         args.calibration,
         args.validation,
         candidate,
-        verify=not args.reuse,
+        reference=reference,
+        gated=args.skip_empty_boxes,
     )
     # Bound memory and trace size even for long recordings. Check every frame above.
     sample_indices = np.linspace(
         0, len(args.validation) - 1, min(12, len(args.validation)), dtype=int
     )
     benchmark(
-        args.threads, [tensor(args.validation[i]) for i in sample_indices], candidate
+        args.threads,
+        [tensor(args.validation[i]) for i in sample_indices],
+        candidate,
+        reference if args.skip_empty_boxes else SOURCE,
     )
 
 

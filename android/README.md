@@ -158,6 +158,8 @@ $env:MAAPETIT_COASTAL_INT8_DIR = $pair
 
 给上面的鱼影量化命令加 `--spatial-gather` 可以试验按空间位置一次读取全部通道的上采样。输出在 `.build/riir-android/q8/spatial`。桌面试验时把 `mixed/coastal_seg.onnx` 复制到该目录，并把环境变量指向该目录。Android 只需把 `-PfishModel` 改为该目录下的 `fish_det.onnx`。
 
+已生成空间上采样版本后，用相同的校准、验证参数再加 `--spatial-gather --skip-empty-boxes`，可以独立测试跳过低分帧的边框回归。输出在 `.build/riir-android/q8/spatial-gated/fish_det.onnx`，基准与原空间上采样版本比较。仅供 CPU 实验。最高分类分数低于 0.10 时保留分数并将坐标置零，不能用于依赖更低分数坐标的任务。脚本逐帧检查分数和其余帧的全部坐标，另用原始 FP16 模型比较最终检测框。用手机回放检查 ORT 跟踪中的 QLinearConv 和 Softmax 调用数，If 事件已包含分支内执行时间。
+
 生成模型时，脚本逐帧核对改写前后的 INT8 输出。另一个检查把原始模型与 INT8 模型的检测框按 IoU 从高到低一对一匹配，阈值为 0.5。`decisions.json` 分别记录双方未匹配的框和匹配后类别不同的框。差异需要结合画面判断，不能直接当作错误率。检测框检查覆盖全部帧，性能采样最多取 12 帧。
 
 ### 真机只读基准
