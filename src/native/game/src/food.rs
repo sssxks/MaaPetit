@@ -78,6 +78,8 @@ pub enum FoodJob<'a> {
 
 pub struct FoodShop<'a> {
     screen: ShopScreen<'a>,
+    spare: Vec<u32>,
+    previous: Option<FoodSlot>,
     reader: &'a mut (dyn LineReader + Send),
     names: &'a RecipeNames,
 }
@@ -102,6 +104,8 @@ impl<'a> FoodShop<'a> {
         names: &'a RecipeNames,
     ) -> Self {
         Self {
+            previous: None,
+            spare: Vec::new(),
             screen: ShopScreen {
                 device,
                 frame: vec![0; 1280 * 576],
@@ -223,10 +227,11 @@ impl FoodShop<'_> {
                 self.screen
                     .device
                     .progress(index + 1, inventory.dishes.len());
-                match self
-                    .inspect(index, slot, target.as_ref(), retain)
-                    .map_err(|e| format!("第 {} 格，{e}", index + 1))?
-                {
+                let step = self.inspect(index, slot, target.as_ref(), retain);
+                if step.is_err() && targets.is_none() {
+                    self.clear_previous()?;
+                }
+                match step.map_err(|e| format!("第 {} 格，{e}", index + 1))? {
                     Some(dish) => inventory.dishes.push(dish),
                     None if target.is_none() => inventory.skipped += 1,
                     None => return Err(format!("第 {} 格已变化，请重新扫描", index + 1)),
@@ -235,6 +240,7 @@ impl FoodShop<'_> {
                     return Ok(inventory);
                 }
             }
+            self.clear_previous()?;
             let next = self.scroll_grid(false)?;
             if page.still(&next) {
                 if targets.is_some() {

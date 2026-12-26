@@ -1,31 +1,111 @@
 use super::{Dish, FoodShop, FoodSlot, FoodView, Result, Target, view};
 use petit_task::{dish_amount, verify_prices};
 
-impl FoodShop<'_> {
+use super::ShopScreen;
+use petit_hud::{LineReader, RecipeNames};
+
+struct Label<'n> {
+    name: &'n str,
+    stamina: u32,
+    count: usize,
+    total: u64,
+}
+
+fn label<'n>(
+    frame: FoodView<'_>,
+    names: &'n RecipeNames,
+    reader: &mut dyn LineReader,
+) -> Option<Label<'n>> {
+    let name = frame.recipe(reader, names)?;
+    let stamina = frame.strength(reader)?;
+    let (count, total) = frame.bill(reader)?;
+    Some(Label {
+        name,
+        stamina,
+        count,
+        total,
+    })
+}
+
+impl ShopScreen<'_> {
     fn remove(&mut self, slot: &FoodSlot) -> Result<()> {
         let [x, y] = slot.center;
         // The picker fade can swallow the first tap. Retry only on a
         // fresh shop frame that still shows this stack's minus badge.
         for _ in 0..2 {
-            let f = view(&self.screen.frame);
+            let f = view(&self.frame);
             if !f.shop() || f.filter() || !f.selected(slot) || !f.details() {
                 return Err("请检查待售列表，未能确认选中标记".into());
             }
-            self.screen.tap([x + 12, y - 21])?;
-            if self
-                .screen
-                .wait(245, |f| f.shop() && !f.filter() && !f.selected(slot))?
-            {
+            self.tap([x + 12, y - 21])?;
+            if self.wait(245, |f| f.shop() && !f.filter() && !f.selected(slot))? {
                 return Ok(());
             }
         }
         Err("未能取消当前选择，请检查待售列表".into())
     }
+}
+impl<'a> FoodShop<'a> {
+    pub(super) fn clear_previous(&mut self) -> Result<()> {
+        if let Some(slot) = self.previous.take() {
+            if view(&self.screen.frame).selected(&slot) {
+                self.screen.remove(&slot)?;
+            }
+            if !self
+                .screen
+                .wait(500, |f| f.shop() && !f.filter() && f.empty())?
+            {
+                return Err("翻页前待售列表没有清空".into());
+            }
+        }
+        Ok(())
+    }
 
-    fn details<'a>(&'a self, slot: &FoodSlot) -> Result<FoodView<'a>> {
+    fn read_label(&mut self, slot: &FoodSlot) -> Result<Option<Label<'a>>> {
+        self.details(slot)?;
+        // As on desktop, keep the detail panel open between items. Once
+        // the new badge appears, read that immutable frame while releasing
+        // the old slot. Swap the capture buffers instead of copying pixels.
+        let mut found = if let Some(prev) = self.previous.as_ref() {
+            if !view(&self.screen.frame).selected(prev) {
+                return Err("上一格勾选状态已变化".into());
+            }
+            let [x, y] = prev.center;
+            self.spare.resize(self.screen.frame.len(), 0);
+            std::mem::swap(&mut self.screen.frame, &mut self.spare);
+            let reader = &mut *self.reader;
+            let frame = view(&self.spare);
+            let names = self.names;
+            let result = std::thread::scope(|scope| -> Result<_> {
+                let read = scope.spawn(move || label(frame, names, reader));
+                self.screen.tap([x + 12, y - 21])?;
+                if !self.screen.wait(400, |f| {
+                    f.shop() && !f.filter() && !f.selected(prev) && f.selected(slot) && f.details()
+                })? {
+                    return Err("未能从上一格切换到新料理".into());
+                }
+                read.join().map_err(|_| "读取料理详情已中断".to_owned())
+            })?;
+            self.previous = None;
+            result
+        } else {
+            label(view(&self.screen.frame), self.names, self.reader)
+        };
+        for _ in 0..2 {
+            if found.is_some() {
+                break;
+            }
+            self.screen.capture(0)?;
+            self.details(slot)?;
+            found = label(view(&self.screen.frame), self.names, self.reader);
+        }
+        Ok(found)
+    }
+
+    fn details(&self, slot: &FoodSlot) -> Result<()> {
         let f = view(&self.screen.frame);
         (f.shop() && !f.filter() && f.details() && f.selected(slot))
-            .then_some(f)
+            .then_some(())
             .ok_or_else(|| "未看到所选料理详情".into())
     }
 
@@ -35,26 +115,13 @@ impl FoodShop<'_> {
         slot: &FoodSlot,
         target: Option<&Target>,
     ) -> Result<Option<Dish>> {
-        let mut name = None;
-        let mut stamina = None;
-        let mut bill = None;
-        for trial in 0..3 {
-            if trial > 0 {
-                self.screen.capture(12)?;
-            }
-            self.details(slot)?;
-            let f = view(&self.screen.frame);
-            name = name.or_else(|| f.recipe(self.reader, self.names));
-            if name.is_none() {
-                continue;
-            }
-            stamina = stamina.or_else(|| f.strength(self.reader));
-            bill = bill.or_else(|| f.bill(self.reader));
-            if stamina.is_some() && bill.is_some() {
-                break;
-            }
-        }
-        let (Some(name), Some(stamina), Some((count, total))) = (name, stamina, bill) else {
+        let Some(Label {
+            name,
+            stamina,
+            count,
+            total,
+        }) = self.read_label(slot)?
+        else {
             return Ok(None);
         };
         if let Some(t) = target {
@@ -119,6 +186,17 @@ impl FoodShop<'_> {
             return Err("背包或选择状态已变化".into());
         }
         self.screen.tap(slot.center)?;
+        if !self.screen.wait(180, |f| f.shop() && f.selected(slot))? {
+            let f = view(&self.screen.frame);
+            if !f.shop()
+                || f.filter()
+                || f.selected(slot)
+                || self.previous.as_ref().is_some_and(|p| !f.selected(p))
+            {
+                return Err("选中前背包状态已变化".into());
+            }
+            self.screen.tap(slot.center)?;
+        }
         if !self
             .screen
             .wait(660, |f| f.shop() && f.selected(slot) && f.details())?
@@ -128,11 +206,15 @@ impl FoodShop<'_> {
                 return Ok(None);
             }
             if f.shop() && f.selected(slot) {
-                self.remove(slot)?
+                self.screen.remove(slot)?
             }
             return Err("无法打开物品详情".into());
         }
         let dish = self.read_dish(index, slot, target);
+        if target.is_none() && dish.is_ok() {
+            self.previous = Some(slot.clone());
+            return dish;
+        }
         let keep_selected = retain
             && matches!(dish, Ok(Some(_)))
             && target.is_some_and(|t| t.keep.len() != t.dish.prices.len());
@@ -141,7 +223,7 @@ impl FoodShop<'_> {
             // this selection. Never touch a modal or a foreign window.
             self.screen.capture(0)?;
             if view(&self.screen.frame).shop() && view(&self.screen.frame).selected(slot) {
-                self.remove(slot)?;
+                self.screen.remove(slot)?;
             } else if dish.is_ok() {
                 return Err("选择标记已变化，请检查待售列表".into());
             }

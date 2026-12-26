@@ -76,6 +76,9 @@ impl ShopScreen<'_> {
             return Err("逐份选择窗口已变化".into());
         }
         self.tap(if apply { [744, 456] } else { [538, 456] })?;
+        // The grid is visible behind the closing surface before Unity
+        // resumes hit testing. Do not send a speculative tap during fade-out.
+        self.capture(286)?;
         if !self.wait(780, |f| f.shop() && f.details() && !f.picker())? {
             return Err("未能返回料理详情".into());
         }
