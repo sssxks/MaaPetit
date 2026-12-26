@@ -1,4 +1,5 @@
 use super::{
+    cv::{Cv, LINEAR},
     flow::Shop,
     icons::Icons,
     network::Guard,
@@ -6,6 +7,7 @@ use super::{
     policy::{Hit, Order},
     reward::Rewards,
     runtime::{Host, Result, Screen, Stop},
+    viewport::{View, REFERENCE},
     Point, Roi,
 };
 use crate::actions::{
@@ -17,7 +19,9 @@ use crate::actions::{
 use maa_framework::{context::Context, custom::ActionArgs, sys};
 use serde_json::Value;
 use std::{
+    cell::{Cell, OnceCell},
     path::Path,
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -25,33 +29,78 @@ struct Desktop<'a> {
     session: &'a Session<'a>,
     node: &'a str,
     start: Instant,
+    cv: Rc<Cv>,
+    view: Cell<View>,
 }
-impl Screen for Frame<'_> {
+struct Capture<'a> {
+    session: &'a Session<'a>,
+    image: Frame<'a>,
+    expanded: OnceCell<Option<Frame<'a>>>,
+    cv: Rc<Cv>,
+    view: View,
+}
+impl Screen for Capture<'_> {
     fn pixels(&self) -> Pixels<'_> {
-        Pixels::new(self.bgr())
+        let mut pixels = Pixels::new(self.image.bgr());
+        pixels.view = self.view;
+        pixels
     }
     fn read(&self, roi: Roi) -> Result<Vec<Hit>> {
-        let hits = self.ocr(roi).ok_or(Stop::Ocr)?;
+        // Restore the natural width for OCR only. Multiple searches of the
+        // same capture share the expanded BGR buffer.
+        let wide = self.view.horizontal() < 0.999;
+        let hits = if wide {
+            let expanded = self
+                .expanded
+                .get_or_init(|| {
+                    let width = self.view.ocr_width();
+                    let data =
+                        self.cv
+                            .resize(self.image.bgr(), 1280, 3, (width as usize, 720), LINEAR);
+                    self.session.frame_bgr(&data, width, 720)
+                })
+                .as_ref()
+                .ok_or(Stop::Ocr)?;
+            expanded.ocr(self.view.expand(roi))
+        } else {
+            self.image.ocr(roi)
+        }
+        .ok_or(Stop::Ocr)?;
         Ok(hits
             .into_iter()
             .filter_map(|hit| {
                 let r = hit.rect;
+                let rect = [r.x, r.y, r.width, r.height];
+                let rect = if wide { self.view.restore(rect) } else { rect };
                 (!hit.text.trim().is_empty() && r.width > 0 && r.height > 0)
-                    .then(|| Hit::new(&hit.text, [r.x, r.y, r.width, r.height], hit.score))
+                    .then(|| Hit::new(&hit.text, rect, hit.score))
             })
             .collect())
     }
 }
 impl<'a> Host for Desktop<'a> {
-    type Frame = Frame<'a>;
+    type Frame = Capture<'a>;
     fn capture(&self) -> Result<Self::Frame> {
         self.check()?;
         let f = self.session.capture().ok_or(Stop::Capture)?;
         self.check()?;
-        if (f.width(), f.height(), f.bgr().len()) != (1280, 720, 1280 * 720 * 3) {
-            return Err(Stop::Capture);
-        }
-        Ok(f)
+        let view = View::detect(f.bgr(), f.width(), f.height()).ok_or(Stop::Capture)?;
+        let image = if (f.width(), f.height()) == (1280, 720) {
+            f
+        } else {
+            let bytes = view.normalize(&self.cv, f.bgr(), f.width());
+            self.session
+                .frame_bgr(&bytes, 1280, 720)
+                .ok_or(Stop::Capture)?
+        };
+        self.view.set(view);
+        Ok(Capture {
+            session: self.session,
+            image,
+            view,
+            cv: self.cv.clone(),
+            expanded: OnceCell::new(),
+        })
     }
     fn now(&self) -> Duration {
         self.start.elapsed()
@@ -77,6 +126,7 @@ impl<'a> Host for Desktop<'a> {
         if !(0..1280).contains(&x) || !(0..720).contains(&y) {
             return Err(Stop::Input);
         }
+        let (x, y) = self.view.get().input((x, y));
         let ok = if alt {
             self.session.alt_click(x, y)
         } else {
@@ -89,8 +139,9 @@ impl<'a> Host for Desktop<'a> {
     }
     fn scroll(&self, amount: i32) -> Result {
         let (controller, window) = self.session.foreground().ok_or(Stop::Input)?;
+        let (x, y) = self.view.get().input((640, 380));
         // SAFETY: the controller is borrowed throughout the synchronous callback.
-        let hover = unsafe { sys::MaaControllerPostTouchMove(controller.raw(), 0, 640, 380, 0) };
+        let hover = unsafe { sys::MaaControllerPostTouchMove(controller.raw(), 0, x, y, 0) };
         if !controller.wait(hover).succeeded() {
             return Err(Stop::Input);
         }
@@ -113,6 +164,8 @@ impl<'a> Host for Desktop<'a> {
     }
     fn drag(&self, (x, y): Point, (end, _): Point) -> Result {
         let (controller, window) = self.session.foreground().ok_or(Stop::Input)?;
+        let (end, _) = self.view.get().input((end, y));
+        let (x, y) = self.view.get().input((x, y));
         let move_to = |x| {
             self.check()?;
             if !window.active() {
@@ -208,6 +261,8 @@ pub(in crate::actions) fn run(context: &Context, args: &ActionArgs<'_>) -> bool 
             session,
             node: args.node_name,
             start: Instant::now(),
+            cv: icons.cv.clone(),
+            view: Cell::new(REFERENCE),
         };
         let mut shop = Shop {
             host: &host,

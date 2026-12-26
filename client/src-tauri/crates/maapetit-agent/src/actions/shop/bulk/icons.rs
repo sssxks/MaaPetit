@@ -94,14 +94,14 @@ impl Default for Candidate {
 }
 
 pub(super) struct Icons {
-    pub cv: Cv,
+    pub cv: std::rc::Rc<Cv>,
     icons: [Icon; 3],
     grid_miss: Option<(Item, Vec<u8>)>,
 }
 impl Icons {
     pub fn load(root: &Path) -> Option<Self> {
         Some(Self {
-            cv: Cv::load()?,
+            cv: std::rc::Rc::new(Cv::load()?),
             grid_miss: None,
             icons: [
                 Icon::load(root, Item::Meat)?,
