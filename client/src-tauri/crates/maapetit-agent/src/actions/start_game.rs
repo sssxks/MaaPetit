@@ -2,7 +2,7 @@ mod decision;
 
 use std::time::{Duration, Instant};
 
-use maa_framework::{context::Context, custom::ActionArgs, sys};
+use maa_framework::{context::Context, custom::ActionArgs};
 use serde::Deserialize;
 use windows::Win32::Foundation::HWND;
 
@@ -58,19 +58,6 @@ fn observe(session: &Session<'_>, entered: bool, passes: u8) -> Option<Step> {
         .map(Line::read)
         .collect::<Vec<_>>();
     Some(decide(&lines, (w, h), entered, passes))
-}
-
-fn alt_click(session: &Session<'_>, x: i32, y: i32) -> bool {
-    let Some((controller, _)) = session.foreground() else {
-        return false;
-    };
-    // SAFETY: both jobs use the live controller for this callback. Release Alt
-    // on cancellation, foreground loss and failure of the down job too.
-    let down = unsafe { sys::MaaControllerPostKeyDown(controller.raw(), 0x12) };
-    let ok = controller.wait(down).succeeded() && session.click(x, y);
-    // SAFETY: the controller is still borrowed and the up event balances down.
-    let up = unsafe { sys::MaaControllerPostKeyUp(controller.raw(), 0x12) };
-    controller.wait(up).succeeded() && ok
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -155,7 +142,7 @@ fn enter(session: &Session<'_>, node: &str, params: Params) -> Outcome {
                     _ => unreachable!("non-input steps handled above"),
                 };
                 let clicked = if matches!(action, Step::Pass(_)) && passes > 0 {
-                    alt_click(session, x, y)
+                    session.alt_click(x, y)
                 } else {
                     session.click(x, y)
                 };

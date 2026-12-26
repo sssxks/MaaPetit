@@ -47,6 +47,38 @@ impl Session<'_> {
         controller.wait(id).succeeded()
     }
 
+    #[cfg(windows)]
+    pub(super) fn alt_click(&self, x: i32, y: i32) -> bool {
+        let Some((controller, _)) = self.foreground() else {
+            return false;
+        };
+        // SAFETY: both jobs use the live controller for this callback. Release Alt
+        // on cancellation, foreground loss and failure of the down job too.
+        let down = unsafe { sys::MaaControllerPostKeyDown(controller.raw(), 0x12) };
+        let ok = controller.wait(down).succeeded() && self.click(x, y);
+        // SAFETY: the controller is still borrowed and the up event balances down.
+        let up = unsafe { sys::MaaControllerPostKeyUp(controller.raw(), 0x12) };
+        controller.wait(up).succeeded() && ok
+    }
+
+    /// Deliver one literal game character without exposing it to the clipboard,
+    /// an IME or the framework's text-input diagnostics.
+    #[cfg(windows)]
+    pub(super) fn input_character(&self, ch: u8) -> bool {
+        use windows::Win32::{
+            Foundation::{LPARAM, WPARAM},
+            UI::WindowsAndMessaging::{PostMessageW, WM_CHAR},
+        };
+        let Some((_, window)) = self.foreground() else {
+            return false;
+        };
+        if !ch.is_ascii_alphanumeric() {
+            return false;
+        }
+        // SAFETY: the active game window receives a value, never a pointer.
+        unsafe { PostMessageW(Some(window.0), WM_CHAR, WPARAM(ch.into()), LPARAM(1)).is_ok() }
+    }
+
     pub(super) fn turn(&self, dx: i32, dy: i32) -> bool {
         let Some((controller, window)) = self.foreground() else {
             return false;

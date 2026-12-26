@@ -70,15 +70,18 @@ impl<'a> Frame<'a> {
     /// independently of the diagnostic files the action exports.
     pub(super) fn masked_uid(&self) -> Option<Frame<'a>> {
         let (w, h) = (self.width(), self.height());
-        let [left, top, right, bottom] =
-            maapetit_diagnostic_images::uid_mask_bounds(w as u32, h as u32).ok()?;
+        let bounds = maapetit_diagnostic_images::uid_mask_bounds(w as u32, h as u32).ok()?;
+        self.masked(bounds.map(|v| v as usize))
+    }
+
+    pub(super) fn masked(&self, [left, top, right, bottom]: [usize; 4]) -> Option<Frame<'a>> {
+        let (w, h) = (self.width(), self.height());
+        if left >= right || right > w || top >= bottom || bottom > h {
+            return None;
+        }
         let mut pixels = self.bgr().to_vec();
-        for row in pixels
-            .chunks_exact_mut(w * 3)
-            .take(bottom as usize)
-            .skip(top as usize)
-        {
-            row[left as usize * 3..right as usize * 3].fill(0);
+        for row in pixels.chunks_exact_mut(w * 3).take(bottom).skip(top) {
+            row[left * 3..right * 3].fill(0);
         }
         let mut image = MaaImageBuffer::new().ok()?;
         image.set(&pixels, w as i32, h as i32).ok()?;
