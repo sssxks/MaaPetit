@@ -1,8 +1,8 @@
 //! Drive a Rust coastal task from an external capture/input loop.
-use petit_game::touch::{self, Input, Session};
+use petit_game::touch::{Input, Session};
 use petit_task::{
     coastal::{Action, Observation},
-    coastal_run::{Command, End, Mode, PatrolLimits, Request, Run},
+    coastal_run::{End, Mode, PatrolLimits, Request, Run},
 };
 use std::{ptr, slice};
 
@@ -79,6 +79,21 @@ pub extern "C" fn maapetit_run_patrol_v2(
     session(Run::patrol(now, limits))
 }
 
+/// Opt into the continuous joystick input (code 8). Older constructors
+/// continue to emit only self-contained gestures.
+#[unsafe(no_mangle)]
+pub extern "C" fn maapetit_run_patrol_v3(
+    now: u64,
+    casts: u32,
+    seconds: u32,
+    meals: u32,
+) -> *mut Session {
+    let Some(limits) = limits(casts, seconds).and_then(|l| l.with_meals(meals)) else {
+        return ptr::null_mut();
+    };
+    Box::into_raw(Box::new(Session::continuous(Run::patrol(now, limits))))
+}
+
 fn session(task: Run) -> *mut Session {
     Box::into_raw(Box::new(Session::new(task)))
 }
@@ -111,8 +126,11 @@ pub unsafe extern "C" fn maapetit_run_request_v1(p: *const Session) -> i32 {
     }
 }
 
-fn encode(command: Command) -> [i32; 8] {
-    let (code, delay) = match touch::input(command) {
+fn encode(input: Input) -> [i32; 8] {
+    let (code, delay) = match input {
+        Input::Move { from, to, lease_ms } => {
+            return [8, 0, from[0], from[1], to[0], to[1], lease_ms, 0];
+        }
         Input::Delay(ms) => (0, ms),
         Input::Swipe(g) => {
             return [
@@ -205,7 +223,7 @@ pub unsafe extern "C" fn maapetit_run_frame_v1(
         return -1;
     };
     // SAFETY: caller provides eight writable i32 slots.
-    unsafe { out.cast::<[i32; 8]>().write(encode(command)) };
+    unsafe { out.cast::<[i32; 8]>().write(encode(s.input(command))) };
     0
 }
 
@@ -236,7 +254,7 @@ pub unsafe extern "C" fn maapetit_run_landed_v1(
         let Some(command) = (*p).task.landed(now, fish) else {
             return -1;
         };
-        out.cast::<[i32; 8]>().write(encode(command));
+        out.cast::<[i32; 8]>().write(encode((*p).input(command)));
     }
     0
 }

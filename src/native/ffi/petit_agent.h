@@ -95,7 +95,7 @@ typedef struct petit_run petit_run;
 enum petit_sensor { RUN_SCAN, RUN_AIM, RUN_BITE, RUN_REEL, RUN_EVIDENCE, RUN_DONE };
 enum petit_input {
     INPUT_DELAY, INPUT_SWIPE, INPUT_AIM, INPUT_ADJUST, INPUT_RELEASE,
-    INPUT_HOLD, INPUT_REST, INPUT_STOP
+    INPUT_HOLD, INPUT_REST, INPUT_STOP, INPUT_MOVE
 };
 petit_run *maapetit_run_new_v1(int32_t patrol, uint64_t now);
 /* Defaults then maxima, each in order: casts, seconds, equipped-food taps. */
@@ -107,6 +107,9 @@ int32_t maapetit_run_validate_patrol_v1(uint32_t casts, uint32_t seconds);
 petit_run *maapetit_run_patrol_v1(uint64_t now, uint32_t casts, uint32_t seconds);
 /* v2 opts into at most 0..8 equipped-food taps. v1 never consumes food. */
 int32_t maapetit_run_validate_patrol_v2(uint32_t casts, uint32_t seconds, uint32_t meals);
+/* v3 adds INPUT_MOVE: [code, 0, x, y, end_x, end_y, lease_ms, 0].
+ * Renew the same pointer, cancel on expiry and release before any other command. */
+petit_run *maapetit_run_patrol_v3(uint64_t now, uint32_t casts, uint32_t seconds, uint32_t meals);
 petit_run *maapetit_run_patrol_v2(uint64_t now, uint32_t casts, uint32_t seconds, uint32_t meals);
 int32_t maapetit_run_request_v1(const petit_run *run);
 /* out[8] = input, settle_ms, from_x, from_y, to_x, to_y, duration_ms, hold_ms.

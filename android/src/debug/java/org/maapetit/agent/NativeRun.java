@@ -9,12 +9,12 @@ import org.json.JSONObject;
 /** One exclusive owner of the Rust task. Buffers live only through each JNA call. */
 final class NativeRun implements AutoCloseable {
     enum Request { SCAN, AIM, BITE, REEL, EVIDENCE, DONE }
-    enum Input { DELAY, SWIPE, AIM, ADJUST, RELEASE, HOLD, REST, STOP }
+    enum Input { DELAY, SWIPE, AIM, ADJUST, RELEASE, HOLD, REST, STOP, MOVE }
     interface Agent extends Library {
         int maapetit_patrol_limits_v1(int[] limits);
         Pointer maapetit_run_new_v1(int patrol, long now);
         int maapetit_run_validate_patrol_v2(int casts, int seconds, int meals);
-        Pointer maapetit_run_patrol_v2(long now, int casts, int seconds, int meals);
+        Pointer maapetit_run_patrol_v3(long now, int casts, int seconds, int meals);
         void maapetit_run_interrupt_v1(Pointer p);
         void maapetit_run_free_v1(Pointer p);
         int maapetit_run_request_v1(Pointer p);
@@ -42,7 +42,7 @@ final class NativeRun implements AutoCloseable {
 
     NativeRun(Patrol patrol, long now) {
         handle = patrol == null ? API.maapetit_run_new_v1(0, now)
-                : API.maapetit_run_patrol_v2(now, patrol.casts(), patrol.seconds(), patrol.meals());
+                : API.maapetit_run_patrol_v3(now, patrol.casts(), patrol.seconds(), patrol.meals());
         if (handle == null) throw new IllegalStateException("无法创建任务");
     }
 
@@ -77,7 +77,9 @@ final class NativeRun implements AutoCloseable {
     }
 
     void dispatch(Input input, CastSession game, CoastalCore core, CoastalModels.Detection scene) {
+        if (input != Input.MOVE) game.stopMoving();
         switch (input) {
+            case MOVE -> game.move(out[2], out[3], out[4], out[5], out[6]);
             case SWIPE -> game.swipe(out[2], out[3], out[4], out[5], out[6], out[7]);
             case AIM -> { game.beforeCast(core); game.hold(); }
             case ADJUST -> game.adjust(scene);

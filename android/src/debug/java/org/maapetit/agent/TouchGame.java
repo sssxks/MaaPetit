@@ -69,6 +69,69 @@ final class TouchGame extends CastSession {
     @Override long now() { return SystemClock.uptimeMillis(); }
     @Override void delay(long millis) { SystemClock.sleep(millis); }
 
+    // One pointer at a time. The timer runs independently of model inference.
+    private final java.util.concurrent.ScheduledExecutorService timer =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+    private java.util.concurrent.ScheduledFuture<?> expiry;
+    private long stickDown, generation;
+    private int stickX, stickY;
+    private boolean moving, expired;
+
+    @Override void move(int x, int y, int endX, int endY, int leaseMs) {
+        requireGame();
+        updateStick(x, y, endX, endY, leaseMs);
+    }
+
+    private synchronized void updateStick(int x, int y, int endX, int endY, int leaseMs) {
+        if (expired) throw new IllegalStateException("移动超时，已松开摇杆");
+        if (!moving) {
+            stickDown = now();
+            stickX = x;
+            stickY = y;
+            moving = true;
+            emit(stickDown, MotionEvent.ACTION_DOWN, x, y);
+        }
+        if (expiry != null) expiry.cancel(false);
+        long token = ++generation;
+        expiry = timer.schedule(() -> expire(token), leaseMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+        if (stickX != endX || stickY != endY) {
+            stickX = endX;
+            stickY = endY;
+            emit(stickDown, MotionEvent.ACTION_MOVE, endX, endY);
+        }
+    }
+
+    private synchronized void expire(long token) {
+        if (generation != token || !moving) return;
+        expired = true;
+        finishStick(MotionEvent.ACTION_CANCEL);
+    }
+
+    private void finishStick(int action) {
+        if (!moving) return;
+        generation++;
+        if (expiry != null) expiry.cancel(false);
+        emit(stickDown, action, stickX, stickY);
+        moving = false;
+    }
+
+    @Override synchronized void stopMoving() {
+        if (expired) throw new IllegalStateException("移动超时，已松开摇杆");
+        if (moving) {
+            requireGame();
+            finishStick(MotionEvent.ACTION_UP);
+        }
+    }
+
+    @Override public synchronized void close() {
+        try {
+            finishStick(MotionEvent.ACTION_CANCEL);
+        } finally {
+            timer.shutdownNow();
+            super.close();
+        }
+    }
+
     @Override void swipe(int x, int y, int endX, int endY, int duration, int hold) {
         requireGame();
         long down = now();
