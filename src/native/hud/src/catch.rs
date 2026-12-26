@@ -186,12 +186,17 @@ impl Reader {
                 }
             }
             if best != 0 && best != previous {
-                if confidence < 0.6 {
-                    return None;
+                let glyph = &self.keys[best];
+                // A weak optional space between English words is not a weak
+                // letter. Keep it in the CTC text until we know the script.
+                if glyph != " " {
+                    if confidence < 0.6 {
+                        return None;
+                    }
+                    total += confidence;
+                    count += 1;
                 }
-                total += confidence;
-                count += 1;
-                self.text.push_str(&self.keys[best]);
+                self.text.push_str(glyph);
             }
             previous = best;
         }
@@ -305,10 +310,17 @@ mod tests {
             }
             row
         };
-        let name = scores(&[1, 2, 3, 9, 4, 2, 5, 6, 7, 8]);
+        let mut name = scores(&[1, 2, 3, 9, 4, 2, 5, 6, 7, 8]);
+        // Observed in "Golden Threadfin Bream" on Android.
+        name[3 * 10 + 9] = 0.56;
+        name[3 * 10] = 0.44;
+        let mut weak_letter = name.clone();
+        weak_letter[1] = 0.56;
+        weak_letter[0] = 0.44;
         let partial = scores(&[4, 2, 5, 6, 7, 8]);
         for _ in 0..2 {
             reader.vote(&partial, 72);
+            reader.vote(&weak_letter, 108);
             reader.vote(&name, 175);
         }
         reader.vote(&name, 108);
