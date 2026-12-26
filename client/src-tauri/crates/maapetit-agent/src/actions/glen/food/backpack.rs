@@ -157,6 +157,7 @@ pub(super) struct Backpack<'a, 's> {
     index: usize,
     pages: usize,
     previous: Option<Slot>,
+    picker_closed: bool,
 }
 impl<'a, 's> Backpack<'a, 's> {
     fn clear_previous(&mut self) -> Result {
@@ -188,6 +189,7 @@ impl<'a, 's> Backpack<'a, 's> {
             index: 0,
             pages: 1,
             previous: None,
+            picker_closed: false,
         })
     }
 }
@@ -198,6 +200,7 @@ impl DishInventory for Backpack<'_, '_> {
     fn next_slot(&mut self) -> Result<Option<(usize, Slot)>> {
         while self.pos == self.page.slots.len() {
             self.clear_previous()?;
+            self.picker_closed = false;
             if self.pages >= 30 {
                 return Err("背包翻页次数超限");
             }
@@ -252,8 +255,32 @@ impl DishInventory for Backpack<'_, '_> {
         {
             return Err("背包内容已变化");
         }
-        self.shop
-            .inspect_food(index, *slot, &fresh, self.names, target, &mut self.previous)
+        if std::mem::take(&mut self.picker_closed) {
+            // The modal disappears before inventory hit testing resumes.
+            // Measure enlargement only after checking the unhovered icon.
+            let region = [slot.x - 25, slot.y - 25, 50, 50];
+            let before = grid::fingerprint(fresh.pixels(), region);
+            self.shop.hover(slot.x as i32, slot.y as i32)?;
+            let start = Instant::now();
+            self.shop.until(
+                |v| {
+                    !v.picker()
+                        && v.consumables()
+                        && !v.menu()
+                        && !v.marked(*slot)
+                        && (start.elapsed() >= Duration::from_millis(300)
+                            || !grid::similar(&before, &grid::fingerprint(v.pixels(), region), 1.5))
+                },
+                "未返回背包",
+            )?;
+        }
+        let dish =
+            self.shop
+                .inspect_food(index, *slot, &fresh, self.names, target, &mut self.previous)?;
+        self.picker_closed = dish.as_ref().is_some_and(|d| {
+            d.prices.len() > 1 && target.is_none_or(|t| t.keep.len() < d.prices.len())
+        });
+        Ok(dish)
     }
     fn recover(&mut self, slot: &Slot, _: &&'static str) -> Result<bool> {
         self.clear_previous()?;
