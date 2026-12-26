@@ -1,6 +1,7 @@
 mod cv;
 mod icons;
 mod pixels;
+mod policy;
 mod preview;
 
 type Point = (i32, i32);
