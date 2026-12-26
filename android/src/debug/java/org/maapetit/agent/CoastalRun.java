@@ -15,10 +15,16 @@ import java.util.Arrays;
 /** Debug APK only. A single, explicitly requested field test. */
 public final class CoastalRun extends Instrumentation {
     private Bundle args;
+    private ScanOptions options;
 
     @Override public void onCreate(Bundle arguments) {
         args = arguments == null ? new Bundle() : arguments;
         start();
+    }
+
+    private CoastalModels openModels(String mode) throws Exception {
+        options = ScanOptions.parse(mode, args);
+        return new CoastalModels(getTargetContext().getAssets(), options, profile("fish"));
     }
 
     @Override public void onStart() {
@@ -27,7 +33,7 @@ public final class CoastalRun extends Instrumentation {
         String mode = args.getString("mode", "probe");
         boolean field = mode.equals("probe") || mode.equals("cast") || mode.equals("patrol");
         CoastalCore core = new CoastalCore();
-        try (CoastalModels models = new CoastalModels(getTargetContext().getAssets(), threads(), profile("fish"))) {
+        try (CoastalModels models = openModels(mode)) {
             String status = switch (mode) {
                 case "probe", "cast", "patrol", "benchmark" -> live(core, models, mode, patrol(mode));
                 case "sequence" -> {
@@ -71,15 +77,6 @@ public final class CoastalRun extends Instrumentation {
         return new File(getTargetContext().getCacheDir(), model).getAbsolutePath();
     }
 
-    private int threads() {
-        String mode = args.getString("mode");
-        if ("patrol".equals(mode) && !args.containsKey("threads")) return 3;
-        if (!"patrol".equals(mode) && !"replay".equals(mode) && !"benchmark".equals(mode)) return 0;
-        int count = Integer.parseInt(args.getString("threads", "0"));
-        if (count < 0 || count > 8) throw new IllegalArgumentException("Expected 0 to 8 threads");
-        return count;
-    }
-
     private void remember(String message) {
         // finish() tears down the instrumentation process immediately.
         if (!getTargetContext().getSharedPreferences("coastal", 0)
@@ -108,8 +105,17 @@ public final class CoastalRun extends Instrumentation {
             Debug.startMethodTracingSampling(trace.getAbsolutePath(), 32 * 1024 * 1024, 5000);
         }
         try (var mask = "yes".equals(args.getString("scan"))
-                ? new CoastMask(getTargetContext(), profile("shore")) : null) {
-            String result = replayFrames(core, models, mask, files);
+                ? new CoastMask(getTargetContext(), options, profile("shore")) : null) {
+            String result;
+            if (mask != null && "yes".equals(args.getString("masks"))) {
+                var path = new File(getTargetContext().getCacheDir(), "coast-masks.bin");
+                try (var output = new java.io.FileOutputStream(path)) {
+                    result = replayFrames(core, models, mask, files, output);
+                }
+                report("masks=" + path);
+            } else {
+                result = replayFrames(core, models, mask, files, null);
+            }
             if (profile("fish") != null) {
                 report("fishProfile=" + models.finishProfile());
                 if (mask != null) report("shoreProfile=" + mask.finishProfile());
@@ -120,7 +126,8 @@ public final class CoastalRun extends Instrumentation {
         }
     }
 
-    private String replayFrames(CoastalCore core, CoastalModels models, CoastMask mask, File[] files) throws Exception {
+    private String replayFrames(CoastalCore core, CoastalModels models, CoastMask mask, File[] files,
+            java.io.OutputStream output) throws Exception {
         for (File file : files) {
             Bitmap frame = BitmapFactory.decodeFile(file.getAbsolutePath());
             if (frame == null) throw new IllegalArgumentException(file.getName());
@@ -133,6 +140,7 @@ public final class CoastalRun extends Instrumentation {
                 boolean detect = mask != null || "yes".equals(args.getString("all")) || file.getName().startsWith("aim");
                 var scene = scan != null ? scan.detection() : detect ? models.detect(core) : null;
                 long end = SystemClock.elapsedRealtimeNanos();
+                if (output != null) output.write(scan.mask());
                 String predictions = "";
                 if (scene != null) {
                     var result = scene.json();
@@ -170,7 +178,7 @@ public final class CoastalRun extends Instrumentation {
             }
             configureCapture(game, mode);
             if ("benchmark".equals(mode)) {
-                try (var mask = new CoastMask(getTargetContext())) {
+                try (var mask = new CoastMask(getTargetContext(), options, null)) {
                     return benchmark(game, core, models, mask);
                 }
             }
@@ -181,7 +189,7 @@ public final class CoastalRun extends Instrumentation {
                 return "鱼影 " + scene.fish().size() + " 条，鱼竿" +
                         ((flags & CoastalCore.READY) != 0 ? "已就绪" : "未就绪");
             }
-            try (var mask = patrol != null ? new CoastMask(getTargetContext()) : null) {
+            try (var mask = patrol != null ? new CoastMask(getTargetContext(), options, null) : null) {
                 return drive(game, core, models, mask, patrol);
             }
         }

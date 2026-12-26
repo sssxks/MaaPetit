@@ -31,20 +31,16 @@ final class CoastMask implements AutoCloseable {
     private final OrtSession session;
     private boolean closed;
 
-    CoastMask(Context context) throws IOException, OrtException {
-        this(context, null);
-    }
-
     String finishProfile() throws OrtException { return session.endProfiling(); }
 
-    CoastMask(Context context, String profile) throws IOException, OrtException {
+    CoastMask(Context context, ScanOptions tuning, String profile) throws IOException, OrtException {
         try (var stream = new DataInputStream(context.getAssets().open("coastal_seg.onnx"));
              var options = new OrtSession.SessionOptions()) {
             // Android AssetInputStream reports the remaining asset length.
             byte[] model = new byte[stream.available()];
             stream.readFully(model);
             if (profile != null) options.enableProfiling(profile);
-            options.setIntraOpNumThreads(2);
+            tuning.configureShore(options);
             session = OrtEnvironment.getEnvironment().createSession(model, options);
         }
     }

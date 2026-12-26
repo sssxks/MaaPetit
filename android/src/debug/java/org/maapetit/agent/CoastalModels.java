@@ -46,14 +46,14 @@ public final class CoastalModels implements AutoCloseable {
         final FloatBuffer input;
         final long[] shape;
 
-        Model(AssetManager assets, String path, int width, int height, int threads, String profile) throws IOException, OrtException {
+        Model(AssetManager assets, String path, int width, int height, ScanOptions tuning, String profile) throws IOException, OrtException {
             shape = new long[]{1, 3, height, width};
             input = ByteBuffer.allocateDirect(3 * width * height * Float.BYTES)
                     .order(ByteOrder.nativeOrder()).asFloatBuffer();
             try (InputStream stream = assets.open(path);
                  OrtSession.SessionOptions options = new OrtSession.SessionOptions()) {
                 if (profile != null) options.enableProfiling(profile);
-                if (threads > 0) options.setIntraOpNumThreads(threads);
+                tuning.configureCpu(options, tuning.fishThreads());
                 ByteArrayOutputStream data = new ByteArrayOutputStream();
                 byte[] chunk = new byte[16384];
                 for (int n; (n = stream.read(chunk)) != -1;) data.write(chunk, 0, n);
@@ -76,12 +76,12 @@ public final class CoastalModels implements AutoCloseable {
         }
     }
 
-    CoastalModels(AssetManager assets, int threads, String profile) throws IOException, OrtException {
+    CoastalModels(AssetManager assets, ScanOptions tuning, String profile) throws IOException, OrtException {
         byte[] miss = loadPattern(assets, "cast_bobber_miss.png");
         byte[] hit = loadPattern(assets, "cast_bobber_hit.png");
-        fish = new Model(assets, "fish_det.onnx", 640, 384, threads, profile);
+        fish = new Model(assets, "fish_det.onnx", 640, 384, tuning, profile);
         try {
-            reticle = new Model(assets, "reticle_cls.onnx", 96, 96, threads, null);
+            reticle = new Model(assets, "reticle_cls.onnx", 96, 96, tuning, null);
             try {
                 finder = new CoastalCore.Finder(miss, hit);
             } catch (RuntimeException | LinkageError error) {
