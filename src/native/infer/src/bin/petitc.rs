@@ -6,7 +6,11 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 fn quantize(mut c: Calibrator, file: &Path) -> Result<Model> {
-    let mut data = std::fs::File::open(file)?;
+    let mut data: Box<dyn Read> = if file == Path::new("-") {
+        Box::new(std::io::stdin().lock())
+    } else {
+        Box::new(std::fs::File::open(file).with_context(|| file.display().to_string())?)
+    };
     let mut frame = vec![0f32; c.model().input_shape().iter().product()];
     let bytes = bytemuck::cast_slice_mut(&mut frame);
     while data.read(&mut bytes[..1])? != 0 {
@@ -52,7 +56,7 @@ fn main() -> Result<()> {
             out,
         ),
         _ => bail!(
-            "usage: petitc inspect MODEL.onnx ... | petitc build MODEL.onnx OUTPUT.petit [--fused-resize] | petitc quantize[-search] MODEL.onnx CALIBRATION.f32 OUTPUT.petit [--fused-resize]"
+            "usage: petitc inspect MODEL.onnx ... | petitc build MODEL.onnx OUTPUT.petit [--fused-resize] | petitc quantize[-search] MODEL.onnx <CALIBRATION.f32|-> OUTPUT.petit [--fused-resize]"
         ),
     };
     if fused_resize {

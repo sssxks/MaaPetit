@@ -65,6 +65,8 @@ fn main() -> Result<()> {
         };
         times.push(now.elapsed().as_micros());
         stdout.write_all(bytemuck::cast_slice(output))?;
+        // A replay client may wait for this prediction before sending another frame.
+        stdout.flush()?;
         count += 1;
     }
     ensure!(count > 0, "expected one or more f32 frames");
