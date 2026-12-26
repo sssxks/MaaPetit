@@ -459,3 +459,64 @@ fn correlation_matches_signed_dot_at_every_search_offset() {
         );
     }
 }
+
+#[test]
+fn observe_matches_opencv_on_translated_bgr() {
+    let frame: Vec<u8> = (0u32..1280 * 720 * 3)
+        .map(|i| {
+            let x = i.wrapping_mul(0x9e3779b9);
+            ((x ^ (x >> 16)).wrapping_mul(0x045d9f3b) >> 24) as u8
+        })
+        .collect();
+    let mut shifted = frame.clone();
+    shifted.rotate_left(40 * 1280 * 3);
+    for row in shifted.as_chunks_mut::<{ 1280 * 3 }>().0 {
+        row.rotate_right(28 * 3);
+    }
+    let mut camera = AimCamera::default();
+    assert_eq!(camera.observe(&frame), [0.; 2]);
+    assert_eq!(camera.observe(&frame[1..]), [0.; 2]);
+    let [dx, dy] = camera.observe(&shifted);
+    // OpenCV 4.10 INTER_AREA, BGR2GRAY and TM_CCOEFF_NORMED.
+    assert!(
+        (dx - 27.986407).abs() < 0.001 && (dy + 39.961331).abs() < 0.001,
+        "{dx}, {dy}"
+    );
+    camera.reset();
+    assert_eq!(camera.observe(&frame), [0.; 2]);
+    assert_eq!(camera.observe(&vec![128; frame.len()]), [0.; 2]);
+}
+
+#[test]
+fn votes_filter_outliers_before_falling_back_to_the_first_best_match() {
+    let vote = |x, y, score| Vote {
+        shift: [x, y],
+        score,
+    };
+    let a = vote(2., 4., 0.75);
+    let b = vote(38., 4., 0.70);
+    assert_eq!(consensus(&[a]), a.shift);
+    assert_eq!(consensus(&[b]), [0.; 2]);
+    assert_eq!(consensus(&[a, b]), [20., 4.]); // exactly 18 from the median
+    assert_eq!(consensus(&[a, vote(38., 5., 0.77)]), [0.; 2]);
+    let far = vote(-60., -80., 0.8);
+    assert_eq!(consensus(&[far, vote(90., 50., 0.8)]), far.shift);
+    assert_eq!(
+        consensus(&[a, far, vote(4., 0., 0.68), vote(8., 2., 0.73)]),
+        [4., 2.]
+    );
+}
+
+#[test]
+fn peak_interpolation_skips_edges_and_flat_axes() {
+    let mut scores = [0f32; NX * NY];
+    let i = PY * NX;
+    scores[i] = 1.;
+    scores[i + NX] = 0.5;
+    let [x, y] = refine(&scores, i);
+    assert_eq!(x, -144.);
+    assert!((y - 4. / 6.).abs() < 1e-12);
+    scores[i - NX] = 1.;
+    scores[i + NX] = 1. - f32::EPSILON;
+    assert_eq!(refine(&scores, i), [-144., 0.]);
+}
