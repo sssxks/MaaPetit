@@ -57,7 +57,7 @@ if ($Dev) {
         New-Item -ItemType Junction -Path "$stage/resource" -Target "$root/resource" | Out-Null
     }
 } else {
-    $release = Join-Path $root 'client/src-tauri/target/release'
+    $release = Join-Path $root 'target/release'
     $stage = (New-Item -ItemType Directory -Path "$root/.build/native/$(Get-Date -Format yyyyMMdd-HHmmss-fff)").FullName
     Copy-Item -LiteralPath "$release/mxu.exe" -Destination "$stage/MaaPetit.exe"
     Copy-Item -LiteralPath "$release/maapetitd.exe", "$release/maapetit-agent.exe" -Destination $stage

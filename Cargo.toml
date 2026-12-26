@@ -1,0 +1,108 @@
+[workspace]
+members = [
+    "client/src-tauri",
+    "client/src-tauri/crates/maapetit-app",
+    "client/src-tauri/crates/maapetit-assets",
+    "client/src-tauri/crates/maapetit-account",
+    "client/src-tauri/crates/maapetit-agent",
+    "client/src-tauri/crates/maapetit-aggregator",
+    "client/src-tauri/crates/maapetit-config",
+    "client/src-tauri/crates/maapetit-core",
+    "client/src-tauri/crates/maapetit-daemon",
+    "client/src-tauri/crates/maapetit-diagnostic-images",
+    "client/src-tauri/crates/maapetit-game-time",
+    "client/src-tauri/crates/maapetit-island",
+    "client/src-tauri/crates/maapetit-maa",
+    "client/src-tauri/crates/maapetit-notification",
+    # Leaf adapters for OS facilities and native SDKs. They do not depend on host policy.
+    "client/src-tauri/crates/system/credentials",
+    "client/src-tauri/crates/system/hdr",
+    "client/src-tauri/crates/system/platform",
+    "client/src-tauri/crates/system/storage",
+    "client/src-tauri/crates/maapetit-routes",
+    "client/src-tauri/crates/maapetit-telemetry",
+    "client/src-tauri/crates/maapetit-update",
+    "client/src-tauri/crates/maapetit-web",
+    "src/native/hud",
+    "src/native/game",
+    "src/native/ffi",
+    "src/native/flower",
+    "src/native/python",
+    "src/native/task",
+    "src/native/infer",
+]
+resolver = "3"
+
+[workspace.dependencies]
+petit-flower = { path = "src/native/flower" }
+petit-game = { path = "src/native/game" }
+petit-hud = { path = "src/native/hud" }
+petit-infer = { path = "src/native/infer" }
+petit-task = { path = "src/native/task" }
+
+maapetit-diagnostic-images = { path = "client/src-tauri/crates/maapetit-diagnostic-images" }
+maapetit-app = { path = "client/src-tauri/crates/maapetit-app" }
+maapetit-assets = { path = "client/src-tauri/crates/maapetit-assets" }
+maapetit-account = { path = "client/src-tauri/crates/maapetit-account" }
+maapetit-aggregator = { path = "client/src-tauri/crates/maapetit-aggregator" }
+maapetit-config = { path = "client/src-tauri/crates/maapetit-config" }
+maapetit-core = { path = "client/src-tauri/crates/maapetit-core" }
+maapetit-credentials = { path = "client/src-tauri/crates/system/credentials" }
+maapetit-hdr = { path = "client/src-tauri/crates/system/hdr" }
+maapetit-game-time = { path = "client/src-tauri/crates/maapetit-game-time" }
+maapetit-island = { path = "client/src-tauri/crates/maapetit-island" }
+maapetit-maa = { path = "client/src-tauri/crates/maapetit-maa" }
+maapetit-notification = { path = "client/src-tauri/crates/maapetit-notification" }
+maapetit-platform = { path = "client/src-tauri/crates/system/platform" }
+maapetit-routes = { path = "client/src-tauri/crates/maapetit-routes" }
+maapetit-storage = { path = "client/src-tauri/crates/system/storage" }
+maapetit-telemetry = { path = "client/src-tauri/crates/maapetit-telemetry" }
+maapetit-update = { path = "client/src-tauri/crates/maapetit-update" }
+maapetit-web = { path = "client/src-tauri/crates/maapetit-web" }
+
+anyhow = "1"
+axum = "0.7"
+base64 = "0.22"
+chrono = "0.4"
+clap = { version = "4", features = ["derive"] }
+flate2 = "1"
+futures-util = "0.3"
+image = { version = "=0.25.9", default-features = false, features = ["png"] }
+libc = "0.2.180"
+log = "0.4"
+maa-framework = { version = "2.0.0", features = ["dynamic"] }
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+regex = "1.10"
+reqwest = "0.12"
+ring = "0.17.14"
+semver = "1.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+shell-words = "1.1.1"
+sysinfo = "0.32"
+tokio = "1"
+urlencoding = "2.1"
+windows = "0.61.3"
+winsafe = "0.0.28"
+zip = "7.2.0"
+
+[workspace.package]
+version = "2.7.1-maapetit.36"
+
+# Windows 透明窗口缩放时，draw_surface 需要整帧填充背景以保留 Mica。
+# 让编译器优化这个像素循环，应用本身仍按 dev 配置调试。
+[profile.dev.package.tauri-runtime-wry]
+opt-level = 2
+
+# dev:native runs the scanner itself from target/debug. Keep the
+# per-frame pixel loops and CTC decoder optimized with debug checks.
+[profile.dev.package.maapetit-agent]
+opt-level = 2
+
+[profile.dev.package.petit-hud]
+opt-level = 2
+
+[profile.release]
+# 保留行号级调试信息供崩溃回溯，避免完整 DWARF/PDB 符号显著拖慢发布编译与链接
+debug = "line-tables-only"

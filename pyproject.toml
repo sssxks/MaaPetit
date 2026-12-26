@@ -65,8 +65,8 @@ locked = true
 [tool.uv]
 cache-keys = [
     {file = "pyproject.toml"},
-    {file = "src/native/Cargo.lock"},
-    {file = "src/native/Cargo.toml"},
+    {file = "Cargo.lock"},
+    {file = "Cargo.toml"},
     {file = "src/native/**/Cargo.toml"},
     {file = "src/native/**/*.rs"},
 ]

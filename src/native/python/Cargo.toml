@@ -9,9 +9,9 @@ name = "_native"
 crate-type = ["cdylib"]
 
 [dependencies]
-petit-infer = { path = "../infer" }
-petit-game = { path = "../game" }
-petit-task = { path = "../task" }
-petit-hud = { path = "../hud" }
-petit-flower = { path = "../flower" }
+petit-infer.workspace = true
+petit-game.workspace = true
+petit-task.workspace = true
+petit-hud.workspace = true
+petit-flower.workspace = true
 pyo3 = { version = "0.30", features = ["abi3-py312"] }

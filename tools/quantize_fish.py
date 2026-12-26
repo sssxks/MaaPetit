@@ -4,7 +4,7 @@
 # ///
 """Run uv run --no-project tools/quantize_fish.py from the repo root.
 
-Build the desktop decoder first with cargo build --manifest-path src/native/Cargo.toml -p petit-agent.
+Build the desktop decoder first with cargo build --locked -p petit-agent.
 Supply disjoint sets of full game screenshots for calibration and validation.
 """
 
@@ -508,7 +508,7 @@ def main():
     parser.add_argument("--calibration", type=Path, nargs="+", required=True)
     parser.add_argument("--validation", type=Path, nargs="+", required=True)
     parser.add_argument(
-        "--dll", type=Path, default=Path("src/native/target/debug/petit_agent.dll")
+        "--dll", type=Path, default=Path("target/debug/petit_agent.dll")
     )
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument(

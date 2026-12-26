@@ -152,12 +152,20 @@ class PrepareReleaseWithFragmentsTests(unittest.TestCase):
             ),
             ("client/src-tauri/tauri.conf.json", '{\n  "version": "../package.json"\n}\n'),
             (
-                "client/src-tauri/Cargo.toml",
+                "Cargo.toml",
                 '[workspace]\n'
-                'members = [".", "crates/maapetit-core", "crates/maapetit-daemon"]\n'
-                'resolver = "2"\n\n'
+                'members = ["client/src-tauri", "client/src-tauri/crates/maapetit-core", '
+                '"client/src-tauri/crates/maapetit-daemon", "src/native/hud"]\n'
+                'resolver = "3"\n\n'
                 '[workspace.package]\n'
                 f'version = "{cargo_ver}"\n\n'
+            ),
+            (
+                "src/native/hud/Cargo.toml",
+                '[package]\nname = "petit-hud"\nversion = "0.1.0"\n',
+            ),
+            (
+                "client/src-tauri/Cargo.toml",
                 '[package]\n'
                 'name = "mxu"\n'
                 'version.workspace = true\n',
@@ -171,7 +179,7 @@ class PrepareReleaseWithFragmentsTests(unittest.TestCase):
                 '[package]\nname = "maapetit-daemon"\nversion.workspace = true\n',
             ),
             (
-                "client/src-tauri/Cargo.lock",
+                "Cargo.lock",
                 '[[package]]\n'
                 'name = "maapetit-core"\n'
                 f'version = "{cargo_ver}"\n\n'
@@ -181,6 +189,9 @@ class PrepareReleaseWithFragmentsTests(unittest.TestCase):
                 '[[package]]\n'
                 'name = "mxu"\n'
                 f'version = "{cargo_ver}"\n\n'
+                '[[package]]\n'
+                'name = "petit-hud"\n'
+                'version = "0.1.0"\n\n'
                 '[[package]]\n'
                 'name = "serde"\n'
                 'version = "1.0.219"\n'
@@ -568,9 +579,9 @@ class PrepareReleaseWithFragmentsTests(unittest.TestCase):
                 publish_release.sync_cargo_workspace_version(release.expected_client_version(root))
 
             self.assertEqual(release.expected_client_version(root), "2.7.1-maapetit.25")
-            manifest = tomllib.loads((root / "client/src-tauri/Cargo.toml").read_text(encoding="utf-8"))
+            manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
             self.assertEqual(manifest["workspace"]["package"]["version"], "2.7.1-maapetit.25")
-            lock = tomllib.loads((root / "client/src-tauri/Cargo.lock").read_text(encoding="utf-8"))
+            lock = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))
             versions = {pkg["name"]: pkg["version"] for pkg in lock["package"]}
             self.assertEqual(
                 versions,
@@ -578,6 +589,7 @@ class PrepareReleaseWithFragmentsTests(unittest.TestCase):
                     "maapetit-core": "2.7.1-maapetit.25",
                     "maapetit-daemon": "2.7.1-maapetit.25",
                     "mxu": "2.7.1-maapetit.25",
+                    "petit-hud": "0.1.0",
                     "serde": "1.0.219",
                 },
             )
@@ -603,9 +615,9 @@ class PrepareReleaseWithFragmentsTests(unittest.TestCase):
             with mock.patch.object(publish_release, "ROOT", root):
                 publish_release.sync_cargo_workspace_version("2.7.1-maapetit.25")
 
-            manifest = tomllib.loads((root / "client/src-tauri/Cargo.toml").read_text(encoding="utf-8"))
+            manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
             self.assertEqual(manifest["workspace"]["package"]["version"], "2.7.1-maapetit.25")
-            lock = tomllib.loads((root / "client/src-tauri/Cargo.lock").read_text(encoding="utf-8"))
+            lock = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))
             versions = {pkg["name"]: pkg["version"] for pkg in lock["package"]}
             self.assertEqual(
                 versions,
@@ -613,6 +625,7 @@ class PrepareReleaseWithFragmentsTests(unittest.TestCase):
                     "maapetit-core": "2.7.1-maapetit.25",
                     "maapetit-daemon": "2.7.1-maapetit.25",
                     "mxu": "2.7.1-maapetit.25",
+                    "petit-hud": "0.1.0",
                     "serde": "1.0.219",
                 },
             )
@@ -628,14 +641,14 @@ class PrepareReleaseWithFragmentsTests(unittest.TestCase):
             root = self._init_repo(Path(tmp), changelog_text="# Changelog\n")
             release.verify_client_versions(root)
             for filename, old, new, error in (
-                ("tauri.conf.json", "../package.json", "1.0.0", "tauri.conf.json"),
+                ("client/src-tauri/tauri.conf.json", "../package.json", "1.0.0", "tauri.conf.json"),
                 ("Cargo.toml", "1.0.0", "0.9.0", "workspace.package"),
-                ("crates/maapetit-core/Cargo.toml", "version.workspace = true", 'version = "1.0.0"', "version.workspace"),
+                ("client/src-tauri/crates/maapetit-core/Cargo.toml", "version.workspace = true", 'version = "1.0.0"', "version.workspace"),
                 ("Cargo.lock", "1.0.0", "0.9.0", "maapetit-core"),
                 ("Cargo.lock", "maapetit-daemon", "other", "maapetit-daemon"),
             ):
                 with self.subTest(filename=filename, old=old):
-                    path = root / "client/src-tauri" / filename
+                    path = root / filename
                     original = path.read_text(encoding="utf-8")
                     path.write_text(original.replace(old, new, 1), encoding="utf-8")
                     with self.assertRaisesRegex(ValueError, error):
@@ -746,8 +759,8 @@ class PrepareReleaseWithFragmentsTests(unittest.TestCase):
                 expected_lines = {
                     "M\tCHANGELOG.md",
                     "M\tinterface.json",
-                    "M\tclient/src-tauri/Cargo.toml",
-                    "M\tclient/src-tauri/Cargo.lock",
+                    "M\tCargo.toml",
+                    "M\tCargo.lock",
                     "D\tchangelog.d/e2e.feat.md",
                 }
                 if expect_pkg_modified:
@@ -755,15 +768,16 @@ class PrepareReleaseWithFragmentsTests(unittest.TestCase):
                 self.assertEqual(committed_lines, expected_lines)
 
                 self.assertEqual(release.expected_client_version(root), expected_ver)
-                manifest = tomllib.loads((root / "client/src-tauri/Cargo.toml").read_text(encoding="utf-8"))
+                manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
                 self.assertEqual(manifest["workspace"]["package"]["version"], expected_ver)
-                lock = tomllib.loads((root / "client/src-tauri/Cargo.lock").read_text(encoding="utf-8"))
+                lock = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))
                 self.assertEqual(
                     {pkg["name"]: pkg["version"] for pkg in lock["package"] if not pkg.get("source")},
                     {
                         "maapetit-core": expected_ver,
                         "maapetit-daemon": expected_ver,
                         "mxu": expected_ver,
+                        "petit-hud": "0.1.0",
                     },
                 )
 

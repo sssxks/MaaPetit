@@ -58,7 +58,8 @@ jobs:
               - 'client/package.json'
               - 'client/src-tauri/Cargo.toml'
               - 'client/src-tauri/crates/**/Cargo.toml'
-              - 'client/src-tauri/Cargo.lock'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
               - 'client/src-tauri/tauri.conf.json'
               - '.github/workflows/ci.yml'
             client:
@@ -76,6 +77,9 @@ jobs:
             rust:
               - 'client/package.json'
               - 'client/src-tauri/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'src/native/**'
               - 'tasks/**'
               - 'resource/i18n/zh_cn.json'
               - 'resource/i18n/en_us.json'
@@ -154,7 +158,7 @@ jobs:
       - name: Sync locked Python environment
         run: uv sync --frozen
       - name: Test native agent and host bindings
-        run: uv run --frozen cargo test --manifest-path src/native/Cargo.toml --workspace --locked
+        run: uv run --frozen cargo test --locked -p 'petit-*' -p maapetit-native
       - name: Run ty type check
         run: uv run --frozen ty check
       - name: Report Python condition warnings
@@ -279,7 +283,6 @@ jobs:
       - name: Restore Rust compilation cache
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: client/src-tauri
           prefix-key: ${{ matrix.cache }}
           cache-on-failure: false
       - name: Check Rust workspace and all targets on Linux (locked)

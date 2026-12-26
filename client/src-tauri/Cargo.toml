@@ -1,80 +1,3 @@
-[workspace]
-members = [
-    ".",
-    "crates/maapetit-app",
-    "crates/maapetit-assets",
-    "crates/maapetit-account",
-    "crates/maapetit-agent",
-    "crates/maapetit-aggregator",
-    "crates/maapetit-config",
-    "crates/maapetit-core",
-    "crates/maapetit-daemon",
-    "crates/maapetit-diagnostic-images",
-    "crates/maapetit-game-time",
-    "crates/maapetit-island",
-    "crates/maapetit-maa",
-    "crates/maapetit-notification",
-    # Leaf adapters for OS facilities and native SDKs. They do not depend on host policy.
-    "crates/system/credentials",
-    "crates/system/hdr",
-    "crates/system/platform",
-    "crates/system/storage",
-    "crates/maapetit-routes",
-    "crates/maapetit-telemetry",
-    "crates/maapetit-update",
-    "crates/maapetit-web",
-]
-resolver = "2"
-
-[workspace.dependencies]
-maapetit-diagnostic-images = { path = "crates/maapetit-diagnostic-images" }
-maapetit-app = { path = "crates/maapetit-app" }
-maapetit-assets = { path = "crates/maapetit-assets" }
-maapetit-account = { path = "crates/maapetit-account" }
-maapetit-aggregator = { path = "crates/maapetit-aggregator" }
-maapetit-config = { path = "crates/maapetit-config" }
-maapetit-core = { path = "crates/maapetit-core" }
-maapetit-credentials = { path = "crates/system/credentials" }
-maapetit-hdr = { path = "crates/system/hdr" }
-maapetit-game-time = { path = "crates/maapetit-game-time" }
-maapetit-island = { path = "crates/maapetit-island" }
-maapetit-maa = { path = "crates/maapetit-maa" }
-maapetit-notification = { path = "crates/maapetit-notification" }
-maapetit-platform = { path = "crates/system/platform" }
-maapetit-routes = { path = "crates/maapetit-routes" }
-maapetit-storage = { path = "crates/system/storage" }
-maapetit-telemetry = { path = "crates/maapetit-telemetry" }
-maapetit-update = { path = "crates/maapetit-update" }
-maapetit-web = { path = "crates/maapetit-web" }
-
-axum = "0.7"
-base64 = "0.22"
-chrono = "0.4"
-clap = { version = "4", features = ["derive"] }
-flate2 = "1"
-futures-util = "0.3"
-libc = "0.2.180"
-log = "0.4"
-maa-framework = { version = "2.0.0", features = ["dynamic"] }
-qrcode = { version = "0.14", default-features = false, features = ["svg"] }
-regex = "1.10"
-reqwest = "0.12"
-ring = "0.17.14"
-semver = "1.0"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-sha2 = "0.10"
-shell-words = "1.1.1"
-sysinfo = "0.32"
-tokio = "1"
-urlencoding = "2.1"
-windows = "0.61.3"
-winsafe = "0.0.28"
-zip = "7.2.0"
-
-[workspace.package]
-version = "2.7.1-maapetit.36"
-
 [package]
 name = "mxu"
 version.workspace = true
@@ -146,23 +69,6 @@ serde_json.workspace = true
 semver.workspace = true
 tempfile = "3"
 reqwest = { workspace = true, features = ["json"] }
-
-# Windows 透明窗口缩放时，draw_surface 需要整帧填充背景以保留 Mica。
-# 让编译器优化这个像素循环，应用本身仍按 dev 配置调试。
-[profile.dev.package.tauri-runtime-wry]
-opt-level = 2
-
-# dev:native runs the scanner itself from target/debug. Keep the
-# per-frame pixel loops and CTC decoder optimized with debug checks.
-[profile.dev.package.maapetit-agent]
-opt-level = 2
-
-[profile.dev.package.petit-hud]
-opt-level = 2
-
-[profile.release]
-# 保留行号级调试信息供崩溃回溯，避免完整 DWARF/PDB 符号显著拖慢发布编译与链接
-debug = "line-tables-only"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gdk = "0.18"

@@ -8,13 +8,13 @@ publish = false
 compiler = ["dep:onnx-rs", "dep:half", "dep:matrixmultiply", "dep:libm"]
 
 [dependencies]
-anyhow = "1"
+anyhow.workspace = true
 libm = { version = "0.2", optional = true }
 matrixmultiply = { version = "0.3", optional = true }
 half = { version = "2", optional = true, default-features = false }
 bytemuck = "1"
 postcard = {version = "1", default-features = false, features = ["use-std"]}
-serde = {version = "1", features = ["derive"]}
+serde.workspace = true
 serde_bytes = "0.11"
 onnx-rs = { version = "0.1.3", optional = true }
 

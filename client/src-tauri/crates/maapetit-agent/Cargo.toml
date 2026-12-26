@@ -10,12 +10,12 @@ tokio = { workspace = true, features = ["rt", "time", "process", "io-util", "mac
 maapetit-diagnostic-images.workspace = true
 chrono.workspace = true
 regex.workspace = true
-image = { version = "=0.25.9", default-features = false, features = ["png"] }
+image.workspace = true
 maa-framework.workspace = true
-petit-flower = { path = "../../../../src/native/flower" }
-petit-game = { path = "../../../../src/native/game" }
-petit-hud = { path = "../../../../src/native/hud" }
-petit-task = { path = "../../../../src/native/task" }
+petit-flower.workspace = true
+petit-game.workspace = true
+petit-hud.workspace = true
+petit-task.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 tempfile = "3"

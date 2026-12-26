@@ -78,6 +78,10 @@ class ReleaseCacheTests(unittest.TestCase):
             (fake_root / "client").mkdir(parents=True)
             (fake_root / "client/package.json").write_text('{"version":"1.0.0"}\n', encoding="utf-8")
             embedded = {
+                "Cargo.toml": ("[workspace]", "[workspace.package]"),
+                "Cargo.lock": ("version = 3", "version = 4"),
+                "src/native/task/Cargo.toml": ("[package]", "[dependencies]"),
+                "src/native/task/src/patrol.rs": ("fn old() {}", "fn new() {}"),
                 "build/update-mirrors.json": ('{"repository":"a/b"}', '{"repository":"a/c"}'),
                 "resource/data/diagnostic_images.json": ('{"mask":1}', '{"mask":2}'),
                 "src/maapetit/agent/no_catch_minutes.json": ("5", "6"),
@@ -131,7 +135,7 @@ class ReleaseCacheTests(unittest.TestCase):
             (npm_pkg / "LICENSE").write_text("JS MIT\n", encoding="utf-8")
 
             # Fake Cargo.lock
-            cargo_lock = fake_root / "client/src-tauri/Cargo.lock"
+            cargo_lock = fake_root / "Cargo.lock"
             cargo_lock.parent.mkdir(parents=True, exist_ok=True)
             cargo_lock.write_text(
                 '[[package]]\nname = "demo-crate"\nversion = "2.3.4"\n'

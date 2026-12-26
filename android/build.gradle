@@ -2,7 +2,8 @@ plugins {
     id 'com.android.application' version '8.6.1'
 }
 
-def nativeRoot = file('../src/native')
+def workspace = file('..')
+def nativeRoot = new File(workspace, 'src/native')
 def libs = layout.buildDirectory.dir('generated/jniLibs')
 def ort = 'com.microsoft.onnxruntime:onnxruntime-android:1.22.0'
 def lookupModels = providers.gradleProperty('lookupModels')
@@ -32,9 +33,9 @@ if (petitModels.present) {
         compiledFish.add(tasks.register("compile_${key}", Exec) {
             inputs.file inputModel
             inputs.dir new File(nativeRoot, 'infer/src')
-            inputs.files new File(nativeRoot, 'infer/Cargo.toml'), new File(nativeRoot, 'Cargo.lock')
+            inputs.files new File(nativeRoot, 'infer/Cargo.toml'), new File(workspace, 'Cargo.toml'), new File(workspace, 'Cargo.lock')
             outputs.file artifact
-            workingDir nativeRoot
+            workingDir workspace
             doFirst { artifact.parentFile.mkdirs() }
             commandLine 'cargo', 'run', '--locked', '--release', '-p', 'petit-infer', '--features', 'compiler',
                     '--bin', 'petitc', '--', 'build', inputModel, artifact, '--fused-resize'
@@ -89,7 +90,7 @@ if (lookupModels.present) {
 }
 
 tasks.register('buildAgent', Exec) {
-    workingDir nativeRoot
+    workingDir workspace
     commandLine 'cargo', 'build', '--locked', '--release', '-p', 'petit-agent',
             '--target', 'aarch64-linux-android', '--target-dir', 'target'
     if (petitModels.present || compiledShore || compiledReticle || compiledRec) args '--features', 'infer'
@@ -104,7 +105,7 @@ tasks.register('buildAgent', Exec) {
 
 def stageAgent = tasks.register('stageAgent', Copy) {
     dependsOn 'buildAgent'
-    from new File(nativeRoot, 'target/aarch64-linux-android/release/libpetit_agent.so')
+    from new File(workspace, 'target/aarch64-linux-android/release/libpetit_agent.so')
     into libs.map { it.dir('arm64-v8a') }
 }
 

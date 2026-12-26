@@ -35,7 +35,7 @@ USER_DATA_DIRS = gim.TOP_LEVEL_IGNORED_DIRS_LOWER
 CACHE = ROOT / ".build" / "downloads"
 SOURCE_DIRS = ("src", "ai", "client", "resource", "tasks", "options", "docs", "build", "scripts", "tests", "licenses", "changelog.d", ".github")
 SOURCE_FILES = ("interface.json", ".gitignore", ".gitattributes", ".node-version",
-                ".python-version", "rust-toolchain.toml", "pyproject.toml", "uv.lock",
+                ".python-version", "rust-toolchain.toml", "Cargo.toml", "Cargo.lock", "pyproject.toml", "uv.lock",
                 "AGENTS.md", "DESIGN.md", "requirements.macos.txt", "requirements.macos.lock",
                 "README.md", "README.en.md", "CHANGELOG.md",
                 "THIRD_PARTY_NOTICES.md", "LICENSE", "LICENSE.md")
@@ -492,7 +492,7 @@ def collect_dependency_licenses(output: Path):
         index.append({"ecosystem": "cargo", "package": name, "version": version,
                       "declared_license": declared_license, "notices": notices})
 
-    packages = tomllib.loads((ROOT / "client/src-tauri/Cargo.lock").read_text(encoding="utf-8"))["package"]
+    packages = tomllib.loads((ROOT / "Cargo.lock").read_text(encoding="utf-8"))["package"]
     cargo_collected = 0
     for dependency in packages:
         if not dependency.get("source", "").startswith("registry+"):
@@ -518,8 +518,10 @@ def collect_dependency_licenses(output: Path):
     print(f"Preserved license files for {len(index)} installed JS/Rust dependencies.", flush=True)
 
 
-# Repo files outside client/ embedded into mxu.exe via Rust include_str!() at build time.
+# Build inputs outside client/ that must also invalidate a prebuilt desktop client.
 CLIENT_EMBEDDED_INPUTS = (
+    "Cargo.toml",
+    "Cargo.lock",
     "build/update-mirrors.json",
     "resource/data/diagnostic_images.json",
     "src/maapetit/agent/no_catch_minutes.json",
@@ -540,22 +542,32 @@ def verify_client_versions(root: Path) -> None:
     if read_json(cargo / "tauri.conf.json").get("version") != "../package.json":
         raise ValueError("tauri.conf.json version must reference ../package.json")
 
-    manifest = tomllib.loads((cargo / "Cargo.toml").read_text(encoding="utf-8-sig"))
+    manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8-sig"))
     workspace = manifest["workspace"]
     if workspace["package"]["version"] != expected:
         raise ValueError(f"Cargo.toml [workspace.package].version must match client/package.json ({expected})")
 
-    lock = tomllib.loads((cargo / "Cargo.lock").read_text(encoding="utf-8-sig"))
+    lock = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8-sig"))
     local = {pkg["name"]: pkg["version"] for pkg in lock["package"] if "source" not in pkg}
-    for member in workspace["members"]:
-        path = cargo / member / "Cargo.toml"
-        member_manifest = manifest if member == "." else tomllib.loads(path.read_text(encoding="utf-8-sig"))
-        package = member_manifest["package"]
-        if package.get("version") != {"workspace": True}:
-            raise ValueError(f"{path.relative_to(root)} must use version.workspace = true")
-        name = package["name"]
+    for name in client_crates(root, workspace["members"]):
         if local.get(name) != expected:
             raise ValueError(f"Cargo.lock must contain local package {name} at version {expected}")
+
+
+def client_crates(root: Path, members: list[str]) -> set[str]:
+    """Desktop crates share a release version. The portable core and bindings version independently."""
+    names: set[str] = set()
+    for member in members:
+        if not Path(member).is_relative_to("client/src-tauri"):
+            continue
+        path = root / member / "Cargo.toml"
+        package = tomllib.loads(path.read_text(encoding="utf-8-sig"))["package"]
+        if package.get("version") != {"workspace": True}:
+            raise ValueError(f"{path.relative_to(root)} must use version.workspace = true")
+        names.add(package["name"])
+    if "mxu" not in names:
+        raise ValueError("Cargo workspace must include the mxu desktop client")
+    return names
 
 
 def client_embedded_input_hashes() -> dict[str, str]:
@@ -565,6 +577,9 @@ def client_embedded_input_hashes() -> dict[str, str]:
         if not path.is_file():
             raise ValueError(f"Missing compile-time embedded client input: {rel}")
         hashes[rel] = sha256(path)
+    for manifest in ROOT.glob("src/native/*/Cargo.toml"):
+        for path in (manifest, *(manifest.parent / "src").rglob("*.rs")):
+            hashes[path.relative_to(ROOT).as_posix()] = sha256(path)
     return hashes
 
 
@@ -848,7 +863,7 @@ def main():
     verify = sub.add_parser("verify-runtime", help="Verify an already prepared runtime")
     verify.add_argument("--output", type=Path, required=True)
     release = sub.add_parser("package", help="Package a newly built executable with a clean runtime")
-    release.add_argument("--executable", type=Path, default=ROOT / "client/src-tauri/target/release/mxu.exe")
+    release.add_argument("--executable", type=Path, default=ROOT / "target/release/mxu.exe")
     release.add_argument("--installer", choices=("auto", "required", "skip"), default="auto")
     installer = sub.add_parser("installer", help="Build an NSIS installer from a portable ZIP or clean staged runtime")
     installer.add_argument("--input", type=Path, required=True)

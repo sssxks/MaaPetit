@@ -19,7 +19,7 @@ import urllib.request
 
 from changelog_fragments import CANONICAL_HEADINGS, FRAGMENTS_DIR, collect_fragments
 from incremental import HISTORY_LIMIT, archive_files, build_updates, parse_semver_key, validate_snapshot
-from release import CLIENT_EMBEDDED_INPUTS, expected_client_version, re_version, verify_source
+from release import CLIENT_EMBEDDED_INPUTS, client_crates, expected_client_version, re_version, verify_source
 
 ROOT = Path(__file__).resolve().parents[1]
 BEIJING_TZ = timezone(timedelta(hours=8))
@@ -35,8 +35,8 @@ RELEASE_FILES = (
     "CHANGELOG.md",
     "interface.json",
     "client/package.json",
-    "client/src-tauri/Cargo.toml",
-    "client/src-tauri/Cargo.lock",
+    "Cargo.toml",
+    "Cargo.lock",
 )
 
 
@@ -577,19 +577,19 @@ def replace_once(path: Path, old: str, new: str):
     path.write_bytes(updated.encode("utf-8"))
 
 
-CLIENT_CHANGE_PATHS = ("client", *CLIENT_EMBEDDED_INPUTS)
+CLIENT_CHANGE_PATHS = ("client", "src/native", *CLIENT_EMBEDDED_INPUTS)
 
 
 def sync_cargo_workspace_version(target_version: str) -> None:
     if not re_version(target_version):
         raise ValueError(f"Invalid Cargo workspace version: {target_version!r}")
 
-    cargo_toml = ROOT / "client/src-tauri/Cargo.toml"
+    cargo_toml = ROOT / "Cargo.toml"
     manifest = tomllib.loads(cargo_toml.read_text(encoding="utf-8-sig"))
     workspace_pkg = manifest.get("workspace", {}).get("package", {})
     current_ws_ver = _require_str(
         workspace_pkg.get("version") if isinstance(workspace_pkg, dict) else None,
-        "client/src-tauri/Cargo.toml [workspace.package].version",
+        "Cargo.toml [workspace.package].version",
     )
     updated = False
     if current_ws_ver != target_version:
@@ -600,17 +600,21 @@ def sync_cargo_workspace_version(target_version: str) -> None:
         )
         updated = True
 
-    cargo_lock = ROOT / "client/src-tauri/Cargo.lock"
+    cargo_lock = ROOT / "Cargo.lock"
     lock = tomllib.loads(cargo_lock.read_text(encoding="utf-8-sig"))
     packages = lock.get("package", [])
     if not isinstance(packages, list):
-        raise ValueError("client/src-tauri/Cargo.lock must contain a [[package]] array")
-    local_packages = [pkg for pkg in packages if isinstance(pkg, dict) and not pkg.get("source")]
+        raise ValueError("Cargo.lock must contain a [[package]] array")
+    desktop = client_crates(ROOT, manifest["workspace"]["members"])
+    local_packages = [
+        pkg for pkg in packages
+        if isinstance(pkg, dict) and not pkg.get("source") and pkg.get("name") in desktop
+    ]
     if not local_packages:
-        raise ValueError("client/src-tauri/Cargo.lock has no local workspace packages")
+        raise ValueError("Cargo.lock has no local workspace packages")
     for pkg in local_packages:
-        name = _require_str(pkg.get("name"), "client/src-tauri/Cargo.lock package name")
-        version = _require_str(pkg.get("version"), f"client/src-tauri/Cargo.lock {name} version")
+        name = _require_str(pkg.get("name"), "Cargo.lock package name")
+        version = _require_str(pkg.get("version"), f"Cargo.lock {name} version")
         if version != target_version:
             replace_once(
                 cargo_lock,

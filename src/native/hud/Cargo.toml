@@ -5,4 +5,4 @@ edition = "2024"
 publish = false
 
 [dependencies]
-petit-flower = { path = "../flower" }
+petit-flower.workspace = true

@@ -391,7 +391,7 @@ def main() -> None:
     prep.add_argument("--clean", action="store_true", help="Replace an existing directory under .build/ or artifacts/")
 
     pkg = sub.add_parser("package", help="Package a built Linux binary into a portable tar.gz")
-    pkg.add_argument("--executable", type=Path, default=ROOT / "client/src-tauri/target/release/mxu")
+    pkg.add_argument("--executable", type=Path, default=ROOT / "target/release/mxu")
     pkg.add_argument("--python-home", type=Path, default=None)
     pkg.add_argument("--output-dir", type=Path, default=ROOT / "artifacts")
 

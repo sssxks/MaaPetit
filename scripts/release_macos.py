@@ -334,7 +334,7 @@ def main():
     verify.add_argument("--runtime", type=Path, required=True)
     pack = sub.add_parser("package")
     pack.add_argument("--runtime", type=Path, default=ROOT/".build/macos/runtime")
-    pack.add_argument("--executable", type=Path, default=ROOT/"client/src-tauri/target/release/mxu")
+    pack.add_argument("--executable", type=Path, default=ROOT/"target/release/mxu")
     pack.add_argument("--output", type=Path, default=ROOT/"artifacts/macos")
     pack.add_argument("--identity", default=os.environ.get("MAAPETIT_SIGNING_IDENTITY") or "-")
     pack.add_argument("--notary-profile", default=os.environ.get("MAAPETIT_NOTARY_PROFILE"))
