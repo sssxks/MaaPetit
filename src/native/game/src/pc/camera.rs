@@ -66,17 +66,68 @@ const fn weights<const N: usize>(source: usize) -> [[f32; 6]; N] {
     table
 }
 
+static X: [[f32; 6]; W] = weights(973);
+static Y: [[f32; 6]; H] = weights(518);
+
+// Include one extra byte after the last BGR triple for four-lane loads.
+// The right crop edge is 128 pixels inside the source frame.
+fn source_rows(bgr: &[u8], y: usize) -> impl Iterator<Item = (&[u8], f32)> {
+    Y[y].iter()
+        .copied()
+        .enumerate()
+        .take_while(|&(_, w)| w > 0.)
+        .map(move |(dy, w)| {
+            let start = ((115 + y * 518 / H + dy) * 1280 + 179) * 3;
+            (&bgr[start..start + 973 * 3 + 1], w)
+        })
+}
+
 fn prep(bgr: &[u8], gray: &mut [u8]) {
-    static X: [[f32; 6]; W] = weights(973);
-    static Y: [[f32; 6]; H] = weights(518);
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("sse4.1") {
+        // SAFETY: SSE4.1 is available on this CPU.
+        return unsafe { prep_sse(bgr, gray) };
+    }
+    prep_scalar(bgr, gray)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse4.1")]
+fn prep_sse(bgr: &[u8], gray: &mut [u8]) {
+    use std::arch::x86_64::*;
+    for (y, row) in gray.chunks_exact_mut(W).enumerate() {
+        let mut sums = [_mm_setzero_ps(); W];
+        for (src, wy) in source_rows(bgr, y) {
+            for (x, sum) in sums.iter_mut().enumerate() {
+                let p = &src[x * 12..][..16];
+                let sample = |i: usize| {
+                    let bytes = i32::from_ne_bytes(p[3 * i..3 * i + 4].try_into().unwrap());
+                    let bgr = _mm_cvtepi32_ps(_mm_cvtepu8_epi32(_mm_cvtsi32_si128(bytes)));
+                    _mm_mul_ps(bgr, _mm_set1_ps(X[x][i]))
+                };
+                let mut v = sample(0);
+                for i in 1..5 {
+                    v = _mm_add_ps(v, sample(i));
+                }
+                *sum = _mm_add_ps(*sum, _mm_mul_ps(v, _mm_set1_ps(wy)));
+            }
+        }
+        for (pixel, v) in row.iter_mut().zip(sums) {
+            let channels = _mm_cvtps_epi32(v);
+            let pairs = _mm_madd_epi16(
+                _mm_packs_epi32(channels, channels),
+                _mm_setr_epi16(3735, 19235, 9798, 0, 0, 0, 0, 0),
+            );
+            *pixel = ((_mm_cvtsi128_si32(_mm_add_epi32(pairs, _mm_srli_si128::<4>(pairs))) + 16384)
+                >> 15) as u8;
+        }
+    }
+}
+
+fn prep_scalar(bgr: &[u8], gray: &mut [u8]) {
     for (y, row) in gray.chunks_exact_mut(W).enumerate() {
         let mut sums = [[0f32; 3]; W];
-        for (dy, &wy) in Y[y].iter().enumerate() {
-            if wy == 0. {
-                continue;
-            }
-            let start = ((115 + y * 518 / H + dy) * 1280 + 179) * 3;
-            let src = &bgr[start..start + 973 * 3];
+        for (src, wy) in source_rows(bgr, y) {
             for (x, sum) in sums.iter_mut().enumerate() {
                 let p = &src[x * 12..][..15];
                 let w = X[x];
