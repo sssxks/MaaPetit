@@ -12,6 +12,8 @@ mod pond;
 mod recast;
 mod species;
 mod vision;
+#[cfg(windows)]
+mod wasapi;
 
 use petit_flower::{Point, Shape};
 use std::collections::HashMap;
@@ -79,6 +81,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     dishes::register(m)?;
     flick::register(m)?;
     pond::register(m)?;
+    #[cfg(windows)]
+    wasapi::register(m)?;
     m.add_class::<audio::KnockDetector>()?;
     m.add_class::<audio::KnockTimer>()?;
     m.add_class::<audio::AudioResampler>()?;

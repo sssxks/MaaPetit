@@ -91,7 +91,7 @@ fn audio_rate(rate: i64) -> PyResult<NonZeroU32> {
 }
 
 // NumPy borrows this writable storage. The capture thread clips in place.
-fn sample_bytes<'py>(py: Python<'py>, samples: &[f64]) -> PyResult<Bound<'py, PyByteArray>> {
+pub(super) fn sample_bytes<'py>(py: Python<'py>, samples: &[f64]) -> PyResult<Bound<'py, PyByteArray>> {
     PyByteArray::new_with(py, std::mem::size_of_val(samples), |bytes| {
         for (dest, sample) in bytes.as_chunks_mut::<8>().0.iter_mut().zip(samples) {
             *dest = sample.to_ne_bytes();
@@ -180,6 +180,15 @@ pub(crate) struct AudioTimeline {
 
 type Block<'py> = (f64, u64, Bound<'py, PyByteArray>, bool);
 
+impl AudioTimeline {
+    pub(super) fn begin(&mut self, rate: NonZeroU32) -> &mut Timeline {
+        if let Some(clock) = self.inner.as_mut() {
+            clock.begin_stream(rate);
+        }
+        self.inner.get_or_insert_with(|| Timeline::new(rate))
+    }
+}
+
 #[pymethods]
 impl AudioTimeline {
     #[new]
@@ -191,11 +200,7 @@ impl AudioTimeline {
     }
 
     fn begin_stream(&mut self, rate: i64) -> PyResult<()> {
-        let rate = audio_rate(rate)?;
-        match &mut self.inner {
-            Some(timeline) => timeline.begin_stream(rate),
-            None => self.inner = Some(Timeline::new(rate)),
-        }
+        self.begin(audio_rate(rate)?);
         Ok(())
     }
 
