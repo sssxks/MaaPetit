@@ -305,6 +305,22 @@ pub(crate) fn infer(step: &Step, values: &[Shape]) -> Result<Shape> {
             *end = end.checked_add(*pad).context("pad overflow")?;
             Shape::new(x.kind, out)
         }
+        LayerNorm {
+            epsilon,
+            gain,
+            bias,
+        } => {
+            x.expect(Float)?;
+            ensure!(
+                dims.last() == Some(&gain.len())
+                    && gain.len() == bias.len()
+                    && *epsilon > 0.
+                    && epsilon.is_finite()
+                    && gain.iter().chain(bias).all(|v| v.is_finite()),
+                "invalid layer normalization"
+            );
+            Ok(x.clone())
+        }
         Softmax(axis) => {
             x.expect(Float)?;
             ensure!(*axis < rank, "softmax axis");

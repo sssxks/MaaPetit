@@ -199,6 +199,11 @@ pub(crate) enum Op {
     },
     ChannelScale([Quant; 3]),
     Mean3x2([Quant; 2]),
+    LayerNorm {
+        epsilon: f32,
+        gain: Vec<f32>,
+        bias: Vec<f32>,
+    },
     #[cfg(feature = "compiler")]
     #[serde(skip)]
     Calibration(Box<crate::compiler::Reference>),
@@ -226,6 +231,7 @@ impl Op {
             Self::Slice { .. } => "Slice",
             Self::Resize { .. } => "Resize",
             Self::PadLast(_) => "Pad",
+            Self::LayerNorm { .. } => "LayerNorm",
             Self::Softmax(_) => "Softmax",
             Self::Sigmoid => "Sigmoid",
             Self::Binary(_) => "Binary",

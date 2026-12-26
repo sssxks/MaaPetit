@@ -336,6 +336,11 @@ fn dispatch(
                 )
             });
         }
+        Op::LayerNorm {
+            epsilon,
+            gain,
+            bias,
+        } => kernels::layer_norm(x.words(0), *epsilon, gain, bias, out),
         Op::Softmax(axis) => kernels::softmax(x.words(0), dims, *axis, out),
         Op::Sigmoid => {
             for (&v, y) in x.words(0).iter().zip(out) {

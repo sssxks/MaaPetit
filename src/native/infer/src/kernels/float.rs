@@ -1,5 +1,28 @@
 use crate::op::Binary;
 
+pub(crate) fn layer_norm(x: &[f32], epsilon: f32, gain: &[f32], bias: &[f32], y: &mut [f32]) {
+    let k = gain.len();
+    for (src, dst) in x.chunks_exact(k).zip(y.chunks_exact_mut(k)) {
+        let mean = src.iter().sum::<f32>() / k as f32;
+        let mut sum = 0.;
+        for (&a, v) in src.iter().zip(&mut *dst) {
+            *v = a - mean;
+            sum += *v * *v;
+        }
+        let std = (sum / k as f32 + epsilon).sqrt();
+        for ((v, &scale), &offset) in dst.iter_mut().zip(gain).zip(bias) {
+            *v = (*v / std) * scale + offset;
+        }
+    }
+}
+
+#[test]
+fn layer_norm_centers_each_token_with_a_shared_affine_map() {
+    let mut y = [0.; 4];
+    layer_norm(&[2., 2., -1., 1.], 3., &[2., 4.], &[5., 6.], &mut y);
+    assert_eq!(y, [5., 6., 4., 8.]);
+}
+
 pub(crate) fn softmax(x: &[f32], dims: &[usize], axis: usize, y: &mut [f32]) {
     let inner: usize = dims[axis + 1..].iter().product();
     let block = inner * dims[axis];

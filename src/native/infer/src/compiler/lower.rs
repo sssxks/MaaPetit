@@ -134,9 +134,20 @@ fn parse<'a>(graph: &'a Graph<'a>, calibrating: bool) -> Result<Builder<'a>> {
         nodes => (nodes, input.name, output.name),
     };
     b.emit(source, vec![], Op::Input(float_shape(input)?))?;
-    for n in nodes {
-        b.lower(n)
-            .with_context(|| format!("{} {}.{}", n.name, n.domain, n.op_type.as_str()))?;
+    let mut rest = nodes;
+    while let Some((n, tail)) = rest.split_first() {
+        if n.domain.is_empty()
+            && n.op_type.as_str() == "ReduceMean"
+            && n.list("axes") == Some(&[-1])
+        {
+            b.layer_norm(rest)
+                .with_context(|| format!("normalization at {}", n.name))?;
+            rest = &rest[9..];
+        } else {
+            b.lower(n)
+                .with_context(|| format!("{} {}.{}", n.name, n.domain, n.op_type.as_str()))?;
+            rest = tail;
+        }
     }
     ensure!(
         b.ids.get(target) == Some(&(b.steps.len() - 1)),
@@ -150,7 +161,7 @@ fn parse<'a>(graph: &'a Graph<'a>, calibrating: bool) -> Result<Builder<'a>> {
 }
 
 impl<'a> Builder<'a> {
-    fn emit(&mut self, name: &'a str, inputs: Vec<usize>, op: Op) -> Result<usize> {
+    pub(super) fn emit(&mut self, name: &'a str, inputs: Vec<usize>, op: Op) -> Result<usize> {
         let id = self.steps.len();
         let step = Step {
             name: name.to_owned(),

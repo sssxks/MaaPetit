@@ -3,6 +3,7 @@ pub use calibration::Calibrator;
 mod fold;
 mod lower;
 mod node;
+mod norm;
 mod optimize;
 mod params;
 mod quantize;
