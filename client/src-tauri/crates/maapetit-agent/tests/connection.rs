@@ -71,8 +71,11 @@ fn runs_desktop_actions() -> Result<(), Box<dyn std::error::Error>> {
     client.bind(resource.clone())?;
     client.set_timeout(5000)?;
     let output = data.path().join("stdout.log");
+    let agent = env::var_os("MAAPETIT_TEST_AGENT")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_maapetit-agent").into());
+    eprintln!("Testing {}", PathBuf::from(&agent).display());
     let mut process = Server(
-        Command::new(env!("CARGO_BIN_EXE_maapetit-agent"))
+        Command::new(agent)
             .arg(
                 client
                     .identifier()
@@ -127,6 +130,11 @@ fn runs_desktop_actions() -> Result<(), Box<dyn std::error::Error>> {
         r#"{"MaaPetit_CustomMovement":{"custom_action_param":{"movements":[["wait",31]]}}}"#;
     assert!(tasker
         .post_task("MaaPetit_CustomMovement", invalid)?
+        .wait()
+        .failed());
+    #[cfg(windows)]
+    assert!(tasker
+        .post_task("MaaPetit_CloseGame", "{}")?
         .wait()
         .failed());
     client.disconnect()?;
