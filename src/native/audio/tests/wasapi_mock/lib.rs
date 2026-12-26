@@ -47,7 +47,7 @@ impl Probe {
             fmt.rate.get(),
             fmt.channels,
             fmt.block_align / fmt.channels * 8,
-            matches!(fmt.sample, SampleFormat::Float32 | SampleFormat::Float64),
+            fmt.sample.is_float(),
             fmt.block_align,
         )
     }

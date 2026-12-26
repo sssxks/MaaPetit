@@ -9,6 +9,21 @@ pub enum SampleFormat {
 }
 
 impl SampleFormat {
+    pub fn packed(bits: u16, float: bool) -> Option<Self> {
+        match (float, bits) {
+            (true, 32) => Some(Self::Float32),
+            (true, 64) => Some(Self::Float64),
+            (false, 16) => Some(Self::Pcm16),
+            (false, 24) => Some(Self::Pcm24),
+            (false, 32) => Some(Self::Pcm32),
+            _ => None,
+        }
+    }
+
+    pub fn is_float(self) -> bool {
+        matches!(self, Self::Float32 | Self::Float64)
+    }
+
     /// Validate the layout of a packed WAVE frame before decoding any data.
     /// The extensible subtype is the full GUID in canonical integer order.
     pub fn from_wave(
@@ -50,17 +65,10 @@ impl SampleFormat {
         if channels == 0 || block_align == 0 {
             return Err("invalid mix format".into());
         }
-        let sample = match (float, bits) {
-            (true, 32) => Self::Float32,
-            (true, 64) => Self::Float64,
-            (false, 16) => Self::Pcm16,
-            (false, 24) => Self::Pcm24,
-            (false, 32) => Self::Pcm32,
-            _ => {
-                let kind = if float { "float" } else { "PCM" };
-                return Err(format!("unsupported mix sample type: {bits}-bit {kind}"));
-            }
-        };
+        let sample = Self::packed(bits, float).ok_or_else(|| {
+            let kind = if float { "float" } else { "PCM" };
+            format!("unsupported mix sample type: {bits}-bit {kind}")
+        })?;
         if channels.checked_mul(bits / 8) != Some(block_align) {
             return Err(format!(
                 "unsupported mix layout: {channels} ch x {bits} bit in {block_align}-byte frames"

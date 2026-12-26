@@ -115,10 +115,7 @@ pub(crate) fn audio_wave_is_float(
 ) -> PyResult<bool> {
     let format = SampleFormat::from_wave(tag, channels, bits, block_align, extra, Some(subtype))
         .map_err(PyOSError::new_err)?;
-    Ok(matches!(
-        format,
-        SampleFormat::Float32 | SampleFormat::Float64
-    ))
+    Ok(format.is_float())
 }
 
 #[pyfunction]
@@ -130,23 +127,13 @@ pub(crate) fn audio_mono<'py>(
     bits: i64,
     is_float: bool,
 ) -> PyResult<Bound<'py, PyByteArray>> {
-    let format = match (is_float, bits) {
-        (true, 32) => SampleFormat::Float32,
-        (true, 64) => SampleFormat::Float64,
-        (false, 16) => SampleFormat::Pcm16,
-        (false, 24) => SampleFormat::Pcm24,
-        (false, 32) => SampleFormat::Pcm32,
-        (true, _) => {
-            return Err(PyOSError::new_err(format!(
-                "unsupported float sample size {bits}"
-            )));
-        }
-        _ => {
-            return Err(PyOSError::new_err(format!(
-                "unsupported PCM sample size {bits}"
-            )));
-        }
-    };
+    let format = u16::try_from(bits)
+        .ok()
+        .and_then(|bits| SampleFormat::packed(bits, is_float))
+        .ok_or_else(|| {
+            let kind = if is_float { "float" } else { "PCM" };
+            PyOSError::new_err(format!("unsupported {kind} sample size {bits}"))
+        })?;
     let mut output = Vec::new();
     format
         .decode_mono(raw, channels, frames, &mut output)

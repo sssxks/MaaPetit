@@ -1,5 +1,5 @@
 use super::audio::{AudioTimeline, sample_bytes};
-use petit_audio::{AudioApartment, SampleFormat};
+use petit_audio::AudioApartment;
 use pyo3::{
     exceptions::{PyOSError, PyRuntimeError},
     prelude::*,
@@ -90,7 +90,7 @@ fn capture(
         }
         .map_err(PyOSError::new_err)?;
         let fmt = stream.format();
-        let float = matches!(fmt.sample, SampleFormat::Float32 | SampleFormat::Float64);
+        let float = fmt.sample.is_float();
         let bits = fmt.block_align / fmt.channels * 8;
         let clock = timeline.begin(fmt.rate);
         Python::attach(|py| {
