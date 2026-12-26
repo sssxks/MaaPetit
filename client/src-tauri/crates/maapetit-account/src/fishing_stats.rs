@@ -21,7 +21,7 @@ const POLLUTED_NEW_CATCHES_WINDOW_START_EPOCH: i64 = 1_796_914_800; // 2026-12-1
 const POLLUTED_NEW_CATCHES_WINDOW_END_EPOCH: i64 = 1_797_091_200; // 2026-12-12T16:00:00Z
 const POLLUTED_NEW_CATCHES_HIGH_COUNT_THRESHOLD: u64 = 10;
 
-fn empty_stats(key: &str) -> Value {
+pub(super) fn empty_stats(key: &str) -> Value {
     json!({
         "schema_version": 1,
         "scope": "fishing_stats",
@@ -289,7 +289,7 @@ fn is_retryable_replace_error(err: &std::io::Error) -> bool {
     matches!(err.raw_os_error(), Some(5 | 32 | 33))
 }
 
-fn write_atomic_with_retry(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
+pub(super) fn write_atomic_with_retry(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)?;

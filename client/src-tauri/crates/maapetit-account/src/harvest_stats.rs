@@ -12,7 +12,7 @@ use maapetit_storage::{get_app_data_dir, read_json, read_json_with};
 
 const VALID_KINDS: [&str; 2] = ["shore", "insect"];
 
-fn empty_kind_ledger() -> Value {
+pub(super) fn empty_kind_ledger() -> Value {
     json!({
         "totals": {
             "first_recorded_at": Value::Null,
@@ -33,7 +33,7 @@ fn empty_kind_ledger() -> Value {
     })
 }
 
-fn empty_stats(key: &str) -> Value {
+pub(super) fn empty_stats(key: &str) -> Value {
     json!({
         "schema_version": 1,
         "scope": "harvest_stats",
