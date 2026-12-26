@@ -296,7 +296,9 @@ impl Detector {
     fn white_candidate(&self, pixels: &[[u8; 4]]) -> Option<Candidate> {
         let hp = &self.highpass;
         let mut best = None;
-        let mut score = 0.56;
+        // During zoom the center icon is often still translucent, even
+        // when the dashed perimeter is already visible.
+        let mut score = 0.48;
         for y in TOP..H - 21 {
             // Only centers 7..=13 pixels to the right of a bright sample
             // can pass the left-edge test. Overlapping windows must still
@@ -331,7 +333,15 @@ impl Detector {
         let cx = (i % W) as i32;
         let cy = (i / W + template.offset) as i32;
         let state = self.ring_state(i, template, pixels);
-        (state != State::Unknown || score >= 0.72).then_some(Candidate {
+        let state = match state {
+            // A weak center needs both a dashed ring and an independent
+            // high-confidence classification. It never authorizes a hit alone.
+            State::Miss if score < 0.56 => State::Unknown,
+            _ if score < 0.56 => return None,
+            State::Unknown if score < 0.72 => return None,
+            strong => strong,
+        };
+        Some(Candidate {
             cx,
             cy,
             score,
