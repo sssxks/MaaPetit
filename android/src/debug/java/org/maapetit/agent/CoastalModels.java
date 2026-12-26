@@ -37,7 +37,7 @@ public final class CoastalModels implements AutoCloseable {
     private final int[] pixels = new int[W * H];
     enum Search { FULL, AUTO, FAST }
     private final Fish fish, search;
-    private final Model reticle;
+    private final ReticleClassifier reticle;
     private final Search policy;
     private long lastFullScan;
     private final CoastalCore.Finder finder;
@@ -103,6 +103,37 @@ public final class CoastalModels implements AutoCloseable {
         }
     }
 
+    private interface ReticleClassifier extends AutoCloseable {
+        FloatBuffer classify(int[] pixels, int cx, int cy) throws OrtException;
+        @Override void close() throws OrtException;
+    }
+
+    private static final class OrtReticle extends Model implements ReticleClassifier {
+        OrtReticle(AssetManager assets, ScanOptions tuning) throws IOException, OrtException {
+            super(assets, "reticle_cls.onnx", 96, 96, tuning, null);
+        }
+
+        @Override public FloatBuffer classify(int[] pixels, int cx, int cy) throws OrtException {
+            CoastalCore.fillTensor(pixels, cx, cy, input);
+            return run();
+        }
+    }
+
+    private static final class NativeReticle extends NativeModel implements ReticleClassifier {
+        private static final int ELEMENTS = 3 * 96 * 96;
+
+        NativeReticle(AssetManager assets) throws IOException {
+            super(asset(assets, "reticle_cls.petit"), RETICLE, 1, null);
+        }
+
+        @Override public FloatBuffer classify(int[] pixels, int cx, int cy) {
+            var tensor = input(ELEMENTS).getByteBuffer(0, ELEMENTS * Float.BYTES);
+            CoastalCore.fillTensor(pixels, cx, cy, tensor.order(ByteOrder.nativeOrder()).asFloatBuffer());
+            return run(LABELS.length).getByteBuffer(0, LABELS.length * Float.BYTES)
+                    .order(ByteOrder.nativeOrder()).asFloatBuffer();
+        }
+    }
+
     private static final class OrtFish extends Model implements Fish {
         private final float[] raw = new float[6 * 5040];
 
@@ -136,7 +167,7 @@ public final class CoastalModels implements AutoCloseable {
         byte[] hit = loadPattern(assets, "cast_bobber_hit.png");
         fish = openFish(assets, "fish_det", tuning, fastSearch ? null : profile);
         try {
-            reticle = new Model(assets, "reticle_cls.onnx", 96, 96, tuning, null);
+            reticle = BuildConfig.PETIT_RETICLE ? new NativeReticle(assets) : new OrtReticle(assets, tuning);
             try {
                 search = fastSearch ? openFish(assets, "fish_search", tuning, profile) : null;
                 try {
@@ -300,8 +331,7 @@ public final class CoastalModels implements AutoCloseable {
 
     private Reticle classify(int cx, int cy, double score, State state, boolean invalid)
             throws OrtException {
-        CoastalCore.fillTensor(pixels, cx, cy, reticle.input);
-        FloatBuffer logits = reticle.run();
+        FloatBuffer logits = reticle.classify(pixels, cx, cy);
         if (logits.remaining() != LABELS.length) throw new IllegalStateException("Unexpected reticle_cls output");
         int best = 0;
         for (int i = 1; i < LABELS.length; i++) if (logits.get(i) > logits.get(best)) best = i;

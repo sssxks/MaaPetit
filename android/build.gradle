@@ -9,6 +9,8 @@ def lookupModels = providers.gradleProperty('lookupModels')
 def petitModels = providers.gradleProperty('petitModels')
 def coastModel = providers.gradleProperty('coastModel').orElse('../resource/model/coastal/coastal_seg.onnx')
 def compiledShore = coastModel.get().endsWith('.petit')
+def reticleModel = providers.gradleProperty('reticleModel').orElse('../resource/model/coastal/reticle_cls.onnx')
+def compiledReticle = reticleModel.get().endsWith('.petit')
 def compiledFish = []
 if (petitModels.present) {
     if (lookupModels.present || providers.gradleProperty('fishModel').present || providers.gradleProperty('searchModel').present)
@@ -88,7 +90,7 @@ tasks.register('buildAgent', Exec) {
     workingDir nativeRoot
     commandLine 'cargo', 'build', '--locked', '--release', '-p', 'petit-agent',
             '--target', 'aarch64-linux-android', '--target-dir', 'target'
-    if (petitModels.present || compiledShore) args '--features', 'infer'
+    if (petitModels.present || compiledShore || compiledReticle) args '--features', 'infer'
     doFirst {
         if (!ndkClang.present) throw new GradleException('Set ANDROID_NDK_HOME to the unpacked NDK directory.')
         environment 'CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER', ndkClang.get().absolutePath
@@ -137,6 +139,7 @@ android {
     buildFeatures { buildConfig true }
     buildTypes.debug {
         buildConfigField 'boolean', 'PETIT_SHORE', compiledShore.toString()
+        buildConfigField 'boolean', 'PETIT_RETICLE', compiledReticle.toString()
         buildConfigField 'boolean', 'PETIT_FISH', petitModels.present.toString()
         buildConfigField 'boolean', 'FISH_LOOKUP', lookupModels.present.toString()
     }
@@ -185,7 +188,9 @@ def coastalModels = tasks.register('coastalModels', Sync) {
         def search = providers.gradleProperty('searchModel')
         if (search.present) from(search) { rename { 'fish_search.onnx' } }
     }
-    from '../resource/model/coastal/reticle_cls.onnx'
+    from(reticleModel) {
+        rename { compiledReticle ? 'reticle_cls.petit' : 'reticle_cls.onnx' }
+    }
     from '../resource/model/ocr/rec.onnx', '../resource/model/ocr/keys.txt'
     from '../resource/image/fishing/cast_bobber_miss.png', '../resource/image/fishing/cast_bobber_hit.png'
     into layout.buildDirectory.dir('generated/coastal')
