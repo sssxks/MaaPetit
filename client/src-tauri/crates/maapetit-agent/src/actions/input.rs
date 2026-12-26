@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use super::key::{Binding, Button};
 use maa_framework::{
     common::MaaStatus, context::Context, controller::ControllerRef, sys, tasker::Tasker,
 };
@@ -23,25 +24,84 @@ impl Session<'_> {
         wait(duration, || !self.tasker.stopping())
     }
 
-    pub(super) fn hold(&self, key: i32, duration: Duration) -> bool {
-        let Some(controller) = self.tasker.controller() else {
+    fn foreground(&self) -> Option<(ControllerRef<'_>, GameWindow)> {
+        let controller = self.tasker.controller()?;
+        let window = GameWindow::foreground(&controller)?;
+        (!self.tasker.stopping()).then_some((controller, window))
+    }
+
+    pub(super) fn click(&self, x: i32, y: i32) -> bool {
+        let Some((controller, _)) = self.foreground() else {
             return false;
         };
-        let Some(window) = GameWindow::foreground(&controller) else {
+        // SAFETY: the controller belongs to the live action callback.
+        let id = unsafe { sys::MaaControllerPostClick(controller.raw(), x, y) };
+        controller.wait(id).succeeded()
+    }
+
+    pub(super) fn press(&self, binding: Binding, duration: Duration) -> bool {
+        let Some((controller, window)) = self.foreground() else {
             return false;
         };
-        if self.tasker.stopping() {
-            return false;
+        let running = || window.active() && !self.tasker.stopping();
+        let key = match binding {
+            Binding::Mouse(button) => {
+                let pulse = if duration.is_zero() {
+                    Duration::from_millis(50)
+                } else {
+                    duration
+                };
+                if !mouse(button, true) {
+                    return false;
+                }
+                let held = wait(pulse, running);
+                return mouse(button, false) && held;
+            }
+            Binding::Key(code) => i32::from(code),
+        };
+        if duration.is_zero() {
+            // SAFETY: the controller belongs to the live action callback.
+            let id = unsafe { sys::MaaControllerPostClickKey(controller.raw(), key) };
+            return controller.wait(id).succeeded();
         }
         // SAFETY: the controller is borrowed from the live callback tasker.
         let down = unsafe { sys::MaaControllerPostKeyDown(controller.raw(), key) };
-        let held = controller.wait(down) == MaaStatus::SUCCEEDED
-            && wait(duration, || window.active() && !self.tasker.stopping());
+        let held = controller.wait(down) == MaaStatus::SUCCEEDED && wait(duration, running);
         // Release even if the game lost focus, the job failed or the user stopped.
         // SAFETY: same controller, still within the callback.
         let up = unsafe { sys::MaaControllerPostKeyUp(controller.raw(), key) };
         controller.wait(up) == MaaStatus::SUCCEEDED && held
     }
+}
+
+#[cfg(windows)]
+fn mouse(button: Button, down: bool) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    let (press, release, data) = match button {
+        Button::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, 0),
+        Button::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, 0),
+        Button::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, 0),
+        Button::X1 => (MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, 1),
+        Button::X2 => (MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, 2),
+    };
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dwFlags: if down { press } else { release },
+                mouseData: data,
+                ..Default::default()
+            },
+        },
+    };
+    // SAFETY: the union contains MOUSEINPUT matching INPUT_MOUSE and the
+    // slice lives through this synchronous call.
+    unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) == 1 }
+}
+
+#[cfg(not(windows))]
+fn mouse(_: Button, _: bool) -> bool {
+    false
 }
 
 fn wait(duration: Duration, mut running: impl FnMut() -> bool) -> bool {

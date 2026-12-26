@@ -1,6 +1,7 @@
 #[cfg(windows)]
 mod close_game;
 mod input;
+mod key;
 mod message;
 mod movement;
 
@@ -13,6 +14,9 @@ pub(super) const ACTIONS: &[(&str, Action)] = &[
     ("maapetit.close_game", close_game::run),
     ("LogMessageAction", |_, args| message::log(args)),
     ("maapetit.custom_movement", movement::run),
+    ("maapetit.game_key", key::run),
+    ("PressConfiguredKeyAction", key::run),
+    ("maapetit.click_recognized", key::click),
     // Settings nodes carry pipeline overrides. Running them has no side effects.
     ("maapetit.feature_settings", |_, _| true),
 ];

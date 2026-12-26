@@ -116,7 +116,7 @@ pub(super) fn run(context: &Context, args: &ActionArgs<'_>) -> bool {
     let success = input::run(context, |session| {
         steps.iter().all(|step| match *step {
             Step::Wait(time) => session.wait(time),
-            Step::Hold(key, time) => session.hold(key.into(), time),
+            Step::Hold(key, time) => session.press(super::key::Binding::Key(key), time),
         })
     });
     let text = if !success {
