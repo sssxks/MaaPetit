@@ -1,5 +1,7 @@
 //! Which physical stacks must be visited to verify a serving plan.
 //! The same price can occur at several positions in the picker.
+mod inventory;
+pub use inventory::{DishInventory, DishScan, scan_inventory};
 mod picker;
 pub use picker::{Paging, ServingPage, ServingPicker, scan_servings};
 use std::collections::{BTreeMap, BTreeSet};
