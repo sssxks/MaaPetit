@@ -207,8 +207,8 @@ impl Run {
         true
     }
 
-    /// An adapter that cannot always see the red line may bound uninterrupted
-    /// tension. Never release the initial press before the wheel appears.
+    /// A fallback for red-blind adapters. After repeated warnings in a long
+    /// fight we can rely on the line. Never release before the wheel appears.
     pub fn with_reel_heartbeat(mut self, interval: std::time::Duration) -> Self {
         self.heartbeat = Some(interval);
         self
