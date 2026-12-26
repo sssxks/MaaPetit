@@ -1,7 +1,10 @@
 //! Star codes stay local to this process, including the OCR verification step.
 mod panel;
 mod status;
-pub(in crate::actions) use {panel::home_point, status::skip};
+pub(in crate::actions) use {
+    panel::home_point,
+    status::{skip, Kind},
+};
 #[cfg(test)]
 mod tests;
 
@@ -52,18 +55,20 @@ impl Code {
     }
 }
 
+pub(in crate::actions) fn notify(context: &Context, node: &str, kind: Kind, text: &str) {
+    message::write(node, text);
+    let focus = serde_json::json!({
+        "MaaPetit_Daily_Message":{"focus":{"Node.Action.Starting":{"kind":kind,"content":text}}}
+    });
+    let _ = context.run_task("MaaPetit_Daily_Message", &focus.to_string());
+}
+
 pub(in crate::actions) fn run(context: &Context, args: &ActionArgs<'_>) -> bool {
     #[derive(serde::Deserialize)]
     struct Params {
         star_code: String,
     }
-    let report = |kind: status::Kind, text: &str| {
-        message::write(args.node_name, text);
-        let focus = serde_json::json!({
-            "MaaPetit_Daily_Message":{"focus":{"Node.Action.Starting":{"kind":kind,"content":text}}}
-        });
-        let _ = context.run_task("MaaPetit_Daily_Message", &focus.to_string());
-    };
+    let report = |kind, text: &str| notify(context, args.node_name, kind, text);
     let Some(code) = serde_json::from_str::<Params>(args.param)
         .ok()
         .and_then(|p| Code::parse(&p.star_code))
@@ -89,9 +94,9 @@ pub(in crate::actions) fn run(context: &Context, args: &ActionArgs<'_>) -> bool 
     })
 }
 
-pub(in crate::actions) fn visit(ui: &impl Ui, code: &Code, log: impl Fn(&str)) -> Result {
+pub(in crate::actions) fn visit(ui: &impl Ui, code: &Code, report: impl Fn(Kind, &str)) -> Result {
     let mut reader = Reader::load().ok_or("本地文字识别不可用，已取消拜访")?;
-    submit(ui, code, &mut reader, &|_, text| log(text), 3)
+    submit(ui, code, &mut reader, &report, 3)
 }
 
 fn open(ui: &impl Ui, reader: &mut impl LineReader, mut menu_attempts: u8) -> Result<Panel> {

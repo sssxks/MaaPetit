@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Debug, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Kind {
+pub(in crate::actions) enum Kind {
     Progress,
     Success,
     Failure,

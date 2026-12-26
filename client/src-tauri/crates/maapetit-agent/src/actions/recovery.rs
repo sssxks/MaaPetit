@@ -63,6 +63,9 @@ fn plan(param: &str) -> Result<Plan> {
 
 trait Host: Ui {
     fn stopped(&self) -> bool;
+    fn visit_code(&self, ui: &impl Ui, code: &Code, report: impl Fn(visit::Kind, &str)) -> Result {
+        visit::visit(ui, code, report)
+    }
     fn send(&self, command: Command, delay: u64, deadline: Option<Instant>) -> Result;
     fn now(&self) -> Instant {
         Instant::now()
@@ -125,7 +128,7 @@ impl Host for Session<'_> {
 struct Task<'a, H> {
     host: &'a H,
     deadline: Option<Instant>,
-    report: &'a dyn Fn(&str),
+    report: &'a dyn Fn(Option<visit::Kind>, &str),
 }
 
 // The same cancellation boundary applies to every star-code character and click.
@@ -182,7 +185,7 @@ impl<H: Host> Task<'_, H> {
     }
     fn log(&self, text: &str) {
         if self.check().is_ok() {
-            (self.report)(text);
+            (self.report)(None, text);
         }
     }
     fn wait(&self, ms: u64) -> Result {
@@ -213,7 +216,12 @@ impl<H: Host> Task<'_, H> {
         self.check()?;
         if let Some(code) = code {
             self.log("正在使用指定星空码拜访。");
-            visit::visit(self, code, |text| self.log(text))?;
+            self.check()?;
+            self.host.visit_code(self, code, |kind, text| {
+                if self.check().is_ok() {
+                    (self.report)(Some(kind), text);
+                }
+            })?;
         } else {
             self.friends()?;
         }
@@ -257,7 +265,10 @@ pub(super) fn recover_position(
     let task = Task {
         host: session,
         deadline,
-        report: &|text| message::notify(session.context, node, &format!("自动复位：{text}")),
+        report: &|kind, text| match kind {
+            Some(kind) => visit::notify(session.context, node, kind, text),
+            None => message::notify(session.context, node, &format!("自动复位：{text}")),
+        },
     };
     match task.recover(code, steps, for_fishing) {
         Ok(()) => true,

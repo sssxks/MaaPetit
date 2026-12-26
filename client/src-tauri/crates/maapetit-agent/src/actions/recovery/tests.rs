@@ -55,6 +55,7 @@ enum Event {
     Door,
     Input(Command, u64),
     Drag(i32, i32),
+    Star,
 }
 
 struct Replay {
@@ -67,6 +68,7 @@ struct Replay {
     stopped: Cell<bool>,
     cancel_on_read: Cell<bool>,
     fail: Cell<Option<Command>>,
+    star_result: Cell<Option<Result>>,
     blank: Vec<u8>,
 }
 
@@ -82,6 +84,7 @@ impl Replay {
             stopped: Cell::default(),
             cancel_on_read: Cell::default(),
             fail: Cell::default(),
+            star_result: Cell::default(),
             blank: vec![0; 1280 * 720 * 3],
         }
     }
@@ -89,7 +92,7 @@ impl Replay {
         Task {
             host: self,
             deadline: None,
-            report: &|_| {},
+            report: &|_, _| {},
         }
     }
     fn inputs(&self) -> Vec<Command> {
@@ -114,7 +117,9 @@ struct Shot<'a> {
 }
 fn paint(pixels: &mut [u8], [x, y, w, h]: Roi, bgr: [u8; 3]) {
     for row in pixels
-        .chunks_exact_mut(3840)
+        .as_chunks_mut::<3840>()
+        .0
+        .iter_mut()
         .skip(y as usize)
         .take(h as usize)
     {
@@ -171,6 +176,11 @@ impl Ui for Replay {
     }
 }
 impl Host for Replay {
+    fn visit_code(&self, _: &impl Ui, _: &Code, report: impl Fn(visit::Kind, &str)) -> Result {
+        self.record(Event::Star);
+        report(visit::Kind::WaitingResponse, "等待对方回应");
+        self.star_result.take().expect("unexpected star visit")
+    }
     fn send(&self, command: Command, delay: u64, _: Option<Instant>) -> Result {
         self.perform(command, delay)
     }
@@ -355,7 +365,7 @@ fn rejection_must_be_complete_and_clear_before_changing_friends() {
         let host = Replay::new(reads);
         let logs = RefCell::new(Vec::new());
         let result = Task {
-            report: &|s| logs.borrow_mut().push(s.to_owned()),
+            report: &|_, s| logs.borrow_mut().push(s.to_owned()),
             ..host.task()
         }
         .friends();
@@ -453,4 +463,110 @@ fn ambiguous_markers_cannot_be_overridden_by_a_light_background() {
     assert_eq!(host.task().selection(), Ok(Some(431)));
     paint(&mut host.blank, [23, 338, 13, 20], [20, 200, 245]);
     assert_eq!(host.task().selection(), Ok(None));
+}
+
+fn ready_home() -> Replay {
+    let mut reads = vec![vec![hit("确认回家吗?", 634, 335), hit("确认", 768, 448)]];
+    reads.extend((0..4).map(|_| vec![]));
+    let host = Replay::new(reads);
+    host.doors
+        .borrow_mut()
+        .extend([Some((798, 41)), None, None, None, None]);
+    host.main.borrow_mut().extend([true; 4]);
+    host.star_result.set(Some(Ok(())));
+    host
+}
+
+#[test]
+fn star_failure_is_terminal_and_success_runs_only_the_configured_route() {
+    let params=plan(r#"{"use_star_code":true,"star_code":"ABCD1234","movements":[["left",1.25],["wait",0.01],["off","bad"]]}"#).unwrap();
+    for success in [false, true] {
+        let host = ready_home();
+        if !success {
+            host.star_result.set(Some(Err("拒绝")));
+        }
+        let waiting = Cell::new(false);
+        let outcome = Task {
+            report: &|kind, text| {
+                assert!(!text.contains("ABCD1234"));
+                if kind == Some(visit::Kind::WaitingResponse) {
+                    waiting.set(true);
+                }
+            },
+            ..host.task()
+        }
+        .recover(params.code.as_ref(), &params.steps, false);
+        assert!(waiting.get());
+        if success {
+            outcome.unwrap();
+            assert_eq!(
+                host.inputs(),
+                [
+                    Command::AltClick((798, 41)),
+                    Command::Click((768, 448)),
+                    Command::Hold(b'A', 1250)
+                ]
+            );
+            assert_eq!(
+                host.events.borrow().last(),
+                Some(&Event::Input(Command::Wait, 10))
+            );
+        } else {
+            assert_eq!(outcome, Err("拒绝"));
+            assert_eq!(*host.events.borrow(), [Event::Star]);
+        }
+    }
+}
+
+#[test]
+fn only_explicit_coast_recovery_turns_and_expiry_releases_the_last_hold() {
+    let code = Code::parse("ABCD1234").unwrap();
+    for expire in [false, true] {
+        let host = ready_home();
+        let deadline = expire.then(|| host.now() + Duration::from_millis(650 * 2 + 350 * 3 + 400));
+        let task = Task {
+            deadline,
+            ..host.task()
+        };
+        assert_eq!(task.recover(Some(&code), &[], true).is_ok(), !expire);
+        if expire {
+            assert_eq!(host.inputs()[2..], [Command::Hold(b'W', 400)]);
+        } else {
+            assert_eq!(host.inputs()[2], Command::Hold(b'W', 1000));
+            assert_eq!(host.inputs()[3..], [Command::Turn(240, 0); 3]);
+        }
+    }
+}
+
+#[test]
+fn repeated_rejections_end_after_thirty_requests_without_reusing_rows() {
+    let mut reads = start();
+    let mut offset = 0;
+    let mut points = Vec::new();
+    for n in 0..30 {
+        let base = 135 + 94 * n;
+        if base - offset > 611 {
+            reads.extend(page(offset));
+            offset += 282;
+            reads.extend(page(offset));
+            reads.extend(page(offset));
+        }
+        points.push(base - offset);
+        reads.extend(card(n, base - offset, "目标星球主人正忙，没有回应拜访请求"));
+        if n != 29 {
+            reads.push(vec![]);
+        }
+    }
+    let host = Replay::new(reads);
+    assert!(host.task().friends().unwrap_err().contains("次数上限"));
+    let selected = host
+        .inputs()
+        .into_iter()
+        .filter_map(|c| match c {
+            Command::Click((200, y)) => Some(y),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(selected, points);
+    assert!(host.reads.borrow().is_empty());
 }

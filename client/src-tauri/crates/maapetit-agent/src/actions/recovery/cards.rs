@@ -103,7 +103,7 @@ fn background(pixels: &[u8]) -> Option<i32> {
     let mut light = [false; HEIGHT];
     for (flag, row) in light
         .iter_mut()
-        .zip(pixels.chunks_exact(3840).skip(TOP as usize))
+        .zip(pixels.as_chunks::<3840>().0.iter().skip(TOP as usize))
     {
         *flag = row[130 * 3..325 * 3]
             .as_chunks::<3>()
