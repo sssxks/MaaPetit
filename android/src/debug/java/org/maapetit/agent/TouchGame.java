@@ -36,13 +36,8 @@ final class TouchGame extends CastSession {
 
     @Override void beforeCast(CoastalCore core) {
         // A cold model invocation can outlive the frame that authorized aiming.
-        Bitmap fresh = frame();
-        try {
-            if ((core.observe(fresh) & CoastalCore.READY) == 0) {
-                throw new IllegalStateException("抛竿前鱼竿状态已变化");
-            }
-        } finally {
-            fresh.recycle();
+        if ((core.observe(frame()) & CoastalCore.READY) == 0) {
+            throw new IllegalStateException("抛竿前鱼竿状态已变化");
         }
     }
 
@@ -58,14 +53,14 @@ final class TouchGame extends CastSession {
 
     Capture timing() { return timing; }
 
-    @Override Bitmap frame() {
+    @Override Bitmap capture() {
         long start = SystemClock.elapsedRealtimeNanos();
         requireGame();
         long checked = SystemClock.elapsedRealtimeNanos();
         if (android.os.Build.VERSION.SDK_INT >= 29 && mirror != null) {
             try (var frame = mirror.take()) {
                 long acquired = SystemClock.elapsedRealtimeNanos();
-                Bitmap bitmap = MirrorCapture.bitmap(frame.image());
+                Bitmap bitmap = mirror.bitmap(frame.image());
                 timing = new Capture(start, checked, acquired, acquired,
                         SystemClock.elapsedRealtimeNanos(), frame.delivered());
                 return bitmap;

@@ -10,7 +10,17 @@ abstract class CastSession implements AutoCloseable {
     private int x, y;
     private boolean held;
 
-    abstract Bitmap frame();
+    private Bitmap current;
+
+    /** Borrow until the next capture. A streaming source can refill the same bitmap. */
+    final Bitmap frame() {
+        Bitmap next = capture();
+        if (current != null && current != next) current.recycle();
+        current = next;
+        return current;
+    }
+
+    abstract Bitmap capture();
     abstract long now();
     abstract void delay(long millis);
     abstract void requireGame();
@@ -59,7 +69,11 @@ abstract class CastSession implements AutoCloseable {
     }
 
     @Override public void close() {
-        if (held) send(MotionEvent.ACTION_CANCEL);
-        held = false;
+        try {
+            if (held) send(MotionEvent.ACTION_CANCEL);
+        } finally {
+            held = false;
+            if (current != null) current.recycle();
+        }
     }
 }

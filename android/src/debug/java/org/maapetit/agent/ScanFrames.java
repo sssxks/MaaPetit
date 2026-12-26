@@ -1,6 +1,5 @@
 package org.maapetit.agent;
 
-import android.graphics.Bitmap;
 import android.os.SystemClock;
 import android.os.Trace;
 import java.util.concurrent.ExecutionException;
@@ -30,13 +29,8 @@ final class ScanFrames implements AutoCloseable {
     private Frame capture(CoastalCore core, boolean prefetched) {
         Trace.beginSection("MaaPetit.capture");
         try {
-            Bitmap bitmap = game.frame();
-            try {
-                core.read(bitmap);
-                return new Frame(core, game.timing(), now(), prefetched);
-            } finally {
-                bitmap.recycle();
-            }
+            core.read(game.frame());
+            return new Frame(core, game.timing(), now(), prefetched);
         } finally {
             Trace.endSection();
         }

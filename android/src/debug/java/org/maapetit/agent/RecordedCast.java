@@ -21,7 +21,7 @@ final class RecordedCast extends CastSession {
         Arrays.sort(frames);
     }
 
-    @Override Bitmap frame() {
+    @Override Bitmap capture() {
         while (next < frames.length) {
             File file = frames[next++];
             long stamp = Long.parseLong(file.getName().substring(0, 8));

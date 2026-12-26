@@ -27,6 +27,7 @@ final class MirrorCapture implements AutoCloseable {
     private long delivered;
     private static final long MAX_AGE_NS = 60_000_000;
     private boolean closed;
+    private Bitmap scratch;
 
     MirrorCapture(Context context, UiAutomation ui) {
         var manager = context.getSystemService(DisplayManager.class);
@@ -96,13 +97,13 @@ final class MirrorCapture implements AutoCloseable {
         return result;
     }
 
-    static Bitmap bitmap(Image image) {
+    Bitmap bitmap(Image image) {
         var plane = image.getPlanes()[0];
         if (plane.getRowStride() != WIDTH * 4 || plane.getPixelStride() != 4)
             throw new IllegalStateException("不支持的镜像像素格式");
-        var result = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888);
-        result.copyPixelsFromBuffer(plane.getBuffer());
-        return result;
+        if (scratch == null) scratch = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888);
+        scratch.copyPixelsFromBuffer(plane.getBuffer());
+        return scratch;
     }
 
     @Override public synchronized void close() {

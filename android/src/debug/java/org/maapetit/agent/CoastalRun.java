@@ -181,16 +181,11 @@ public final class CoastalRun extends Instrumentation {
                 }
             }
             if ("probe".equals(mode)) {
-                Bitmap frame = game.frame();
-                try {
-                    int flags = core.observe(frame);
-                    var scene = models.detect(core);
-                    report("hud=" + flags + " " + scene.json());
-                    return "鱼影 " + scene.fish().size() + " 条，鱼竿" +
-                            ((flags & CoastalCore.READY) != 0 ? "已就绪" : "未就绪");
-                } finally {
-                    frame.recycle();
-                }
+                int flags = core.observe(game.frame());
+                var scene = models.detect(core);
+                report("hud=" + flags + " " + scene.json());
+                return "鱼影 " + scene.fish().size() + " 条，鱼竿" +
+                        ((flags & CoastalCore.READY) != 0 ? "已就绪" : "未就绪");
             }
             try (var mask = patrol != null ? new CoastMask(getTargetContext()) : null) {
                 return drive(game, core, models, mask, patrol);
@@ -253,12 +248,8 @@ public final class CoastalRun extends Instrumentation {
                 scene = observation.detection();
             } else {
                 Bitmap frame = game.frame();
-                try {
-                    if (request == NativeRun.Request.REEL) sheet.early(frame, game.now());
-                    flags = core.observe(frame);
-                } finally {
-                    frame.recycle();
-                }
+                if (request == NativeRun.Request.REEL) sheet.early(frame, game.now());
+                flags = core.observe(frame);
                 scene = request == NativeRun.Request.AIM ? models.detect(core) : null;
             }
             if (scene != null && !scene.fish().isEmpty()) flags |= CoastalCore.FISH;
@@ -291,12 +282,8 @@ public final class CoastalRun extends Instrumentation {
         for (int i = 0; i < 10; i++) {
             game.delay(200);
             Bitmap frame = game.frame();
-            try {
-                game.requireGame();
-                sheet.add(frame);
-            } finally {
-                frame.recycle();
-            }
+            game.requireGame();
+            sheet.add(frame);
         }
         if ("yes".equals(args.getString("evidence"))) {
             sheet.save(new File(getTargetContext().getCacheDir(), "coastal.png"));
