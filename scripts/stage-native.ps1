@@ -136,10 +136,23 @@ foreach ($file in $interface.import -like 'tasks/*') {
     $group = Get-Content -LiteralPath "$root/$file" -Raw | ConvertFrom-Json -AsHashtable
     if (!$group.task) { continue }
     if ($file -eq 'tasks/Fishing.json') {
+        # Keep the same saved option keys while describing the desktop adapter's routes.
         $group.option.BazaarFishing_AvoidCompetition.description = '在当前钓点连续确认其他玩家的鱼漂或鱼线时，停止定点钓鱼。'
+        $sprint = $group.option.CoastalFishing_SprintMode
+        $sprint.description = '可选择全程步行，或在沿岸长距离移动时冲刺。接近鱼影或绕障时会放慢。'
+        foreach ($case in $sprint.cases) {
+            $case.label = if ($case.name -eq 'always') { '长距离移动时冲刺' } else { '步行' }
+        }
+        $group.option.InlandLakeFishing_EnableSprint.description = '沿岸长距离移动时冲刺，接近鱼影或绕障时放慢。'
+        $group.option.InlandLakeFishing_LineModel.label = '水域识别模型'
+        $group.option.InlandLakeFishing_LineModel.description = '识别当前画面的水面和岸边。默认使用 v7，也可选择 v6 或 v4。'
+        foreach ($name in 'CoastalFishing_NoCatchStop', 'InlandLakeFishing_NoCatchStop') {
+            $group.option[$name].description = '连续未钓到鱼时停止，默认 5 分钟。钓到鱼后重新计时，填 0 关闭。'
+        }
         # The pier shuttle uses the coastal action too, but requires its own route.
         $group.task = @($group.task | Where-Object entry -NE 'MaaPetit_PierBypassTest')
         foreach ($task in $group.task) {
+            if ($task.entry -eq 'MaaPetit_BazaarBridgeFishing') { $task.label = '星空街市桥边定点钓鱼' }
             $task.option = @($task.option | Where-Object {
                 $_ -match '_(MaxCatches|CustomStop|NoCatchStop|TargetQuality|AutoEat|RecordHarvest|SprintMode|EnableSprint|LineModel|AvoidCompetition)$'
             })
