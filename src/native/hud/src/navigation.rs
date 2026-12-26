@@ -111,12 +111,30 @@ impl Terrain {
         if bgra.len() != 1280 * 576 * 4 {
             return false;
         }
-        let pixels = bgra.as_chunks::<4>().0;
+        self.observe(walked, |x, y| {
+            let [b, g, r, _] = bgra.as_chunks::<4>().0[y * 1280 + x];
+            [b, g, r]
+        })
+    }
+
+    /// Desktop screenshots are 1280×720 BGR with the same center crop as
+    /// desktop_view. Transform only the sampled coordinates.
+    pub fn stalled_desktop(&mut self, bgr: &[u8], walked: bool) -> bool {
+        if bgr.len() != 1280 * 720 * 3 {
+            return false;
+        }
+        self.observe(walked, |x, y| {
+            let x = (x - 128) * 5 / 4;
+            bgr.as_chunks::<3>().0[y * 5 / 4 * 1280 + x]
+        })
+    }
+
+    fn observe(&mut self, walked: bool, pixel: impl Fn(usize, usize) -> [u8; 3]) -> bool {
         // Sample below the horizon, away from the controls.
         let samples = std::array::from_fn(|i| {
             let x = 308 + i % 16 * 43;
             let y = 316 + i / 16 * 30;
-            let [b, g, r, _] = pixels[y * 1280 + x];
+            let [b, g, r] = pixel(x, y);
             ((u16::from(r) + 2 * u16::from(g) + u16::from(b)) / 4) as u8
         });
         let previous = self.last.replace(samples);
@@ -138,6 +156,19 @@ impl Terrain {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_stall_ignores_hud_and_invalid_observations() {
+        let mut terrain = Terrain::default();
+        let mut frame = vec![0; 1280 * 720 * 3];
+        assert!(!terrain.stalled_desktop(&frame, false));
+        frame[..1280 * 300 * 3].fill(255);
+        assert!(terrain.stalled_desktop(&frame, true));
+        frame[1280 * 400 * 3..].fill(10);
+        assert!(!terrain.stalled_desktop(&frame[3..], true));
+        assert!(!terrain.stalled_desktop(&frame, true));
+        assert!(terrain.stalled_desktop(&frame, true));
+    }
 
     #[test]
     fn joystick_truncates_after_adding_the_origin() {
