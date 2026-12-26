@@ -23,6 +23,7 @@ impl Window {
     fn summarize(&self, casts: &[Cast]) -> Value {
         let (mut between, mut after_miss, mut aiming, mut waiting, mut reeling) = (0, 0, 0, 0, 0);
         let (mut releases, mut catches) = (0, 0);
+        let (mut dips, mut unlocated, mut no_dip) = (0, 0, 0);
         let mut previous = None;
         for cast in casts {
             let down = cast.released - cast.aim;
@@ -35,6 +36,15 @@ impl Window {
             releases += usize::from(self.includes(cast.released));
             previous = None;
             if let Some(wait) = &cast.wait {
+                // Count contact coverage by release cohort, even when
+                // the hook or the landing falls in the following block.
+                if self.includes(cast.released) {
+                    match wait.dip {
+                        -1 => unlocated += 1,
+                        0 => no_dip += 1,
+                        _ => dips += 1,
+                    }
+                }
                 let at = cast.released + wait.elapsed;
                 waiting += self.duration(cast.released, at);
                 if !wait.hooked {
@@ -52,6 +62,7 @@ impl Window {
         json!({
             "start_min": self.start / 60_000, "observed_ms": elapsed,
             "releases": releases, "catches": catches,
+            "first_dips": dips, "unlocated": unlocated, "no_dip": no_dip,
             "between_ms": between, "after_miss_ms": after_miss, "aim_ms": aiming,
             "wait_ms": waiting, "bite_to_evidence_ms": reeling,
             "unattributed_ms": elapsed - between - after_miss - aiming - waiting - reeling,
