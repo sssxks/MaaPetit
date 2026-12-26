@@ -1,7 +1,10 @@
 use super::*;
 use std::{
     mem::ManuallyDrop,
-    sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel},
+    sync::{
+        Arc,
+        mpsc::{RecvTimeoutError, SyncSender, sync_channel},
+    },
     time::Instant,
 };
 use windows::Win32::System::{
@@ -21,7 +24,7 @@ struct Completion {
     done: SyncSender<()>,
     iid: GUID,
     variant: ManuallyDrop<PROPVARIANT>,
-    _params: Box<AUDIOCLIENT_ACTIVATION_PARAMS>,
+    _params: Arc<AUDIOCLIENT_ACTIVATION_PARAMS>,
 }
 
 impl IActivateAudioInterfaceCompletionHandler_Impl for Completion_Impl {
@@ -36,7 +39,7 @@ impl IActivateAudioInterfaceCompletionHandler_Impl for Completion_Impl {
 
 impl Completion {
     fn new(pid: NonZeroU32, done: SyncSender<()>) -> Self {
-        let params = Box::new(AUDIOCLIENT_ACTIVATION_PARAMS {
+        let params = Arc::new(AUDIOCLIENT_ACTIVATION_PARAMS {
             ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
             Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
                 ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
@@ -45,11 +48,12 @@ impl Completion {
                 },
             },
         });
-        // VT_BLOB borrows immutable storage owned by this handler. Never call
-        // PropVariantClear on this non-owning variant.
+        // Arc::as_ptr stays valid when Completion moves into the COM allocation.
+        // The input-only BLOB borrows this storage. Suppress PROPVARIANT::drop
+        // (PropVariantClear would free it with the COM allocator).
         let blob = BLOB {
             cbSize: size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32,
-            pBlobData: std::ptr::from_ref(params.as_ref()).cast_mut().cast(),
+            pBlobData: Arc::as_ptr(&params).cast_mut().cast(),
         };
         let variant = ManuallyDrop::new(PROPVARIANT {
             Anonymous: PROPVARIANT_0 {

@@ -1191,7 +1191,7 @@ class TestCaptureThread(unittest.TestCase):
         with self.assertRaises(ValueError):
             ga.GameAudioCapture(history_sec=0.0)
 
-    @unittest.skipIf(WINDOWS, "only meaningful off Windows")
+    @mock.patch.object(ga, "sys", mock.Mock(platform="linux"))
     def test_needs_windows(self) -> None:
         capture = ga.GameAudioCapture()
         self.assertFalse(capture.start())
@@ -1543,6 +1543,8 @@ class _FakeActivation:
     def _activate(self, device, iid, variant, handler, out) -> int:
         self.device = device
         self.iid = bytes(iid.contents)
+        self.iid_pointer = iid
+        self.variant = variant
         blob = variant.contents.blob
         self.blob_size = blob.cbSize
         self.params_pointer = ctypes.cast(blob.pBlobData, ctypes.POINTER(_ActivationParams))
@@ -1948,6 +1950,24 @@ class TestOpenProcessLoopback(unittest.TestCase):
         self.assertEqual(activation.operation.refs, 0)
         self.assertTrue(_wait_for(lambda: not activation.lifetime.alive()))
 
+    def test_immediate_activation_failure_drops_the_caller_reference(self) -> None:
+        class Rejected(_FakeActivation):
+            def _activate(self, device, iid, variant, handler, out):
+                return _E_ACCESSDENIED
+
+        activation = Rejected(_FakeOperation())
+        with self.assertRaisesRegex(OSError, "ActivateAudioInterfaceAsync.*0x80070005"):
+            self._open(activation)
+        self.assertFalse(activation.lifetime.alive())
+        self.assertEqual(activation.operation.refs, 0)
+
+    def test_no_activated_interface_is_reported(self) -> None:
+        activation = _FakeActivation(_FakeOperation(0, None))
+        with self.assertRaisesRegex(OSError, "returned no interface"):
+            self._open(activation)
+        self.assertEqual(activation.operation.refs, 0)
+        self.assertTrue(_wait_for(lambda: not activation.lifetime.alive()))
+
     def test_a_missing_audio_client_releases_the_unknown(self) -> None:
         unknown = _FakeUnknown(None)
         activation = _FakeActivation(_FakeOperation(0, unknown))
@@ -1974,6 +1994,10 @@ class TestOpenProcessLoopback(unittest.TestCase):
         self.assertEqual(activation._vtable_call(2, counter)(activation.handler), 1)
         self.assertTrue(activation.lifetime.alive())
         self.assertEqual(activation.params_pointer.contents.ProcessLoopbackParams.TargetProcessId, 4321)
+        self.assertEqual(activation.variant.contents.vt, 65)  # VT_BLOB
+        self.assertEqual(activation.variant.contents.blob.pBlobData,
+                         ctypes.addressof(activation.params_pointer.contents))
+        self.assertEqual(bytes(activation.iid_pointer.contents), bytes(GUID(_IID_IAudioClient)))
         activation.finish()  # completes late, then lets go
         self.assertEqual(activation.remaining, 0)
         self.assertFalse(activation.lifetime.alive())
@@ -2044,7 +2068,7 @@ class TestNativeCapture(unittest.TestCase):
                 self.assertIn("0x80070005", capture.process_error or "")
                 self.assertEqual(capture.source, "system" if allowed else None)
             self.assertEqual(fixture.creates, int(allowed))
-            self.assertFalse(activation.lifetime.alive())
+            self.assertTrue(_wait_for(lambda: not activation.lifetime.alive()))
 
     def test_apartment_failure_never_changes_source(self) -> None:
         fixture = _Fixture(init_hr=_E_ACCESSDENIED)
