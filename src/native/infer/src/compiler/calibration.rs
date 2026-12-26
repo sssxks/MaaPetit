@@ -3,6 +3,7 @@
 use super::reference::{Activation, Reference};
 use crate::op::Op;
 use crate::{Model, Session};
+
 use anyhow::{Result, ensure};
 
 #[derive(Default, Clone, Copy)]
@@ -82,7 +83,18 @@ pub struct Calibrator {
 }
 impl Calibrator {
     pub fn new(onnx: &[u8]) -> Result<Self> {
+        Ok(Self::from_model(super::lower::reference(&super::graph(
+            onnx,
+        )?)?))
+    }
+
+    /// Build the moving-scan variant of the repository's fish detector.
+    pub fn fish_search(onnx: &[u8]) -> Result<Self> {
         let reference = super::lower::reference(&super::graph(onnx)?)?;
+        Ok(Self::from_model(super::search::crop(reference)?))
+    }
+
+    fn from_model(reference: Model) -> Self {
         let ranges = vec![Range::default(); reference.steps()];
         let mut tails: Vec<_> = (0..reference.steps()).map(|_| None).collect();
         for s in &reference.steps {
@@ -92,12 +104,12 @@ impl Calibrator {
                 tails[s.inputs[0]] = Some(Histogram::new());
             }
         }
-        Ok(Self {
+        Self {
             tails,
             session: Session::new(reference),
             ranges,
             samples: 0,
-        })
+        }
     }
     pub fn model(&self) -> &Model {
         self.session.model()

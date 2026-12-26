@@ -7,6 +7,7 @@ mod optimize;
 mod params;
 mod quantize;
 mod reference;
+mod search;
 pub(crate) use reference::Reference;
 
 /// Compile a static, channels-last INT8 graph into a portable execution plan.

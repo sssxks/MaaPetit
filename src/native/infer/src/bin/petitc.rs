@@ -5,8 +5,7 @@ use petit_infer::{Calibrator, Model};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-fn quantize(onnx: &[u8], file: &Path) -> Result<Model> {
-    let mut c = Calibrator::new(onnx)?;
+fn quantize(mut c: Calibrator, file: &Path) -> Result<Model> {
     let mut data = std::fs::File::open(file)?;
     let mut frame = vec![0f32; c.model().input_shape().iter().product()];
     let bytes = bytemuck::cast_slice_mut(&mut frame);
@@ -44,9 +43,16 @@ fn main() -> Result<()> {
             return Ok(());
         }
         ("build", [_, input, out]) => (petit_infer::compile(&std::fs::read(input)?)?, out),
-        ("quantize", [_, input, data, out]) => (quantize(&std::fs::read(input)?, data)?, out),
+        ("quantize", [_, input, data, out]) => (
+            quantize(Calibrator::new(&std::fs::read(input)?)?, data)?,
+            out,
+        ),
+        ("quantize-search", [_, input, data, out]) => (
+            quantize(Calibrator::fish_search(&std::fs::read(input)?)?, data)?,
+            out,
+        ),
         _ => bail!(
-            "usage: petitc inspect MODEL.onnx ... | petitc build MODEL.onnx OUTPUT.petit [--fused-resize] | petitc quantize MODEL.onnx CALIBRATION.f32 OUTPUT.petit [--fused-resize]"
+            "usage: petitc inspect MODEL.onnx ... | petitc build MODEL.onnx OUTPUT.petit [--fused-resize] | petitc quantize[-search] MODEL.onnx CALIBRATION.f32 OUTPUT.petit [--fused-resize]"
         ),
     };
     if fused_resize {

@@ -4,7 +4,12 @@ use std::io::{self, Read, Write};
 
 fn main() -> Result<()> {
     let path = std::env::args_os().nth(1).context("expected model")?;
-    let mut c = Calibrator::new(&std::fs::read(path)?)?;
+    let data = std::fs::read(path)?;
+    let mut c = if std::env::args_os().nth(2).is_some_and(|s| s == "--search") {
+        Calibrator::fish_search(&data)?
+    } else {
+        Calibrator::new(&data)?
+    };
     let mut frame = vec![0f32; c.model().input_shape().iter().product()];
     let mut stdin = io::stdin().lock();
     let mut stdout = io::stdout().lock();
