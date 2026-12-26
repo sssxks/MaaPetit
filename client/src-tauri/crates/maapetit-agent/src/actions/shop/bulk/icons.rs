@@ -96,11 +96,13 @@ impl Default for Candidate {
 pub(super) struct Icons {
     pub cv: Cv,
     icons: [Icon; 3],
+    grid_miss: Option<(Item, Vec<u8>)>,
 }
 impl Icons {
     pub fn load(root: &Path) -> Option<Self> {
         Some(Self {
             cv: Cv::load()?,
+            grid_miss: None,
             icons: [
                 Icon::load(root, Item::Meat)?,
                 Icon::load(root, Item::Egg)?,
@@ -161,8 +163,17 @@ impl Icons {
         }
         // A highlighted border can merge a footer with the background.
         let grid = bounds(77, 72, 1229, 662);
-        let hit = self.score(k, &f.crop(grid), grid[2], &[0.80, 0.90, 1., 1.10, 1.25]);
+        // Rechecks still inspect every footer on a fresh capture. Only skip a
+        // failed full-grid search if every input byte and the target agree.
+        if self.grid_miss.as_ref().is_some_and(|(item, previous)| {
+            *item == k && f.rows(grid).eq(previous.chunks_exact(grid[2] as usize * 3))
+        }) {
+            return None;
+        }
+        let data = f.crop(grid);
+        let hit = self.score(k, &data, grid[2], &[0.80, 0.90, 1., 1.10, 1.25]);
         if hit.score < 0.76 {
+            self.grid_miss = Some((k, data));
             return None;
         }
         let (x, y) = (grid[0] + hit.x, grid[1] + hit.y);

@@ -34,7 +34,7 @@ impl<'a> Pixels<'a> {
             cream: OnceCell::new(),
         }
     }
-    fn rows(&self, [x, y, w, h]: Roi) -> impl Iterator<Item = &'a [u8]> {
+    pub(super) fn rows(&self, [x, y, w, h]: Roi) -> impl Iterator<Item = &'a [u8]> {
         let data = self.data;
         (y..y + h).map(move |row| {
             let start = ((row * W + x) * 3) as usize;
