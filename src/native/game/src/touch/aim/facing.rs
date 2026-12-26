@@ -7,6 +7,7 @@ pub(super) struct Facing {
     last: (u64, Center),
     interrupted: bool,
     confirmed: bool,
+    advancing: u8,
 }
 
 impl Facing {
@@ -33,6 +34,7 @@ impl Facing {
             last: (at, center),
             interrupted: false,
             confirmed: false,
+            advancing: 0,
         };
         if let Some(prior) = previous.filter(|p| p.heading == heading) {
             let dt = at - prior.last.0;
@@ -41,6 +43,9 @@ impl Facing {
             if dt >= 15 && ((!prior.interrupted && dt <= 180) || travel >= 3.) {
                 vote.first = prior.first;
                 vote.confirmed = true;
+                if !prior.interrupted && travel >= 1.5 && travel <= 0.25 * dt as f64 {
+                    vote.advancing = prior.advancing.saturating_add(1);
+                }
             }
         }
         Some(vote)
@@ -53,8 +58,10 @@ impl Facing {
         let (now, [end, _]) = self.last;
         let dt = now.saturating_sub(start);
         let travel = (end - x) * self.direction();
-        // Reject the same impossible opening speeds as the tracker.
-        if !(95..=300).contains(&dt) || travel < 6. || travel > 0.25 * dt as f64 {
+        // At 30 Hz, three consecutive sightings can span only two frames.
+        // Shorten the baseline only if both steps confirm forward motion.
+        let minimum = if self.advancing >= 2 { 60 } else { 95 };
+        if !(minimum..=300).contains(&dt) || travel < 6. || travel > 0.25 * dt as f64 {
             return 0.;
         }
         // Aim into the first half of the flight. Keep the prediction
@@ -75,6 +82,32 @@ impl Facing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn three_consistent_sightings_can_justify_leading_within_the_first_90_ms() {
+        let advance = |steps: &[(u64, f64)]| {
+            steps
+                .iter()
+                .fold(None, |prior, &(at, x)| {
+                    Facing::observe(
+                        prior,
+                        at,
+                        &AimFrame {
+                            fish: &[[x, 230.]],
+                            heading: Some(Heading::Left),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .unwrap()
+                .opening_lead(56)
+        };
+        // A leftward fish covered 8 px before the first visible miss.
+        assert_eq!(advance(&[(276, 673.5), (304, 669.5), (366, 665.5)]), 32.);
+        assert_eq!(advance(&[(276, 673.5), (366, 665.5)]), 0.);
+        assert_eq!(advance(&[(276, 673.5), (304, 674.), (366, 665.5)]), 0.);
+        assert_eq!(advance(&[(276, 673.5), (304, 671.), (332, 667.)]), 0.);
+    }
 
     #[test]
     fn keep_a_vote_only_over_a_short_gap_and_matching_travel() {
