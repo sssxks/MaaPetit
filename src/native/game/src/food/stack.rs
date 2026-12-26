@@ -202,9 +202,6 @@ impl<'a> FoodShop<'a> {
             .wait(660, |f| f.shop() && f.selected(slot) && f.details())?
         {
             let f = view(&self.screen.frame);
-            if target.is_none() && f.shop() && f.empty() && !f.selected(slot) {
-                return Ok(None);
-            }
             if f.shop() && f.selected(slot) {
                 self.screen.remove(slot)?
             }

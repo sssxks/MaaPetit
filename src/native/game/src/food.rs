@@ -196,7 +196,7 @@ impl FoodShop<'_> {
 
     pub fn run(&mut self, job: FoodJob<'_>) -> Result<FoodInventory> {
         let account = self.account()?;
-        let mut targets = match job {
+        let targets = match job {
             FoodJob::Scan => None,
             FoodJob::Select(plan) | FoodJob::Rehearse(plan) => {
                 if plan.inventory.account != account {
@@ -205,56 +205,11 @@ impl FoodShop<'_> {
                 Some(plan.checks()?)
             }
         };
-        let mut inventory = FoodInventory {
+        let scanned = inventory::scan(self, targets, matches!(job, FoodJob::Select(_)))?;
+        Ok(FoodInventory {
             account,
-            dishes: vec![],
-            skipped: 0,
-        };
-        let retain = matches!(job, FoodJob::Select(_));
-        let mut page = self.first_page()?;
-        let mut offset = 0;
-        let mut overlap = 0;
-        for _ in 0..48 {
-            for (j, slot) in page.0.iter().enumerate().skip(overlap) {
-                let index = offset + j;
-                let target = match &mut targets {
-                    Some(plan) => match plan.remove(&index) {
-                        Some(t) => Some(t),
-                        None => continue,
-                    },
-                    None => None,
-                };
-                self.screen
-                    .device
-                    .progress(index + 1, inventory.dishes.len());
-                let step = self.inspect(index, slot, target.as_ref(), retain);
-                if step.is_err() && targets.is_none() {
-                    self.clear_previous()?;
-                }
-                match step.map_err(|e| format!("第 {} 格，{e}", index + 1))? {
-                    Some(dish) => inventory.dishes.push(dish),
-                    None if target.is_none() => inventory.skipped += 1,
-                    None => return Err(format!("第 {} 格已变化，请重新扫描", index + 1)),
-                }
-                if targets.as_ref().is_some_and(BTreeMap::is_empty) {
-                    return Ok(inventory);
-                }
-            }
-            self.clear_previous()?;
-            let next = self.scroll_grid(false)?;
-            if page.still(&next) {
-                if targets.is_some() {
-                    return Err("未找到全部待核对料理".into());
-                }
-                if !view(&self.screen.frame).clear_list(self.reader) {
-                    return Err("请检查待售列表".into());
-                }
-                return Ok(inventory);
-            }
-            overlap = page.overlap(&next).ok_or("背包翻页无法对齐，请重新扫描")?;
-            offset += page.0.len() - overlap;
-            page = next;
-        }
-        Err("背包翻页未能到达末尾".into())
+            dishes: scanned.dishes,
+            skipped: scanned.skipped,
+        })
     }
 }
