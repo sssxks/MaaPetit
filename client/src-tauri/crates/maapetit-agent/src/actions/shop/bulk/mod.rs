@@ -3,6 +3,8 @@ mod icons;
 mod pixels;
 mod policy;
 mod preview;
+mod reward;
+mod runtime;
 
 type Point = (i32, i32);
 type Roi = [i32; 4];
