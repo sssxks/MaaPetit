@@ -18,6 +18,7 @@ fn main() -> Result<()> {
         stdin.read_exact(&mut bytes[1..])?;
         let out = c.observe(bytemuck::cast_slice(bytes))?;
         stdout.write_all(bytemuck::cast_slice(out))?;
+        stdout.flush()?;
     }
     Ok(())
 }

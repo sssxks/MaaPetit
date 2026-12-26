@@ -14,6 +14,7 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -30,6 +31,7 @@ BIN = NATIVE / "target" / "release"
 EXE = ".exe" if sys.platform == "win32" else ""
 COMPILER = BIN / f"petitc{EXE}"
 RUNNER = BIN / f"petit-run{EXE}"
+REFERENCE = BIN / "examples" / f"calibration{EXE}"
 Tensor = npt.NDArray[np.float32]
 Image = npt.NDArray[np.uint8]
 Box = tuple[int, tuple[float, float, float, float]]
@@ -230,6 +232,19 @@ def results(counts: Counts, case: Case) -> dict[str, object]:
     return result
 
 
+def predict(
+    child: subprocess.Popen[bytes], payload: bytes, shape: tuple[int, ...]
+) -> Tensor:
+    assert child.stdin is not None and child.stdout is not None
+    child.stdin.write(payload)
+    child.stdin.flush()
+    size = int(np.prod(shape)) * 4
+    output = child.stdout.read(size)
+    if len(output) != size:
+        raise RuntimeError(f"Incomplete prediction from {child.args}")
+    return np.frombuffer(output, dtype="<f4").reshape(shape)
+
+
 def verify(
     data: ZipFile, case: Case, paths: list[str], artifact: Path, threads: int
 ) -> dict[str, object]:
@@ -243,30 +258,49 @@ def verify(
     x = baseline.get_inputs()[0].name
     reference = np.zeros((len(case.classes), 3), dtype=np.int64)
     candidate = np.zeros_like(reference)
-    command = [RUNNER, artifact]
+    command: list[Path | str] = [RUNNER, artifact]
     changed = 0
     total = 0
-    with subprocess.Popen(
-        command,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        env={**os.environ, "PETIT_THREADS": str(threads)},
-    ) as child:
-        assert child.stdin is not None and child.stdout is not None
+    # Compare the search detector against the same floating-point crop
+    # as well as the full view. Otherwise lost coverage looks like INT8 drift.
+    cropped = np.zeros_like(reference)
+    crop_changes = 0
+    with ExitStack() as stack:
+
+        def launch(cmd: list[Path | str]) -> subprocess.Popen[bytes]:
+            return stack.enter_context(
+                subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    env={**os.environ, "PETIT_THREADS": str(threads)},
+                )
+            )
+
+        child = launch(command)
+        search = (
+            launch([REFERENCE, MODELS / case.source, "--search"])
+            if artifact.stem == "fish_search"
+            else None
+        )
         for path in paths:
             image = tensor(data, path, case)
             expected = np.asarray(baseline.run(None, {x: image})[0], dtype=np.float32)
-            child.stdin.write(image.tobytes())
-            child.stdin.flush()
-            output = child.stdout.read(expected.nbytes)
-            actual = np.frombuffer(output, dtype="<f4").reshape(expected.shape)
+            payload = image.tobytes()
+            actual = predict(child, payload, expected.shape)
             if not np.isfinite(actual).all() or not np.isfinite(expected).all():
                 raise ValueError(f"Invalid prediction for {path}")
             stem = path.rsplit(".", 1)[0]
             if case.detector:
                 text = data.read(stem.replace("/images/", "/labels/") + ".txt")
                 full_classes = count_boxes(text, expected, reference)
-                changed += count_boxes(text, actual, candidate) != full_classes
+                classes = count_boxes(text, actual, candidate)
+                changed += classes != full_classes
+                if search is not None:
+                    crop = predict(search, payload, expected.shape)
+                    if not np.isfinite(crop).all():
+                        raise ValueError(f"Invalid search prediction for {path}")
+                    crop_changes += count_boxes(text, crop, cropped) != classes
                 total += 1
             else:
                 mask = decode(
@@ -288,9 +322,10 @@ def verify(
                 count_pixels(target, actual, candidate)
                 changed += np.count_nonzero(actual.argmax(1) != expected.argmax(1))
                 total += target.size
-    if child.returncode:
-        raise subprocess.CalledProcessError(child.returncode, command)
-    return {
+    for process in (child, search):
+        if process is not None and process.returncode:
+            raise subprocess.CalledProcessError(process.returncode, process.args)
+    report: dict[str, object] = {
         "frames": len(paths),
         "metric": "class-aware IoU >= 0.5" if case.detector else "per-class IoU",
         "full_onnx": results(reference, case),
@@ -299,6 +334,10 @@ def verify(
         if case.detector
         else changed / total,
     }
+    if search is not None:
+        report["search_float"] = results(cropped, case)
+        report["search_class_count_changes"] = crop_changes
+    return report
 
 
 def main() -> None:
@@ -331,6 +370,11 @@ def main() -> None:
             "--features",
             "compiler",
             "--bins",
+            *(
+                ["--example", "calibration"]
+                if args.verify and "fish_search" in args.models
+                else []
+            ),
             "--target-dir",
             BIN.parent,
         ],
