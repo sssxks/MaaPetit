@@ -1,11 +1,12 @@
 mod fishing;
 mod jump;
+mod sprint;
 
 use maa_framework::{context::Context, custom::ActionArgs};
 use serde::Deserialize;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use super::{input, message};
+use super::{input, key, message, vision::Frame};
 
 #[derive(Deserialize)]
 struct Switch {
@@ -16,18 +17,80 @@ fn enabled(context: &Context, name: &str) -> bool {
     super::key::settings::<Switch>(context, name).is_some_and(|s| s.value)
 }
 
+fn dialogue(frame: &Frame<'_>) -> bool {
+    [
+        ("dialogue/bubble_quote.png", [890, 512, 52, 42], 0.88),
+        ("dialogue/continue_cream.png", [615, 682, 50, 36], 0.72),
+        ("dialogue/continue_gold.png", [615, 682, 50, 36], 0.72),
+        ("dialogue/continue_dots.png", [605, 662, 70, 33], 0.80),
+    ]
+    .into_iter()
+    .any(|(path, roi, t)| frame.find_template(path, roi, t).is_some())
+}
+
+#[derive(Default)]
+struct Walk {
+    consecutive: u8,
+    last: Option<Instant>,
+}
+
+impl Walk {
+    fn ready(&mut self, now: Instant, walking: bool) -> bool {
+        if !walking
+            || self
+                .last
+                .is_none_or(|last| now.duration_since(last) > Duration::from_millis(400))
+        {
+            self.consecutive = 0;
+        }
+        self.last = Some(now);
+        if walking {
+            self.consecutive += 1;
+        }
+        if self.consecutive >= 3 {
+            self.consecutive = 0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 pub(super) fn run(context: &Context, args: &ActionArgs<'_>) -> bool {
-    if !enabled(context, "MaaPetit_Assist_Fishing") {
-        message::write(args.node_name, "未开启提竿辅助。");
+    let fishing = enabled(context, "MaaPetit_Assist_Fishing");
+    let sprint = enabled(context, "MaaPetit_Assist_AutoSprint");
+    let jump = enabled(context, "MaaPetit_Assist_AutoJump");
+    if !fishing && !sprint && !jump {
+        message::write(args.node_name, "未开启支持的辅助功能。");
         return false;
     }
-    let Some(rod) = fishing::Rod::load() else {
-        message::write(args.node_name, "无法读取鱼竿模板。");
-        return false;
+    let rod = if fishing {
+        let Some(rod) = fishing::Rod::load() else {
+            message::notify(context, args.node_name, "无法读取鱼竿模板。");
+            return false;
+        };
+        Some(rod)
+    } else {
+        None
+    };
+    let jump_key = if jump {
+        let Some(binding) = key::resolve(context, "jump") else {
+            message::notify(context, args.node_name, "跳跃键配置无效。");
+            return false;
+        };
+        Some(binding)
+    } else {
+        None
     };
     input::run(context, |session| {
+        let mut latch = jump::Latch::default();
+        let mut walk = Walk::default();
+        let mut sprint_at = Instant::now();
+        let mut jump_at = sprint_at;
         while !session.stopping() {
             let Some((_, window)) = session.foreground() else {
+                walk = Walk::default();
+                latch.observe(None);
                 if !session.wait(Duration::from_millis(300)) {
                     break;
                 }
@@ -40,17 +103,49 @@ pub(super) fn run(context: &Context, args: &ActionArgs<'_>) -> bool {
                 message::notify(
                     context,
                     args.node_name,
-                    "提竿辅助需要 1280×720 的识别画面。",
+                    "常驻辅助需要 1280×720 的识别画面。",
                 );
                 return false;
             }
-            if rod.hooked(&frame) {
-                if let Err(e) = fishing::reel(session, &window, &rod) {
-                    message::notify(context, args.node_name, e);
-                    return false;
+            if let Some(rod) = &rod {
+                if rod.hooked(&frame) && !dialogue(&frame) {
+                    if let Err(e) = fishing::reel(session, &window, rod) {
+                        message::notify(context, args.node_name, e);
+                        return false;
+                    }
+                    walk = Walk::default();
+                    latch.observe(None);
+                    if !session.wait(Duration::from_millis(700)) {
+                        break;
+                    }
+                    continue;
                 }
-                if !session.wait(Duration::from_millis(700)) {
-                    break;
+            }
+            let now = Instant::now();
+            if let Some(key) = jump_key {
+                if now >= jump_at
+                    && latch.observe(Some(jump::prompt(frame.bgr())))
+                    && !dialogue(&frame)
+                {
+                    if !session.press(key, Duration::ZERO) {
+                        return false;
+                    }
+                    latch.pressed();
+                    jump_at = now + Duration::from_millis(550);
+                    walk = Walk::default();
+                    continue;
+                }
+            }
+            if sprint && now >= sprint_at {
+                sprint_at = now + Duration::from_millis(200);
+                if walk.ready(now, sprint::moving() && sprint::walking(frame.bgr()))
+                    && !dialogue(&frame)
+                    && sprint::moving()
+                {
+                    if !session.press(key::Binding::Key(160), Duration::ZERO) {
+                        return false;
+                    }
+                    sprint_at = now + Duration::from_millis(1800);
                 }
             }
             if !session.wait(Duration::from_millis(80)) {
@@ -59,4 +154,26 @@ pub(super) fn run(context: &Context, args: &ActionArgs<'_>) -> bool {
         }
         true
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn sprint_requires_three_fresh_walking_observations() {
+        let mut walk = Walk::default();
+        let start = Instant::now();
+        for (ms, moving) in [
+            (0, true),
+            (200, true),
+            (400, false),
+            (600, true),
+            (800, true),
+            (1600, true),
+            (1800, true),
+        ] {
+            assert!(!walk.ready(start + Duration::from_millis(ms), moving));
+        }
+        assert!(walk.ready(start + Duration::from_millis(2000), true));
+    }
 }
