@@ -122,10 +122,16 @@ pnpm run build:app                                      # release: client/src-ta
 
 | 参数 | 可选值 / 默认值 | 用途 |
 | --- | --- | --- |
-| `-Action` | `Package`（默认）、`Check`、`Runtime`、`Build` | 指定要执行的构建阶段 |
+| `-Action` | `Package`（默认）、`Check`、`Runtime`、`Build`、`Native` | 指定要执行的构建阶段 |
 | `-ClientCache` | 默认空字符串 | `Package` 模式下若指定预编译客户端缓存目录且校验通过，则跳过前端与 Rust 编译直接组装运行包 |
 | `-SaveClientCache` | 默认空字符串 | `Package` 编译成功后将桌面客户端二进制与许可证元数据写入指定缓存目录 |
 | `-PnpmStore` | 默认空字符串 | 覆盖 `pnpm install --store-dir` 路径（相对路径基于仓库根目录解析） |
+
+### 本地试用 Rust Agent（`-Action Native`）
+
+在 Windows x64 上，用 PowerShell 7.2 及以上版本运行 `pwsh -File scripts/build.ps1 -Action Native`。构建使用 Node.js、pnpm 和 Rust，直接按 `uv.lock` 下载并校验 MaaFramework 发行包，提取其中的 DLL 和许可证。构建和运行都无需安装 uv 或 Python。
+
+打开输出目录 `.build/native/<时间戳>/MaaPetit.exe`。每次构建使用独立目录。`scripts/stage-native.ps1` 会运行打包后的 Agent，通过 `--list-actions` 查询实际注册的动作，并保留直接执行这些动作的单节点任务。该目录供本地验证使用，不含完整任务集、安装器或发布签名。修改 Rust 代码并重新编译三个 release 可执行文件后，可单独运行 `pwsh -File scripts/stage-native.ps1` 重新组装目录。
 
 ### 1. 从干净源码完整打包（`-Action Package`）
 

@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('Check', 'Runtime', 'Build', 'Package')]
+    [ValidateSet('Check', 'Runtime', 'Build', 'Package', 'Native')]
     [string]$Action = 'Package',
     [string]$ClientCache = '',
     [string]$SaveClientCache = '',
@@ -21,7 +21,9 @@ function Invoke-BuildStep {
 
 Push-Location -LiteralPath $projectRoot
 try {
-    Invoke-BuildStep 'uv' @('run', '--no-project', 'python', 'scripts/release.py', 'check')
+    if ($Action -ne 'Native') {
+        Invoke-BuildStep 'uv' @('run', '--no-project', 'python', 'scripts/release.py', 'check')
+    }
     if ($Action -eq 'Check') { return }
     if ($Action -eq 'Runtime') {
         Invoke-BuildStep 'uv' @('run', '--no-project', 'python', 'scripts/release.py', 'prepare', '--output', '.build/runtime', '--clean')
@@ -78,9 +80,16 @@ except (OSError, ValueError) as err:
         }
         Invoke-BuildStep 'pnpm' $pnpmInstallArgs
         Invoke-BuildStep 'pnpm' @('build:app')
-        Invoke-BuildStep 'cargo' @('build', '--manifest-path', 'src-tauri/Cargo.toml', '--release', '--locked', '-p', 'maapetit-daemon')
+        $cargoArgs = @('build', '--manifest-path', 'src-tauri/Cargo.toml', '--release', '--locked', '-p', 'maapetit-daemon')
+        if ($Action -eq 'Native') {
+            $cargoArgs += @('-p', 'maapetit-agent')
+        }
+        Invoke-BuildStep 'cargo' $cargoArgs
     } finally {
         Pop-Location
+    }
+    if ($Action -eq 'Native') {
+        & ./scripts/stage-native.ps1
     }
     if ($Action -eq 'Package') {
         $packageArgs = @('run', '--no-project', 'python', 'scripts/release.py', 'package', '--installer', $InstallerMode.ToLowerInvariant())

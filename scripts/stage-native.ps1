@@ -1,0 +1,99 @@
+#Requires -Version 7.2
+# Assemble the local Windows x64 desktop after compiling the three release binaries.
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+
+function Copy-MaaFramework([string]$OutputDir) {
+    # Extract the DLLs directly from the same pinned distribution as the desktop release.
+    $pattern = 'url = "(https://files\.pythonhosted\.org/[^"]+/maafw-([\d.]+)-py3-none-win_amd64\.whl)", hash = "sha256:([a-f0-9]{64})"'
+    $pin = @(Select-String -LiteralPath "$root/uv.lock" -Pattern $pattern)
+    if ($pin.Count -ne 1) { throw 'Expected one MaaFramework Windows x64 wheel in uv.lock' }
+    $url, $version, $digest = $pin[0].Matches[0].Groups[1..3].Value
+    $cache = New-Item -ItemType Directory -Force -Path "$root/.build/downloads"
+    $wheel = Join-Path $cache.FullName (Split-Path -Leaf $url)
+    if (!(Test-Path -LiteralPath $wheel) -or (Get-FileHash -LiteralPath $wheel).Hash -ne $digest) {
+        Invoke-WebRequest -Uri $url -OutFile $wheel
+        if ((Get-FileHash -LiteralPath $wheel).Hash -ne $digest) { throw "SHA-256 mismatch for $wheel" }
+    }
+
+    $libraries = New-Item -ItemType Directory -Path "$OutputDir/maafw"
+    # MaaFramework scans this directory at startup. Leave out the demo plugin.
+    New-Item -ItemType Directory -Path "$OutputDir/maafw/plugins" | Out-Null
+    $files = [ordered]@{}
+    $archive = [IO.Compression.ZipFile]::OpenRead($wheel)
+    try {
+        foreach ($entry in $archive.Entries) {
+            if ($entry.FullName -notmatch '^maa/bin/[\w.-]+\.dll$') { continue }
+            $path = Join-Path $libraries.FullName $entry.Name
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $path)
+            $files[$entry.Name] = @{ size = $entry.Length; sha256 = (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant() }
+        }
+        $license = $archive.GetEntry("maafw-$version.dist-info/licenses/LICENSE.md")
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($license, "$OutputDir/licenses/MaaFramework-LGPL-3.0.md", $true)
+    } finally {
+        $archive.Dispose()
+    }
+    foreach ($dll in 'MaaFramework.dll', 'MaaAgentClient.dll', 'MaaAgentServer.dll', 'MaaWin32ControlUnit.dll') {
+        if (!$files.Contains($dll)) { throw "Missing $dll in $wheel" }
+    }
+    @{ schema_version = 1; maafw_version = $version; files = $files } |
+        ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "$OutputDir/maafw/integrity.json"
+}
+
+$release = Join-Path $root 'client/src-tauri/target/release'
+$stage = (New-Item -ItemType Directory -Path "$root/.build/native/$(Get-Date -Format yyyyMMdd-HHmmss-fff)").FullName
+Copy-Item -LiteralPath "$release/mxu.exe" -Destination "$stage/MaaPetit.exe"
+Copy-Item -LiteralPath "$release/maapetitd.exe", "$release/maapetit-agent.exe" -Destination $stage
+Copy-Item -LiteralPath "$root/LICENSE", "$root/THIRD_PARTY_NOTICES.md", "$root/licenses", "$root/resource" -Destination $stage -Recurse
+Copy-MaaFramework $stage
+
+$interface = Get-Content -LiteralPath "$root/interface.json" -Raw | ConvertFrom-Json -AsHashtable
+$interface.agent = @{ child_exec = './maapetit-agent.exe'; child_args = @() }
+$interface.agent_OS = @('win')
+$interface.controller = @($interface.controller | Where-Object name -EQ 'petit_windows')
+$interface.resource[0].controller = @('petit_windows')
+$interface.auto_update_ui = $false
+$interface.auto_update_maafw = $false
+
+# Verify the staged DLLs and use the actual registrations of this build.
+$previous = $env:MAAFW_BINARY_PATH
+try {
+    $env:MAAFW_BINARY_PATH = "$stage/maafw"
+    $actions = @(& "$stage/maapetit-agent.exe" --list-actions)
+    if ($LASTEXITCODE -ne 0) { throw "Rust Agent registration failed ($LASTEXITCODE)" }
+} finally {
+    $env:MAAFW_BINARY_PATH = $previous
+}
+$nodes = @{}
+foreach ($pipeline in Get-ChildItem -LiteralPath "$stage/resource/pipeline" -Filter '*.json') {
+    $nodes += Get-Content -LiteralPath $pipeline.FullName -Raw | ConvertFrom-Json -AsHashtable
+}
+New-Item -ItemType Directory -Path "$stage/options", "$stage/tasks" | Out-Null
+$imports = @('options/GameKeys.json', 'options/Runtime.json')
+foreach ($file in $imports) {
+    Copy-Item -LiteralPath "$root/$file" -Destination "$stage/$file"
+}
+# The current desktop tasks each dispatch a single action. Leave multi-node tasks
+# out until their complete graph can be checked.
+foreach ($file in $interface.import -like 'tasks/*') {
+    $group = Get-Content -LiteralPath "$root/$file" -Raw | ConvertFrom-Json -AsHashtable
+    if (!$group.task) { continue }
+    $group.task = @($group.task | Where-Object {
+        $node = $nodes[$_.entry]
+        (!$_.controller -or 'petit_windows' -in $_.controller) -and
+            $node.recognition -eq 'DirectHit' -and $node.action -eq 'Custom' -and
+            !$node.next -and !$node.on_error -and $node.custom_action -cin $actions
+    })
+    if (!$group.task) { continue }
+    foreach ($task in $group.task) { $task.controller = @('petit_windows') }
+    $imports += $file
+    $group | ConvertTo-Json -Depth 64 | Set-Content -LiteralPath "$stage/$file"
+    Write-Host "Native tasks: $($group.task.name -join ', ')"
+}
+if (!($imports -like 'tasks/*')) { throw 'No native tasks found' }
+$interface.import = $imports
+$interface | ConvertTo-Json -Depth 32 | Set-Content -LiteralPath "$stage/interface.json"
+$unexpected = Get-ChildItem -LiteralPath $stage -Recurse -Force -File |
+    Where-Object Name -Match '\.(py[wcdo]?|whl)$|^python[\d.]*\.(exe|dll)$'
+if ($unexpected) { throw "Unexpected Python files in native desktop: $unexpected" }
+Write-Host "Native desktop: $stage/MaaPetit.exe"

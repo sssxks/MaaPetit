@@ -130,7 +130,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Action Package
 
 ## Partial Build Actions
 
-`scripts/build.ps1` accepts four `-Action` values plus optional parameters:
+`scripts/build.ps1` accepts five `-Action` values plus optional parameters:
 
 | Command | What It Runs |
 | --- | --- |
@@ -138,6 +138,9 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Action Package
 | `pwsh -NoProfile -File scripts/build.ps1 -Action Runtime` | Prepares and verifies a standalone runtime under `.build/runtime/` (cleaned before rebuild) without compiling the Rust/React client |
 | `pwsh -NoProfile -File scripts/build.ps1 -Action Build` | Compiles `client/dist` and `client/src-tauri/target/release/mxu.exe` without assembling release zip archives |
 | `pwsh -NoProfile -File scripts/build.ps1 -Action Package` | Full client build + runtime assembly + `artifacts/` zip and checksum packaging |
+| `pwsh -NoProfile -File scripts/build.ps1 -Action Native` | Builds a local Windows x64 desktop with the Rust Agent at `.build/native/<timestamp>/MaaPetit.exe` |
+
+The Native build uses PowerShell 7.2+, Node.js, pnpm and Rust. It verifies the MaaFramework distribution against `uv.lock` and extracts native libraries and the license directly. Building and running the desktop requires neither Python nor uv. Each build gets its own folder. The staging script runs the packaged Agent with `--list-actions` and keeps single-node tasks that directly invoke a registered action. This local preview ships without an installer or release signature. After rebuilding the three release binaries, run `pwsh -File scripts/stage-native.ps1` to assemble a new folder.
 
 Optional parameters on `scripts/build.ps1`:
 
