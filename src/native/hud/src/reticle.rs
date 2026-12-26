@@ -115,18 +115,37 @@ fn point(x: f64, y: f64) -> usize {
 }
 
 // Reflect without repeating the border pixel on both passes.
+// Keep the same tap order for each pixel. Accumulating a whole row per
+// tap leaves contiguous, independent lanes for the compiler to vectorize.
 fn blur(src: &[f32], dst: &mut [f32], step: usize, kernel: &[f32; 21]) {
-    let limit = if step == 1 { HALF } else { H / 2 };
-    for (i, out) in dst.iter_mut().enumerate() {
-        let pos = i / step % limit;
-        let base = i - pos * step;
-        let mut sum = 0.0;
-        for (k, &weight) in kernel.iter().enumerate() {
-            let p = (pos + k).abs_diff(10);
-            let p = if p >= limit { 2 * limit - 2 - p } else { p };
-            sum += src[base + p * step] * weight;
+    const PAD: usize = 10;
+    let mut padded = [0.; HALF + 2 * PAD];
+    let rows = src.as_chunks::<HALF>().0;
+    for (y, out) in dst.as_chunks_mut::<HALF>().0.iter_mut().enumerate() {
+        if step == 1 {
+            let line = &rows[y];
+            padded[PAD..PAD + HALF].copy_from_slice(line);
+            for k in 0..PAD {
+                padded[PAD - 1 - k] = line[k + 1];
+                padded[HALF + PAD + k] = line[HALF - 2 - k];
+            }
         }
-        *out = sum;
+        out.fill(0.);
+        for (k, &weight) in kernel.iter().enumerate() {
+            let line = if step == 1 {
+                &padded[k..k + HALF]
+            } else {
+                let p = (y + k).abs_diff(PAD);
+                &rows[if p >= rows.len() {
+                    2 * rows.len() - 2 - p
+                } else {
+                    p
+                }]
+            };
+            for (value, &v) in out.iter_mut().zip(line) {
+                *value += v * weight;
+            }
+        }
     }
 }
 
