@@ -5,6 +5,7 @@ use petit_task::Shore;
 pub(super) struct Approach {
     start: u64,
     last_seen: u64,
+    progress: (u64, f32),
     target: [f32; 2],
     face_since: Option<u64>,
     side: f32,
@@ -21,6 +22,7 @@ impl Approach {
         Self {
             start: now,
             last_seen: now,
+            progress: (now, f32::INFINITY),
             target,
             face_since: None,
             side: 0.,
@@ -53,9 +55,20 @@ impl Approach {
         let along = dx * y - dy * x;
         let depth = dx * x + dy * y;
         let room = 720. * shore.distance - 68.;
-        let forward = (depth - 225.).min(room).clamp(-40., 145.);
+        let mut forward = (depth - 225.).min(room).clamp(-40., 145.);
+        // Ignore a few pixels of box jitter. Give a steadily closing target
+        // extra travel, but do not keep pushing into the same strip of surf.
+        let remaining = along.abs().max(forward);
+        if target.is_some() && remaining + 18. < self.progress.1 {
+            self.progress = (now, remaining);
+        }
+        let stuck = now.saturating_sub(self.progress.0);
+        if stuck >= 300 && along.abs() > 110. && room < 55. {
+            forward = -0.75 * along.abs();
+        }
         if self.face_since.is_none()
-            && now.saturating_sub(self.start) < 1150
+            && now.saturating_sub(self.start) < 2100
+            && stuck < 580
             && (along.abs() > 75. || forward > 38.)
             && self.side * along >= 0.
         {
@@ -104,6 +117,49 @@ mod tests {
             Step::Ready
         ));
     }
+    #[test]
+    fn a_shadow_still_getting_closer_after_a_second_is_worth_the_last_steps() {
+        let mut a = Approach::new(0, point(216.));
+        for (ms, x) in [
+            (0, 216.),
+            (300, 260.),
+            (600, 290.),
+            (900, 315.),
+            (1200, 348.),
+            (1500, 446.),
+        ] {
+            assert!(
+                matches!(a.advance(ms,shore(),[point(x)].into_iter()),Step::Walk([dx,_]) if dx < -100.)
+            );
+        }
+        assert!(matches!(
+            a.advance(1780, shore(), [point(530.)].into_iter()),
+            Step::Walk(_)
+        ));
+        assert!(matches!(
+            a.advance(1920, shore(), [point(590.)].into_iter()),
+            Step::Walk(_)
+        ));
+        assert!(matches!(
+            a.advance(2110, shore(), [point(620.)].into_iter()),
+            Step::Ready
+        ));
+    }
+
+    #[test]
+    fn skirt_a_blocked_bank_then_face_the_fish_without_waiting_for_the_limit() {
+        let mut a = Approach::new(0, point(466.));
+        let shore = Shore {
+            distance: 0.12,
+            ..shore()
+        };
+        let mut step = |now| a.advance(now, shore, [point(466.)].into_iter());
+        assert!(matches!(step(0),Step::Walk([_,y]) if y <= 0.));
+        assert!(matches!(step(340),Step::Walk([_,y]) if y > 100.));
+        assert!(matches!(step(600),Step::Walk([_,y]) if y < -100.));
+        assert!(matches!(step(790), Step::Ready));
+    }
+
     #[test]
     fn do_not_chase_another_school_or_walk_forever_after_a_miss() {
         let mut a = Approach::new(0, point(366.));
