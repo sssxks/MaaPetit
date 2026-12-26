@@ -172,7 +172,225 @@ impl Response {
     }
 }
 
+use crate::flick::{Axis, Observation, axis};
+use petit_game::{
+    FlickTrial, POND_MAX_INTERVAL, POND_MAX_SPEED, PondFrame, PondMotion, PondStep, REST_SECONDS,
+    SWIM_SECONDS, remaining_fraction,
+};
+
+type XY = (f64, f64);
+
+#[pyfunction]
+fn pond_remaining_fraction(ranges: Vec<[f64; 2]>, elapsed: f64, horizon: f64) -> PyResult<f64> {
+    remaining_fraction(&ranges, elapsed, horizon).map_err(error)
+}
+
+#[pyclass(name = "_PondMotion", module = "maapetit._native", subclass)]
+#[derive(Default)]
+struct Motion {
+    inner: PondMotion,
+    // Keep the exact frozen observation for Python identity and subclass access.
+    last: Option<Py<PyAny>>,
+    #[pyo3(get, set)]
+    device: Option<Py<Response>>,
+}
+
+#[pymethods]
+impl Motion {
+    #[new]
+    fn new() -> Self {
+        Self::default()
+    }
+
+    #[getter]
+    fn last(&self, py: Python<'_>) -> Option<Py<PyAny>> {
+        self.last.as_ref().map(|o| o.clone_ref(py))
+    }
+
+    #[setter]
+    fn set_last(&mut self, py: Python<'_>, value: Option<Py<PyAny>>) -> PyResult<()> {
+        self.inner.last = value
+            .as_ref()
+            .map(|o| o.extract::<Observation>(py))
+            .transpose()?
+            .map(Into::into);
+        self.last = value;
+        Ok(())
+    }
+
+    #[getter]
+    fn velocity(&self) -> Option<XY> {
+        self.inner.velocity.map(Into::into)
+    }
+    #[setter]
+    fn set_velocity(&mut self, value: Option<XY>) {
+        self.inner.velocity = value.map(Into::into);
+    }
+    #[getter]
+    fn ahead(&self) -> XY {
+        self.inner.ahead.into()
+    }
+    #[setter]
+    fn set_ahead(&mut self, value: XY) {
+        self.inner.ahead = value.into();
+    }
+    #[getter]
+    fn swimming_s(&self) -> f64 {
+        self.inner.swimming_s
+    }
+    #[setter]
+    fn set_swimming_s(&mut self, value: f64) {
+        self.inner.swimming_s = value;
+    }
+    #[getter]
+    fn resting_s(&self) -> f64 {
+        self.inner.resting_s
+    }
+    #[setter]
+    fn set_resting_s(&mut self, value: f64) {
+        self.inner.resting_s = value;
+    }
+    #[getter]
+    fn first_at(&self) -> Option<f64> {
+        self.inner.first_at
+    }
+    #[setter]
+    fn set_first_at(&mut self, value: Option<f64>) {
+        self.inner.first_at = value;
+    }
+    #[getter]
+    fn first_feedback(&self) -> Option<f64> {
+        self.inner.first_feedback
+    }
+    #[setter]
+    fn set_first_feedback(&mut self, value: Option<f64>) {
+        self.inner.first_feedback = value;
+    }
+    #[getter]
+    fn horizon(&self) -> f64 {
+        self.inner.horizon
+    }
+    #[setter]
+    fn set_horizon(&mut self, value: f64) {
+        self.inner.horizon = value;
+    }
+    #[getter]
+    fn pre_hold_velocity(&self) -> Option<XY> {
+        self.inner.pre_hold_velocity.map(Into::into)
+    }
+    #[setter]
+    fn set_pre_hold_velocity(&mut self, value: Option<XY>) {
+        self.inner.pre_hold_velocity = value.map(Into::into);
+    }
+
+    #[pyo3(signature=(dt,speed,*,opening))]
+    fn forecast_time(
+        &mut self,
+        py: Python<'_>,
+        dt: f64,
+        speed: f64,
+        opening: bool,
+    ) -> PyResult<f64> {
+        let mut device = self
+            .device
+            .as_ref()
+            .map(|d| d.try_borrow_mut(py))
+            .transpose()?;
+        let response = device.as_mut().map(|d| d.timing(py)).transpose()?;
+        self.inner
+            .forecast_time(response, dt, speed, opening)
+            .map_err(error)
+    }
+
+    fn carry(
+        &mut self,
+        py: Python<'_>,
+        velocity: XY,
+        swimming_s: f64,
+        dt: f64,
+        max_lead: f64,
+    ) -> PyResult<()> {
+        let mut device = self
+            .device
+            .as_ref()
+            .map(|d| d.try_borrow_mut(py))
+            .transpose()?;
+        let response = device.as_mut().map(|d| d.timing(py)).transpose()?;
+        self.inner
+            .carry(response, velocity.into(), swimming_s, dt, max_lead)
+            .map_err(error)
+    }
+
+    fn _track(
+        &mut self,
+        py: Python<'_>,
+        obs: Option<Py<PyAny>>,
+        shift: XY,
+    ) -> PyResult<Option<(XY, f64, Option<XY>)>> {
+        let current = obs
+            .as_ref()
+            .map(|o| o.extract::<Observation>(py))
+            .transpose()?
+            .map(Into::into);
+        let step = self.inner.track(current, shift.into());
+        self.last = if self.inner.last.is_some() { obs } else { None };
+        Ok(step.map(|s| (s.origin.into(), s.dt, s.patrol_velocity.map(Into::into))))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn _advance(
+        &mut self,
+        py: Python<'_>,
+        frozen: [Axis; 2],
+        uncertain: [bool; 2],
+        size: XY,
+        pending_at: Option<f64>,
+        origin: XY,
+        current: XY,
+        dt: f64,
+        min_speed: f64,
+        max_lead: f64,
+        patrol_velocity: Option<XY>,
+        opening: bool,
+    ) -> PyResult<()> {
+        let trial = FlickTrial {
+            frozen: frozen.map(axis),
+            uncertain,
+            ..Default::default()
+        };
+        let mut device = self
+            .device
+            .as_ref()
+            .map(|d| d.try_borrow_mut(py))
+            .transpose()?;
+        let response = device.as_mut().map(|d| d.timing(py)).transpose()?;
+        let frame = PondFrame {
+            trial: &trial,
+            device: response,
+            pending_at,
+            size: size.into(),
+            min_speed,
+            max_lead,
+        };
+        let step = PondStep {
+            origin: origin.into(),
+            current: current.into(),
+            dt,
+            patrol_velocity: patrol_velocity.map(Into::into),
+            opening,
+        };
+        self.inner.advance(&frame, step).map_err(error)
+    }
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Response>()?;
+    m.add_class::<Motion>()?;
+    m.add_function(wrap_pyfunction!(pond_remaining_fraction, m)?)?;
+    m.add("POND_MAX_SPEED", POND_MAX_SPEED)?;
+    m.add("POND_MAX_INTERVAL", POND_MAX_INTERVAL)?;
+    let ranges = |[a, b, c]: [[f64; 2]; 3]| (XY::from(a), XY::from(b), XY::from(c));
+    m.add("SWIM_SECONDS", ranges(SWIM_SECONDS))?;
+    m.add("REST_SECONDS", ranges(REST_SECONDS))?;
     Ok(())
 }

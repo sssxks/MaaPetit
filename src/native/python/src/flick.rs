@@ -9,14 +9,14 @@ use pyo3::{
     prelude::*,
 };
 
-type Axis = (f64, f64, f64, f64, f64, f64, f64, u64, f64);
+pub(super) type Axis = (f64, f64, f64, f64, f64, f64, f64, u64, f64);
 type Detector = (Vec<(f64, f64, i64)>, Option<Axis>);
 type Sample = (i64, f64, f64, f64, f64, bool, f64, f64);
 type Weighted = (Sample, Option<f64>);
 type Report = (&'static str, f64, f64, Option<Axis>, Detector);
 type Measurement = (Sample, f64, bool, bool);
 
-fn axis(
+pub(super) fn axis(
     (weight, weight_sq, az, azz, b, bz, residual_scale, accepted_casts, x_second): Axis,
 ) -> FlickAxis {
     FlickAxis {
@@ -253,7 +253,7 @@ fn flick_perspective(
 }
 
 #[derive(FromPyObject)]
-struct Observation {
+pub(super) struct Observation {
     frame_id: i64,
     captured_at: f64,
     track_epoch: i64,

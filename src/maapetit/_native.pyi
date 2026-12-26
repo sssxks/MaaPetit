@@ -361,6 +361,22 @@ class PondResponse:
     def command(self, x: float, y: float, gx: float, gy: float, budget: int) -> _Point | None: ...
 
 _FlickAxis = tuple[float, float, float, float, float, float, float, int, float]
+POND_MAX_SPEED: float
+POND_MAX_INTERVAL: float
+SWIM_SECONDS: tuple[_Vector, ...]
+REST_SECONDS: tuple[_Vector, ...]
+
+def pond_remaining_fraction(ranges: tuple[_Vector, ...], elapsed: float, horizon: float) -> float: ...
+
+class _PondMotion:
+    def forecast_time(self, dt: float, speed: float, *, opening: bool) -> float: ...
+    def carry(self, velocity: _Vector, swimming_s: float, dt: float, max_lead: float) -> None: ...
+    def _track(self, obs: _Observation | None, shift: _Vector) -> tuple[_Vector, float, _Vector | None] | None: ...
+    def _advance(self, frozen: tuple[_FlickAxis, _FlickAxis], uncertain: tuple[bool, ...],
+                 size: _Vector, pending_at: float | None, origin: _Vector, current: _Vector,
+                 dt: float, min_speed: float, max_lead: float, patrol_velocity: _Vector | None,
+                 opening: bool) -> None: ...
+
 _FlickDetector = tuple[list[tuple[float, float, int]], _FlickAxis | None]
 _FlickSample = tuple[int, float, float, float, float, bool, float, float]
 _WeightedSample = tuple[_FlickSample, float | None]

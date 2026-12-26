@@ -185,42 +185,17 @@ class FlickModel:
         return reports
 
 
-# Approximate ranges for ordinary river paths (distance / speed) and pauses.
-# No size classifier: give each profile the same prior, not a fixed cycle.
-_SWIM_SECONDS = ((0.8 / 0.50, 1.0 / 0.33), (0.8 / 0.40, 1.0 / 0.20), (2 / 0.30, 4 / 0.30))
-_REST_SECONDS = ((2.0, 4.0), (3.0, 6.0), (2.0, 3.0))
-POND_MAX_SPEED = 220.0
-POND_MAX_INTERVAL = 0.60
-
-
-def _remaining_fraction(ranges: tuple[XY, ...], elapsed: float, horizon: float) -> float:
-    """Mean fraction of the next interval still in this state, given survival so far.
-
-    Approximate durations as uniform within each range. Elapsed time is only
-    the observed part of a run, so this is a prior, never a forced transition.
-    """
-    mass = travel = 0.0
-    for low, high in ranges:
-        start = max(low, elapsed)
-        if start >= high:
-            continue
-        weight = (high - start) / (high - low)
-        mass += weight
-        # Integrate min(1, (duration - elapsed) / horizon) over surviving durations.
-        end = min(high, max(start, elapsed + horizon))
-        travel += (high - end + (end - start) * ((start + end) / 2 - elapsed) / horizon) / (high - low)
-    if not mass:
-        # A longer uninterrupted swim disproves the assumed single leg.
-        # Trust the measured velocity again. An overdue pause still needs
-        # an observed restart before we can use its direction.
-        return 1.0 if ranges == _SWIM_SECONDS else 0.0
-    return min(1.0, max(0.0, travel / mass))
+_SWIM_SECONDS = _native.SWIM_SECONDS
+_REST_SECONDS = _native.REST_SECONDS
+POND_MAX_SPEED = _native.POND_MAX_SPEED
+POND_MAX_INTERVAL = _native.POND_MAX_INTERVAL
+_remaining_fraction = _native.pond_remaining_fraction
 
 
 @dataclass
-class PondMotion:
-    """One aiming sequence. Track measured fish positions, never the commanded intercept."""
-
+class _PondFields:
+    # Keep the dataclass constructor, repr and replace(). Native descriptors
+    # on PondMotion store these fields directly in the tracking state.
     last: FlickObservation | None = None
     velocity: XY | None = None
     ahead: XY = (0.0, 0.0)
@@ -232,107 +207,33 @@ class PondMotion:
     horizon: float = 0.0
     pre_hold_velocity: XY | None = None
 
-    def forecast_time(self, dt: float, speed: float, *, opening: bool) -> float:
-        # Reserve at most the measured lock radius for the movement after
-        # release. Slow fish also cannot travel beyond the remaining swim.
-        base = self.device.delay(dt) if opening and self.device else dt
-        margin = self.device.margin() if self.device and speed else 0.0
-        span = base + min(base, margin / speed) if speed else base
-        self.horizon = span * _remaining_fraction(_SWIM_SECONDS, self.swimming_s, span)
-        return self.horizon
 
-    def carry(self, velocity: XY, swimming_s: float, dt: float, max_lead: float) -> None:
-        """A single pre-zoom speed is evidence for this push only, never a new measurement."""
-        self.swimming_s = swimming_s + dt
-        speed = math.hypot(*velocity)
-        if not speed:
-            self.ahead = (0.0, 0.0)
-            return
-        self.pre_hold_velocity = velocity
-        horizon = min(self.forecast_time(dt, speed, opening=True), max_lead / speed)
-        self.ahead = velocity[0] * horizon, velocity[1] * horizon
+class PondMotion(_native._PondMotion, _PondFields):
+    """One aiming sequence. Track measured fish positions, never the commanded intercept."""
+
+    def __new__(cls, *args: object, **kwargs: object):
+        return super().__new__(cls)
 
     def observe(
         self, trial: FlickTrial, obs: FlickObservation | None, shift: XY, *, min_speed: float, max_lead: float,
     ) -> None:
-        prev = self.last
-        initial_velocity, self.pre_hold_velocity = self.pre_hold_velocity, None
-        self.last = None
-        self.ahead = (0.0, 0.0)
-        if obs is not None and obs.association_valid and obs.reticle_state in ("hit", "miss"):
-            self.last = obs
-            if prev is not None and prev.track_epoch == obs.track_epoch and prev.frame_id + 1 == obs.frame_id:
-                origin = prev.fish_xy[0] + shift[0], prev.fish_xy[1] + shift[1]
-                self.advance(trial, origin, obs.fish_xy, obs.captured_at - prev.captured_at,
-                             min_speed=min_speed, max_lead=max_lead, patrol_velocity=initial_velocity)
-                return
-        self.velocity = None
-        self.swimming_s = self.resting_s = 0.0
+        if obs is not None and obs.reticle_state not in ("hit", "miss"):
+            obs = None
+        step = self._track(obs, shift)
+        if step is not None and obs is not None:
+            # ReleaseMotion overrides advance to apply its water-mask limit.
+            origin, dt, initial_velocity = step
+            self.advance(trial, origin, obs.fish_xy, dt, min_speed=min_speed, max_lead=max_lead,
+                         patrol_velocity=initial_velocity)
 
     def advance(
         self, trial: FlickTrial, origin: XY, current: XY, dt: float, *,
         min_speed: float, max_lead: float, patrol_velocity: XY | None = None, opening: bool = False,
     ) -> None:
-        """Measure a displacement after projecting the old point into the current camera."""
-        old_v, self.velocity = self.velocity, None
-        self.ahead = (0.0, 0.0)
-        x0, y0 = origin
-        x, y = current
-        dx, dy = x - x0, y - y0
-        limit = POND_MAX_INTERVAL
-        if self.device and trial.pending and trial.pending.before.captured_at == self.first_at:
-            # A single uninterrupted first push includes command splitting
-            # and camera settling. It is not a gap in the patrol track.
-            limit = max(limit, 2 * self.device.delay(POND_MAX_INTERVAL))
-        if not 0.04 <= dt <= limit or math.hypot(dx, dy) > POND_MAX_SPEED * dt:
-            self.swimming_s = self.resting_s = 0.0
-            return
-        if math.hypot(dx, dy) < min_speed * dt:
-            self.resting_s += dt
-            self.swimming_s = 0.0
-            return
-
-        # Invert the same midpoint response used to plan a flick. Express local
-        # displacement in centre-screen pixels, not absolute world coordinates.
-        # Device sensitivity cancels in the ratio. Cold axes use identity.
         ax, ay = trial.frozen
-        z = plan_z(y0, y, trial.frame_h)
-        use_y = not trial.uncertain[1] and ay.confidence(z) > 0
-        coupling = ax.coupling if use_y and ax.confidence(0) and not trial.uncertain[0] else 0.0
-        shear = coupling * ((x0 + x) / (2 * trial.frame_w) - 0.5)
-        center = ay.predict(0)[0] if use_y else 1.0
-        vx = (dx - shear * dy) / dt
-        vertical = center / ay.predict(z)[0] if use_y else 1.0
-        vy = dy / dt * vertical
-        if patrol_velocity is not None:
-            px, py = patrol_velocity
-            old_v = px - shear * py, py * vertical
-        self.velocity = (vx, vy)
-        # With just one displacement the midpoint minimizes worst-case error
-        # between stopping now and swimming for one more observation interval.
-        # Then keep only the speed supported by both intervals along the new
-        # heading. A reversal cancels lead immediately.
-        if old_v is None:
-            # Never invent a heading while stopped. Once actual movement is
-            # seen, a long preceding pause makes a restart more plausible.
-            fraction = 1.0 - 0.5 * _remaining_fraction(_REST_SECONDS, self.resting_s, dt)
-        else:
-            fraction = min(1.0, max(0.0, (old_v[0] * vx + old_v[1] * vy) / (vx * vx + vy * vy)))
-        self.swimming_s = self.swimming_s + dt if fraction else dt
-        self.resting_s = 0.0
-        horizon = fraction * self.forecast_time(dt, math.hypot(dx, dy) / dt, opening=opening)
-        ly = vy * horizon
-        if use_y:
-            ly *= ay.predict(plan_z(y, y + ly, trial.frame_h))[0] / center
-        # Solve lx = vx*t + coupling*((x + lx/2)/width - .5)*ly.
-        denom = 1 - coupling * ly / (2 * trial.frame_w)
-        if denom <= 0:
-            return
-        lx = (vx * horizon + coupling * (x / trial.frame_w - 0.5) * ly) / denom
-        length = math.hypot(lx, ly)
-        if length > 0 and math.isfinite(length):
-            scale = min(1.0, max_lead / length)
-            self.ahead = lx * scale, ly * scale
+        self._advance((ax._state(), ay._state()), trial.uncertain, (trial.frame_w, trial.frame_h),
+                      trial.pending.before.captured_at if trial.pending else None,
+                      origin, current, dt, min_speed, max_lead, patrol_velocity, opening)
 
 
 @dataclass
