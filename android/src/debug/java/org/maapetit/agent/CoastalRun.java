@@ -334,6 +334,7 @@ public final class CoastalRun extends Instrumentation {
             }
             if (scene != null && !scene.fish().isEmpty()) flags |= CoastalCore.FISH;
             if (scene != null && CoastalCore.aligned(scene)) flags |= CoastalCore.HIT;
+            if (scene != null && scene.reticle() != null) flags |= CoastalCore.RETICLE;
             var input = task.frame(game, flags, scan != null ? scan.core().pixels() : null, map, scene);
             if (scan != null) {
                 long end = SystemClock.elapsedRealtimeNanos();
@@ -355,6 +356,10 @@ public final class CoastalRun extends Instrumentation {
                             " queuedMs=" + (begin-scan.read())/1_000_000 +
                             " prefetched=" + scan.prefetched() + " fast=" + fast + task.motion(input));
                 }
+            }
+            if (timings && request == NativeRun.Request.AIM) {
+                report("aimUs=" + (SystemClock.elapsedRealtimeNanos() - begin) / 1000
+                        + " heldMs=" + (game.held() ? game.now() - game.changedAt() : 0));
             }
             if (trace != null) {
                 trace.sample(game.now() - start, request, input, flags, task,

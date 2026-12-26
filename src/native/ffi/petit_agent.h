@@ -8,8 +8,8 @@ extern "C" {
 /* One 1280x576 tightly packed BGRA frame. Returns flags or -1 on error. */
 enum petit_coastal_flag {
     PETIT_READY = 1, PETIT_BITE = 2, PETIT_REEL = 4, PETIT_RED = 8, PETIT_LINE_OUT = 64,
-    /* Add these two flags from the host's model inference before stepping. */
-    PETIT_FISH = 16, PETIT_HIT = 32
+    /* Add these flags from the host's model inference before stepping. */
+    PETIT_FISH = 16, PETIT_HIT = 32, PETIT_RETICLE = 128
 };
 /* Solid reticle near a fish or occluded target. Supply count pairs of model coordinates. */
 int32_t maapetit_coastal_aligned_v1(double rx, double ry, const double *fish, uint32_t count);

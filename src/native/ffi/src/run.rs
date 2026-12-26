@@ -190,7 +190,7 @@ pub unsafe extern "C" fn maapetit_run_frame_v1(
     count: u32,
     out: *mut i32,
 ) -> i32 {
-    if p.is_null() || out.is_null() || flags > 127 || held > 1 {
+    if p.is_null() || out.is_null() || flags > 255 || held > 1 {
         return -1;
     }
     // SAFETY: caller grants exclusive access to a live handle.
@@ -221,7 +221,7 @@ pub unsafe extern "C" fn maapetit_run_frame_v1(
             };
             s.scan(now, ready, image, map, fish)
         }
-        Request::Aim | Request::Bite | Request::Reel => s.task.frame(
+        Request::Aim | Request::Bite | Request::Reel => s.frame(
             now,
             CastObservation {
                 ready,
@@ -234,6 +234,7 @@ pub unsafe extern "C" fn maapetit_run_frame_v1(
             },
             held != 0,
             since,
+            flags & 128 != 0,
         ),
         _ => None,
     };

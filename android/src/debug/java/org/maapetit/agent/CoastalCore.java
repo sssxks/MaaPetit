@@ -21,7 +21,7 @@ final class CoastalCore {
         void maapetit_reticle_free_v1(Pointer detector);
     }
 
-    static final int READY = 1, BITE = 2, REEL = 4, RED = 8, FISH = 16, HIT = 32;
+    static final int READY = 1, BITE = 2, REEL = 4, RED = 8, FISH = 16, HIT = 32, RETICLE = 128;
     private static final Agent AGENT = Native.load("petit_agent", Agent.class);
     private final int[] pixels = new int[1280 * 576];
     int[] pixels() { return pixels; }

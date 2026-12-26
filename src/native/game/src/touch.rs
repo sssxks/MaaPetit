@@ -1,12 +1,13 @@
 //! Game-specific coordinates and timing for the touch layout.
 use petit_hud::{Gesture, Terrain};
-use petit_task::{Command, Gear, PierEdge, Run, Scan, Shore};
+use petit_task::{CastObservation, Command, Gear, PierEdge, Request, Run, Scan, Shore};
 
 pub struct Session {
     pub task: Run,
     terrain: Terrain,
     walk_start: Option<(u64, Option<f32>)>,
     stick: Option<[i32; 2]>,
+    press: Option<u64>,
     continuous: bool,
 }
 
@@ -19,6 +20,7 @@ impl Session {
             terrain: Terrain::default(),
             walk_start: None,
             stick: None,
+            press: None,
             continuous: false,
         }
     }
@@ -52,7 +54,41 @@ impl Session {
             };
         }
         self.stick = None;
-        input(command)
+        match command {
+            // Start looking as the hold animation opens. Ignore frames
+            // before the first reticle instead of spending aim corrections.
+            Command::Aim if self.continuous => Input::Aim(180),
+            Command::Adjust if self.continuous => Input::Adjust(60),
+            _ => input(command),
+        }
+    }
+
+    pub fn frame(
+        &mut self,
+        now: u64,
+        observation: CastObservation,
+        held: bool,
+        since_input: u64,
+        reticle: bool,
+    ) -> Option<Command> {
+        if self.continuous
+            && self.task.request() == Request::Aim
+            && held
+            && !reticle
+            && !observation.hit
+            && self
+                .press
+                .is_some_and(|start| now.saturating_sub(start) < 1500)
+        {
+            return Some(Command::Wait);
+        }
+        let command = self.task.frame(now, observation, held, since_input)?;
+        match command {
+            Command::Aim => self.press = Some(now),
+            Command::Adjust | Command::Release | Command::Stop => self.press = None,
+            _ => {}
+        }
+        Some(command)
     }
 
     pub fn scan(
@@ -166,6 +202,33 @@ pub fn input(command: Command) -> Input {
 mod tests {
     use super::*;
     use petit_task::Mode;
+
+    #[test]
+    fn animation_frames_cannot_use_up_the_aim_budget() {
+        let mut s = Session::continuous(Run::new(Mode::Single, 0));
+        let initial = CastObservation {
+            ready: true,
+            fish: true,
+            ..Default::default()
+        };
+        assert_eq!(s.frame(0, initial, false, 0, false), Some(Command::Aim));
+        for t in (180..900).step_by(40) {
+            assert_eq!(
+                s.frame(t, CastObservation::default(), true, t, false),
+                Some(Command::Wait)
+            );
+        }
+        assert_eq!(
+            s.frame(920, CastObservation::default(), true, 920, true),
+            Some(Command::Adjust)
+        );
+        let hit = CastObservation {
+            hit: true,
+            ..Default::default()
+        };
+        assert_eq!(s.frame(1020, hit, true, 100, true), Some(Command::Release));
+        assert_eq!(s.task.request(), Request::Bite);
+    }
 
     #[test]
     fn a_receding_shore_shows_progress_on_featureless_sand() {
