@@ -92,6 +92,13 @@ fn button(frame: &impl Screen, area: Roi, label: &str) -> Result<Option<Point>> 
         .map(|h| center(h.rect)))
 }
 
+fn inline_error(frame: &impl Screen) -> bool {
+    colors(frame, ERROR)
+        .filter(|&[h, s, v]| !(16..165).contains(&h) && s >= 100 && v >= 140)
+        .nth(299)
+        .is_some()
+}
+
 pub(super) fn submit<U: Ui>(
     ui: &U,
     code: &str,
@@ -110,6 +117,12 @@ pub(super) fn submit<U: Ui>(
         let frame = ui.capture()?;
         if !modal(&frame)? {
             return Err("兑换码界面已变化，未提交");
+        }
+        // The previous response can outlive the clear button. Never attribute
+        // it to a new submission, even when the cooldown has already expired.
+        if inline_error(&frame) {
+            wait(ui)?;
+            continue;
         }
         if let Some(point) = button(&frame, SUBMIT, "兑换")? {
             if !verify(frame.pixels(), code) {
@@ -195,11 +208,7 @@ pub(super) fn outcome(ui: &impl Ui) -> Result<(RedeemOutcome, Option<Point>)> {
                 .map(|v| (v, Some(confirm)))
                 .ok_or("兑换结果待核对，保留兑换码以便重试");
         }
-        let red = colors(&frame, ERROR)
-            .filter(|&[h, s, v]| !(16..165).contains(&h) && s >= 100 && v >= 140)
-            .take(300)
-            .count();
-        if red == 300 && modal(&frame)? {
+        if inline_error(&frame) && modal(&frame)? {
             let text = frame
                 .masked_read(INPUT, ERROR)?
                 .iter()

@@ -1,4 +1,6 @@
 mod local;
+#[cfg(test)]
+mod replay;
 mod workflow;
 
 use super::{local_ocr::Reader, message, ActionArgs, Context, Result, Session, Ui};

@@ -8,9 +8,12 @@ use std::{cell::Cell, sync::LazyLock};
 
 type Label = (&'static str, i32, i32);
 #[derive(Clone, Copy)]
-struct Snapshot(&'static [Label], Option<&'static LazyLock<Vec<u8>>>);
+pub(super) struct Snapshot(
+    pub(super) &'static [Label],
+    pub(super) Option<&'static LazyLock<Vec<u8>>>,
+);
 impl Snapshot {
-    const fn text(labels: &'static [Label]) -> Self {
+    pub(super) const fn text(labels: &'static [Label]) -> Self {
         Self(labels, None)
     }
 }
@@ -61,20 +64,20 @@ impl Screen for Snapshot {
     }
 }
 
-struct Replay {
+pub(super) struct Replay {
     steps: Vec<(Snapshot, Command)>,
     index: Cell<usize>,
     last: Snapshot,
 }
 impl Replay {
-    fn new(steps: &[(Snapshot, Command)], last: Snapshot) -> Self {
+    pub(super) fn new(steps: &[(Snapshot, Command)], last: Snapshot) -> Self {
         Self {
             steps: steps.to_vec(),
             index: Cell::new(0),
             last,
         }
     }
-    fn complete(&self) {
+    pub(super) fn complete(&self) {
         assert_eq!(self.index.get(), self.steps.len());
     }
 }
