@@ -128,7 +128,14 @@ impl Aim {
             if let &[[x, _]] = fish {
                 if let Some((t, old)) = self.opening {
                     let elapsed = at.saturating_sub(t);
-                    if (40..=300).contains(&elapsed) {
+                    // Keep the baseline across sub-40 ms frames, otherwise
+                    // a steady 30 Hz stream never yields a velocity sample.
+                    if elapsed < 40 && (x - old).abs() <= 10. {
+                        return true;
+                    }
+                    if !(40..=300).contains(&elapsed) {
+                        self.velocity[0] = 0.;
+                    } else {
                         let speed = (x - old) / elapsed as f64;
                         self.velocity[0] = if speed.abs() <= 0.25 {
                             0.3 * self.velocity[0] + 0.7 * speed
@@ -242,6 +249,30 @@ mod tests {
         };
         assert_eq!(s.frame(0, obs, false, 0, false), Some(Command::Aim));
         s
+    }
+
+    #[test]
+    fn fast_frames_accumulate_motion_before_the_first_drag() {
+        // First cast at Glenn's beach. Preserve displacement when an
+        // extra observation arrives between the two usable samples.
+        let mut aim = Aim::default();
+        for (at, x) in [(1688, 618.5), (1716, 620.), (1740, 622.)] {
+            aim.observe(at, 0, &[[x, 220.]], None, false);
+        }
+        aim.adjust(1740, 30, [50., 0.], 0.);
+        assert!(aim.point[0] > drag_offset(ROD_BUTTON, [50., 0.])[0]);
+    }
+
+    #[test]
+    fn do_not_lead_after_a_gap_or_a_target_switch() {
+        for (at, x) in [(300, 710.), (650, 624.)] {
+            let mut aim = Aim::default();
+            for (t, cx) in [(200, 615.), (270, 620.), (at, x)] {
+                aim.observe(t, 0, &[[cx, 220.]], None, false);
+            }
+            aim.adjust(at, 30, [50., 0.], 0.);
+            assert_eq!(aim.point, drag_offset(ROD_BUTTON, [50., 0.]));
+        }
     }
 
     #[test]
