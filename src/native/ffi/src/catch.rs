@@ -129,6 +129,18 @@ pub unsafe extern "C" fn maapetit_catch_result_v1(reader: *const CatchReader) ->
         .map_or(ptr::null(), |name| name.as_ptr())
 }
 
+/// Borrow an unopposed three-frame result, or null to continue sampling.
+///
+/// # Safety
+/// Pass a live reader with no concurrent mutation. Copy the name before freeing.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_catch_settled_v1(reader: *const CatchReader) -> *const c_char {
+    // SAFETY: caller keeps the reader alive and immutable during this call.
+    unsafe { reader.as_ref() }
+        .and_then(CatchReader::settled)
+        .map_or(ptr::null(), |name| name.as_ptr())
+}
+
 /// # Safety
 /// Pass null or transfer sole ownership of a live reader exactly once.
 #[unsafe(no_mangle)]

@@ -106,6 +106,8 @@ int32_t maapetit_catch_vote_v1(petit_catch_reader *reader, const float *scores,
 int32_t maapetit_catch_recognize_v1(petit_model *session, petit_catch_reader *reader,
     const uint32_t *argb, uint32_t count, uint32_t width);
 const char *maapetit_catch_result_v1(const petit_catch_reader *reader);
+/* Three unopposed votes allow the host to stop collecting live frames. */
+const char *maapetit_catch_settled_v1(const petit_catch_reader *reader);
 void maapetit_catch_free_v1(petit_catch_reader *reader);
 
 /* Coast segmentation uses disjoint buffers and aligned float planes.

@@ -179,6 +179,22 @@ impl Reader {
         Some(&self.species[self.confirmed?].name)
     }
 
+    /// Live capture may finish early after three agreeing frames. Even
+    /// one other species keeps the full sampling window open.
+    pub fn settled(&self) -> Option<&CStr> {
+        let index = self.confirmed?;
+        if self.species[index].votes < 3
+            || self
+                .species
+                .iter()
+                .enumerate()
+                .any(|(i, fish)| i != index && fish.votes > 0)
+        {
+            return None;
+        }
+        self.result()
+    }
+
     pub fn classes(&self) -> usize {
         self.keys.len()
     }
@@ -188,11 +204,9 @@ impl Reader {
     pub fn vote(&mut self, scores: &[f32], crop_width: usize) -> bool {
         if let Some(index) = self.decode(scores, crop_width) {
             let fish = &mut self.species[index];
-            if fish.votes < 2 {
-                fish.votes += 1;
-                if fish.votes == 2 && self.confirmed.replace(index).is_some() {
-                    self.conflict = true;
-                }
+            fish.votes = (fish.votes + 1).min(3);
+            if fish.votes == 2 && self.confirmed.replace(index).is_some() {
+                self.conflict = true;
             }
         }
         self.conflict
@@ -388,8 +402,12 @@ mod tests {
         assert!(!reader.vote(&red, 42));
         assert!(reader.result().is_none());
         assert!(!reader.vote(&red, 42));
+        assert!(reader.result().is_some());
+        assert!(reader.settled().is_none());
         assert!(!reader.vote(&red, 42));
+        assert_eq!(reader.settled().unwrap().to_str().unwrap(), "红鱼");
         assert!(!reader.vote(&pair, 42));
+        assert!(reader.settled().is_none());
         assert_eq!(reader.result().unwrap().to_str().unwrap(), "红鱼");
         assert!(reader.vote(&pair, 42));
         assert!(reader.result().is_none());
@@ -398,5 +416,8 @@ mod tests {
         assert!(reader.result().is_none());
         assert!(!reader.vote(&pair, 42));
         assert_eq!(reader.result().unwrap().to_str().unwrap(), "魚魚");
+        assert!(reader.settled().is_none());
+        assert!(!reader.vote(&pair, 42));
+        assert_eq!(reader.settled().unwrap().to_str().unwrap(), "魚魚");
     }
 }

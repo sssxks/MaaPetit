@@ -9,7 +9,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn crops(path: &Path, mut consume: impl FnMut(usize, &[f32]) -> Result<()>) -> Result<usize> {
+fn crops(
+    path: &Path,
+    mut consume: impl FnMut(usize, usize, &[f32]) -> Result<()>,
+) -> Result<usize> {
     let mut png = image::ImageReader::open(path)?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(TOAST_WIDTH as u32);
@@ -27,7 +30,7 @@ fn crops(path: &Path, mut consume: impl FnMut(usize, &[f32]) -> Result<()>) -> R
     let mut line = Vec::new();
     let mut tensor = Vec::new();
     let mut count = 0;
-    for toast in sheet.as_raw().chunks_exact(90 * width * 3) {
+    for (row_index, toast) in sheet.as_raw().chunks_exact(90 * width * 3).enumerate() {
         for (src, dst) in toast
             .chunks_exact(width * 3)
             .zip(row.as_chunks_mut::<TOAST_WIDTH>().0)
@@ -53,7 +56,7 @@ fn crops(path: &Path, mut consume: impl FnMut(usize, &[f32]) -> Result<()>) -> R
         let w = right - x;
         tensor.resize(3 * 48 * w * 2, 0.);
         ensure!(catch_input(&line, &mut tensor), "invalid toast crop");
-        consume(w, &tensor)?;
+        consume(row_index, w, &tensor)?;
         count += 1;
     }
     Ok(count)
@@ -63,7 +66,7 @@ fn export(files: &[PathBuf]) -> Result<()> {
     let mut output = io::BufWriter::new(io::stdout().lock());
     let mut n = 0;
     for file in files {
-        n += crops(file, |width, tensor| {
+        n += crops(file, |_, width, tensor| {
             output.write_all(&(width as u32 * 2).to_le_bytes())?;
             for value in tensor {
                 output.write_all(&value.to_le_bytes())?;
@@ -89,17 +92,33 @@ fn read(files: &[PathBuf], plan: &Path, names: &Path, keys: &Path) -> Result<()>
     let mut session = Session::new(model);
     for path in files {
         reader.reset();
-        let n = crops(path, |width, data| {
+        // Sheet rows 1..=8 are the reel ring. The remaining rows are
+        // sequential samples after release. Keep voting to catch late conflicts.
+        let mut first_confirmation = None;
+        let mut settled = None;
+        let n = crops(path, |row, width, data| {
             session.set_text_width(width * 2)?;
             session.input_mut().copy_from_slice(data);
             reader.vote(session.run(), width);
+            if reader.result().is_some() {
+                first_confirmation.get_or_insert(row + 1);
+            }
+            if let Some(name) = reader.settled() {
+                settled.get_or_insert((row + 1, name.to_str()?.to_owned()));
+            }
             Ok(())
         })
         .with_context(|| path.display().to_string())?;
         let name = reader.result().map(|s| s.to_str()).transpose()?;
         println!(
             "{}",
-            serde_json::json!({"file":path.file_name().unwrap().to_string_lossy(),"crops":n,"name":name})
+            serde_json::json!({
+                "file": path.file_name().unwrap().to_string_lossy(),
+                "crops": n,
+                "confirmed_row": first_confirmation,
+                "settled": settled,
+                "name": name
+            })
         );
     }
     Ok(())
