@@ -107,13 +107,28 @@ fn distribution(i: usize, steps: &mut [Step], shapes: &[Shape]) {
         return;
     };
     let s = steps[q].inputs[0];
-    // Exporters either put the bins on axis 1 before softmax, or
-    // leave them on axis 2 and move them directly into the last slot.
+    // All supported exports normalize exactly the 16 bins then pack
+    // [1, 4, anchors, 16] for the pointwise projection.
     let r = match steps[s].op {
         Op::Softmax(2) if transpose(&steps[t], &[0, 1, 3, 2]) => steps[s].inputs[0],
         Op::Softmax(1) if transpose(&steps[t], &[0, 2, 3, 1]) => {
             let swap = steps[s].inputs[0];
             if !transpose(&steps[swap], &[0, 2, 1, 3]) {
+                return;
+            }
+            steps[swap].inputs[0]
+        }
+        // Opset 12 flattens the softmax suffix, so the exporter puts
+        // the bins last, then restores NCHW before our NHWC conversion.
+        Op::Transpose(_)
+            if transpose(&steps[t], &[0, 2, 3, 1]) && transpose(&steps[s], &[0, 3, 2, 1]) =>
+        {
+            let norm = steps[s].inputs[0];
+            if !matches!(steps[norm].op, Op::Softmax(3)) {
+                return;
+            }
+            let swap = steps[norm].inputs[0];
+            if !transpose(&steps[swap], &[0, 3, 1, 2]) {
                 return;
             }
             steps[swap].inputs[0]
