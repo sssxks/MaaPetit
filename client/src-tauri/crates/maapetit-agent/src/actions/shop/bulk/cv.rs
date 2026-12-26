@@ -1,0 +1,149 @@
+//! The bundled Maa OpenCV exposes the stable C API. Keep its library alive for
+//! every call and use only contiguous, Rust-owned inputs and outputs.
+use std::{ffi::c_void, mem::MaybeUninit, path::PathBuf};
+use winsafe::{guard::FreeLibraryGuard, HINSTANCE};
+
+#[repr(C)]
+struct Mat {
+    kind: i32,
+    step: i32,
+    refs: *mut i32,
+    header_refs: i32,
+    data: *mut c_void,
+    rows: i32,
+    cols: i32,
+}
+type Init = unsafe extern "C" fn(*mut Mat, i32, i32, i32, *mut c_void, i32) -> *mut Mat;
+type Resize = unsafe extern "C" fn(*const Mat, *mut Mat, i32);
+type Match = unsafe extern "C" fn(*const Mat, *const Mat, *mut Mat, i32);
+type Color = unsafe extern "C" fn(*const Mat, *mut Mat, i32);
+
+pub(super) struct Cv {
+    _library: FreeLibraryGuard,
+    init: Init,
+    resize: Resize,
+    correlate: Match,
+    color: Color,
+}
+
+pub(super) const AREA: i32 = 3;
+pub(super) const LINEAR: i32 = 1;
+pub(super) const NEAREST: i32 = 0;
+
+impl Cv {
+    pub fn load() -> Option<Self> {
+        let dir = std::env::var_os("MAAFW_BINARY_PATH")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| Some(std::env::current_exe().ok()?.with_file_name("maafw")))?;
+        let path = dir.join("opencv_world4_maa.dll").canonicalize().ok()?;
+        let library = HINSTANCE::LoadLibrary(path.to_str()?).ok()?;
+        // SAFETY: signatures are OpenCV 4 core_c.h and imgproc_c.h, cdecl.
+        // These pointers never outlive the owning FreeLibraryGuard.
+        unsafe {
+            Some(Self {
+                init: std::mem::transmute::<*const c_void, Init>(
+                    library.GetProcAddress("cvInitMatHeader").ok()?,
+                ),
+                resize: std::mem::transmute::<*const c_void, Resize>(
+                    library.GetProcAddress("cvResize").ok()?,
+                ),
+                correlate: std::mem::transmute::<*const c_void, Match>(
+                    library.GetProcAddress("cvMatchTemplate").ok()?,
+                ),
+                color: std::mem::transmute::<*const c_void, Color>(
+                    library.GetProcAddress("cvCvtColor").ok()?,
+                ),
+                _library: library,
+            })
+        }
+    }
+
+    // Private headers never escape the synchronous call below. Shared slice
+    // headers are passed only as const inputs. Outputs are fresh allocations.
+    fn header<T>(&self, data: *mut T, len: usize, w: usize, channels: usize, depth: i32) -> Mat {
+        assert!((1..=4096).contains(&w) && matches!(channels, 1 | 3));
+        let h = len / (w * channels);
+        assert!((1..=4096).contains(&h) && len == w * h * channels);
+        let mut m = MaybeUninit::uninit();
+        // SAFETY: the legacy initializer writes a complete header (no pixel
+        // accesses). CV_AUTOSTEP computes a packed stride for this type.
+        unsafe {
+            (self.init)(
+                m.as_mut_ptr(),
+                h as i32,
+                w as i32,
+                depth + 8 * (channels as i32 - 1),
+                data.cast(),
+                i32::MAX,
+            );
+            m.assume_init()
+        }
+    }
+
+    pub fn resize(
+        &self,
+        data: &[u8],
+        width: usize,
+        channels: usize,
+        (w, h): (usize, usize),
+        method: i32,
+    ) -> Vec<u8> {
+        let src = self.header(data.as_ptr().cast_mut(), data.len(), width, channels, 0);
+        let mut out = vec![0; w * h * channels];
+        let mut dst = self.header(out.as_mut_ptr(), out.len(), w, channels, 0);
+        // SAFETY: packed CV_8U matrices with identical channel counts.
+        unsafe { (self.resize)(&src, &mut dst, method) };
+        out
+    }
+    pub fn gray(&self, data: &[u8], width: usize) -> Vec<u8> {
+        let src = self.header(data.as_ptr().cast_mut(), data.len(), width, 3, 0);
+        let mut out = vec![0; data.len() / 3];
+        let mut dst = self.header(out.as_mut_ptr(), out.len(), width, 1, 0);
+        // SAFETY: CV_BGR2GRAY reads three channels and writes one.
+        unsafe { (self.color)(&src, &mut dst, 6) };
+        out
+    }
+    fn scores(&self, src: Mat, tpl: Mat, method: i32) -> Vec<f32> {
+        assert!(src.cols >= tpl.cols && src.rows >= tpl.rows);
+        let w = (src.cols - tpl.cols + 1) as usize;
+        let mut out = vec![0f32; w * (src.rows - tpl.rows + 1) as usize];
+        let mut dst = self.header(out.as_mut_ptr(), out.len(), w, 1, 5);
+        // SAFETY: equal input formats, valid template dimensions and an
+        // exclusive CV_32FC1 output of the exact correlation map size.
+        unsafe { (self.correlate)(&src, &tpl, &mut dst, method) };
+        out
+    }
+    pub fn ccorr(&self, src: &[f32], w: usize, tpl: &[f32], tw: usize, c: usize) -> Vec<f32> {
+        self.scores(
+            self.header(src.as_ptr().cast_mut(), src.len(), w, c, 5),
+            self.header(tpl.as_ptr().cast_mut(), tpl.len(), tw, c, 5),
+            2,
+        )
+    }
+    pub fn best(
+        &self,
+        src: &[u8],
+        w: usize,
+        tpl: &[u8],
+        tw: usize,
+        c: usize,
+    ) -> (f64, usize, usize) {
+        let scores = self.scores(
+            self.header(src.as_ptr().cast_mut(), src.len(), w, c, 0),
+            self.header(tpl.as_ptr().cast_mut(), tpl.len(), tw, c, 0),
+            5,
+        );
+        peak(scores, w - tw + 1)
+    }
+}
+
+pub(super) fn peak(scores: Vec<f32>, width: usize) -> (f64, usize, usize) {
+    let mut best = (-1., 0, 0);
+    for (i, v) in scores.into_iter().enumerate() {
+        if v.is_finite() && f64::from(v) > best.0 {
+            best = (v.into(), i % width, i / width);
+        }
+    }
+    best
+}
