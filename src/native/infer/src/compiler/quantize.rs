@@ -259,6 +259,10 @@ impl Calibrator {
                         };
                         packed(plan.push(&name, vec![src], pool)?, x)
                     }
+                    Reference::Mean3x2 => {
+                        let (src, x) = plan.image(v(0), ranges[inputs[0]])?;
+                        packed(plan.push(&name, vec![src], Op::Mean3x2([x, q]))?, q)
+                    }
                     Reference::GlobalMean => {
                         let (src, x) = plan.image(v(0), ranges[inputs[0]])?;
                         packed(plan.push(&name, vec![src], Op::GlobalMean([x, q]))?, q)

@@ -282,6 +282,12 @@ fn dispatch(
             x.dims(0),
             &mut bytemuck::cast_slice_mut(out)[..n],
         ),
+        Op::Mean3x2(q) => kernels::pool3x2(
+            x.bytes(0),
+            x.dims(0),
+            *q,
+            &mut bytemuck::cast_slice_mut(out)[..n],
+        ),
         Op::GlobalMean(q) => {
             kernels::global_mean(x.bytes(0), *q, &mut bytemuck::cast_slice_mut(out)[..n])
         }

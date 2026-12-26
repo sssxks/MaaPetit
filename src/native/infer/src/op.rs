@@ -198,6 +198,7 @@ pub(crate) enum Op {
         stride_x: usize,
     },
     ChannelScale([Quant; 3]),
+    Mean3x2([Quant; 2]),
     #[cfg(feature = "compiler")]
     #[serde(skip)]
     Calibration(Box<crate::compiler::Reference>),
@@ -217,6 +218,7 @@ impl Op {
             Self::Concat { .. } => "Concat",
             Self::MaxPool { .. } | Self::MaxPool2x2 => "MaxPool",
             Self::ChannelScale(_) => "ChannelScale",
+            Self::Mean3x2(_) => "AveragePool3x2",
             Self::GlobalMean(_) => "GlobalAveragePool",
             Self::Reshape(_) => "Reshape",
             Self::Transpose(_) => "Transpose",

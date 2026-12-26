@@ -322,6 +322,19 @@ impl<'a> Builder<'a> {
             {
                 Op::Calibration(Box::new(Reference::GlobalMean))
             }
+            ("", "AveragePool")
+                if n.list("kernel_shape") == Some(&[3, 2])
+                    && n.list("strides") == Some(&[3, 2]) =>
+            {
+                ensure!(
+                    n.list("pads").unwrap_or(&[0; 4]) == [0; 4]
+                        && n.int("ceil_mode", 0) == 0
+                        && n.list("dilations").is_none_or(|d| d == [1, 1])
+                        && n.string("auto_pad", b"NOTSET") == b"NOTSET",
+                    "unsupported 3x2 mean pool geometry"
+                );
+                Op::Calibration(Box::new(Reference::Mean3x2))
+            }
             ("", "AveragePool") | ("", "GlobalAveragePool") => {
                 ensure!(rank == 4, "expected NCHW pooling input");
                 if op == "AveragePool" {

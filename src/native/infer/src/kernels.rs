@@ -137,6 +137,26 @@ pub(crate) fn max_pool2(src: &[u8], dims: &[usize], out: &mut [u8]) {
     }
 }
 
+pub(crate) fn pool3x2(src: &[u8], dims: &[usize], [input, output]: [Quant; 2], dst: &mut [u8]) {
+    let (w, c) = (dims[2], dims[3]);
+    let scale = input.scale / (6. * output.scale);
+    for (pos, pixel) in dst.chunks_exact_mut(c).enumerate() {
+        let start = ((pos / (w / 2)) * 3 * w + 2 * (pos % (w / 2))) * c;
+        let row = |r| &src[start + r * w * c..start + r * w * c + 2 * c];
+        let [a, b, d] = [row(0), row(1), row(2)];
+        for (i, v) in pixel.iter_mut().enumerate() {
+            let sum = i32::from(a[i])
+                + i32::from(a[i + c])
+                + i32::from(b[i])
+                + i32::from(b[i + c])
+                + i32::from(d[i])
+                + i32::from(d[i + c]);
+            *v = (((sum - 6 * i32::from(input.zero)) as f32 * scale).round_ties_even()
+                + output.zero as f32) as u8;
+        }
+    }
+}
+
 pub(crate) fn global_mean(src: &[u8], [input, output]: [Quant; 2], out: &mut [u8]) {
     let channels = out.len();
     let n = src.len() / channels;

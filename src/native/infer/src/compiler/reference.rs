@@ -183,6 +183,7 @@ pub(crate) enum Reference {
     MaxPoolSame(usize),
     MaxPool2,
     GlobalMean,
+    Mean3x2,
     Nearest2x,
 }
 
@@ -207,6 +208,7 @@ impl Reference {
             Self::Activate(_) | Self::MaxPoolSame(_) => input.dims.clone(),
             Self::MaxPool2 => vec![1, c, h / 2, w / 2],
             Self::GlobalMean => vec![1, c, 1, 1],
+            Self::Mean3x2 => vec![1, c, h / 3, w / 2],
             Self::Nearest2x => vec![1, c, h * 2, w * 2],
         };
         elements(&dims)?;
@@ -236,6 +238,21 @@ impl Reference {
                             .max(src[from + 1])
                             .max(src[from + w])
                             .max(src[from + w + 1]);
+                    }
+                }
+            }
+            Self::Mean3x2 => {
+                let (h, w) = (dims[2], dims[3]);
+                for (input, output) in x
+                    .chunks_exact(h * w)
+                    .zip(y.chunks_exact_mut((h / 3) * (w / 2)))
+                {
+                    for (pos, v) in output.iter_mut().enumerate() {
+                        let p = (pos / (w / 2)) * 3 * w + 2 * (pos % (w / 2));
+                        *v = (0..3)
+                            .map(|r| input[p + r * w] + input[p + r * w + 1])
+                            .sum::<f32>()
+                            / 6.;
                     }
                 }
             }

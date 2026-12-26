@@ -228,14 +228,18 @@ pub(crate) fn infer(step: &Step, values: &[Shape]) -> Result<Shape> {
             };
             Shape::new(Byte, vec![1, h / 2, w / 2, c])
         }
-        GlobalMean([a, b]) => {
+        GlobalMean([a, b]) | Mean3x2([a, b]) => {
             x.expect(Byte)?;
             a.validate()?;
             b.validate()?;
-            let [1, _, _, c] = dims[..] else {
+            let [1, h, w, c] = dims[..] else {
                 bail!("expected NHWC mean")
             };
-            Shape::new(Byte, vec![1, 1, 1, c])
+            if matches!(step.op, Mean3x2(_)) {
+                Shape::new(Byte, vec![1, h / 3, w / 2, c])
+            } else {
+                Shape::new(Byte, vec![1, 1, 1, c])
+            }
         }
         MaxPool { size } => {
             x.expect(Byte)?;
