@@ -1,5 +1,6 @@
 mod cv;
 mod icons;
+mod network;
 mod pixels;
 mod policy;
 mod preview;
