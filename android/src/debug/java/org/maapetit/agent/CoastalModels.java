@@ -45,6 +45,9 @@ public final class CoastalModels implements AutoCloseable {
 
     private static final class Model implements AutoCloseable {
         final OrtSession session;
+        // Closing SessionOptions unloads custom libraries. Keep the callbacks
+        // alive through the last inference and session destruction.
+        final OrtSession.SessionOptions options;
         final String name;
         final FloatBuffer input;
         final long[] shape;
@@ -53,14 +56,19 @@ public final class CoastalModels implements AutoCloseable {
             shape = new long[]{1, 3, height, width};
             input = ByteBuffer.allocateDirect(3 * width * height * Float.BYTES)
                     .order(ByteOrder.nativeOrder()).asFloatBuffer();
-            try (InputStream stream = assets.open(path);
-                 OrtSession.SessionOptions options = new OrtSession.SessionOptions()) {
+            options = new OrtSession.SessionOptions();
+            try (InputStream stream = assets.open(path)) {
+                if (BuildConfig.FISH_LOOKUP && path.startsWith("fish_"))
+                    options.registerCustomOpLibrary("libpetit_lookup.so");
                 if (profile != null) options.enableProfiling(profile);
                 tuning.configureCpu(options, tuning.fishThreads());
                 ByteArrayOutputStream data = new ByteArrayOutputStream();
                 byte[] chunk = new byte[16384];
                 for (int n; (n = stream.read(chunk)) != -1;) data.write(chunk, 0, n);
                 session = OrtEnvironment.getEnvironment().createSession(data.toByteArray(), options);
+            } catch (IOException | OrtException | RuntimeException | Error error) {
+                options.close();
+                throw error;
             }
             name = session.getInputNames().iterator().next();
         }
@@ -75,7 +83,11 @@ public final class CoastalModels implements AutoCloseable {
         }
 
         @Override public void close() throws OrtException {
-            session.close();
+            try {
+                session.close();
+            } finally {
+                options.close();
+            }
         }
     }
 
