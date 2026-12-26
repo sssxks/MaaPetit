@@ -1,3 +1,4 @@
+mod dialogue;
 mod fishing;
 mod jump;
 mod pickup;
@@ -8,7 +9,7 @@ use maa_framework::{context::Context, custom::ActionArgs};
 use serde::Deserialize;
 use std::time::{Duration, Instant};
 
-use super::{input, key, message, vision::Frame};
+use super::{input, key, message};
 
 #[derive(Deserialize)]
 struct Switch {
@@ -17,17 +18,6 @@ struct Switch {
 
 fn enabled(context: &Context, name: &str) -> bool {
     super::key::settings::<Switch>(context, name).is_some_and(|s| s.value)
-}
-
-fn dialogue(frame: &Frame<'_>) -> bool {
-    [
-        ("dialogue/bubble_quote.png", [890, 512, 52, 42], 0.88),
-        ("dialogue/continue_cream.png", [615, 682, 50, 36], 0.72),
-        ("dialogue/continue_gold.png", [615, 682, 50, 36], 0.72),
-        ("dialogue/continue_dots.png", [605, 662, 70, 33], 0.80),
-    ]
-    .into_iter()
-    .any(|(path, roi, t)| frame.find_template(path, roi, t).is_some())
 }
 
 #[derive(Default)]
@@ -59,6 +49,7 @@ impl Walk {
 }
 
 pub(super) fn run(context: &Context, args: &ActionArgs<'_>) -> bool {
+    let talk = enabled(context, "MaaPetit_Assist_Dialogue");
     let fishing = enabled(context, "MaaPetit_Assist_Fishing");
     let sprint = enabled(context, "MaaPetit_Assist_AutoSprint");
     let jump = enabled(context, "MaaPetit_Assist_AutoJump");
@@ -71,7 +62,7 @@ pub(super) fn run(context: &Context, args: &ActionArgs<'_>) -> bool {
     } else {
         None
     };
-    if !fishing && !sprint && !jump && pickup.is_none() {
+    if !talk && !fishing && !sprint && !jump && pickup.is_none() {
         message::write(args.node_name, "未开启支持的辅助功能。");
         return false;
     }
@@ -93,6 +84,13 @@ pub(super) fn run(context: &Context, args: &ActionArgs<'_>) -> bool {
     } else {
         None
     };
+    let mut dialogue = match dialogue::Dialogue::new(context, talk) {
+        Ok(detector) => detector,
+        Err(error) => {
+            message::notify(context, args.node_name, error);
+            return false;
+        }
+    };
     input::run(context, |session| {
         let mut latch = jump::Latch::default();
         let mut walk = Walk::default();
@@ -103,6 +101,7 @@ pub(super) fn run(context: &Context, args: &ActionArgs<'_>) -> bool {
             let Some((_, window)) = session.foreground() else {
                 walk = Walk::default();
                 latch.observe(None);
+                dialogue.reset();
                 if !session.wait(Duration::from_millis(300)) {
                     break;
                 }
@@ -119,8 +118,25 @@ pub(super) fn run(context: &Context, args: &ActionArgs<'_>) -> bool {
                 );
                 return false;
             }
+            match dialogue.tick(session, &frame) {
+                Ok(true) => {
+                    latch.observe(None);
+                    walk = Walk::default();
+                    if !session.wait(Duration::from_millis(80)) {
+                        break;
+                    }
+                    continue;
+                }
+                Err(error) => {
+                    if !session.stopping() {
+                        message::notify(context, args.node_name, error);
+                    }
+                    return false;
+                }
+                Ok(false) => {}
+            }
             if let Some(rod) = &rod {
-                if rod.hooked(&frame) && !dialogue(&frame) {
+                if rod.hooked(&frame) {
                     if let Err(e) = fishing::reel(session, &window, rod) {
                         message::notify(context, args.node_name, e);
                         return false;
@@ -135,7 +151,7 @@ pub(super) fn run(context: &Context, args: &ActionArgs<'_>) -> bool {
             }
             let now = Instant::now();
             if let Some(detector) = &pickup {
-                if now >= pickup_at && !dialogue(&frame) {
+                if now >= pickup_at {
                     pickup_at = now + Duration::from_millis(200);
                     match detector.tick(session, &frame) {
                         Ok(true) => {
@@ -154,10 +170,7 @@ pub(super) fn run(context: &Context, args: &ActionArgs<'_>) -> bool {
                 }
             }
             if let Some(key) = jump_key {
-                if now >= jump_at
-                    && latch.observe(Some(jump::prompt(frame.bgr())))
-                    && !dialogue(&frame)
-                {
+                if now >= jump_at && latch.observe(Some(jump::prompt(frame.bgr()))) {
                     if !session.press(key, Duration::ZERO) {
                         return false;
                     }
@@ -170,7 +183,6 @@ pub(super) fn run(context: &Context, args: &ActionArgs<'_>) -> bool {
             if sprint && now >= sprint_at {
                 sprint_at = now + Duration::from_millis(200);
                 if walk.ready(now, sprint::moving() && sprint::walking(frame.bgr()))
-                    && !dialogue(&frame)
                     && sprint::moving()
                 {
                     if !session.press(key::Binding::Key(160), Duration::ZERO) {

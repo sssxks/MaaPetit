@@ -22,7 +22,17 @@ impl Screen {
                 frame.put_pixel(x, y, image::Rgb([255; 3]));
             }
         }
-        fs::create_dir_all(dir.join("resource/image"))?;
+        let images = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../resource/image");
+        for folder in ["dialogue", "exploration", "fishing"] {
+            let dest = dir.join("resource/image").join(folder);
+            fs::create_dir_all(&dest)?;
+            for item in fs::read_dir(images.join(folder))? {
+                let item = item?;
+                if item.file_type()?.is_file() {
+                    fs::copy(item.path(), dest.join(item.file_name()))?;
+                }
+            }
+        }
         image::imageops::crop_imm(&frame, 37, 64, 8, 12)
             .to_image()
             .save(dir.join("resource/image/marker.png"))?;
