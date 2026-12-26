@@ -189,54 +189,14 @@ public final class CoastalRun extends Instrumentation {
         }
     }
 
-    // Read-only. Same image path as patrol. No screenshot leaves the device.
     private String benchmark(TouchGame game, CoastalCore core, CoastalModels models, CoastMask mask)
             throws Exception {
         int frames = args.containsKey("frames") ? limit("frames") : 40;
         if (frames > 300) throw new IllegalArgumentException("Maximum 300 frames");
         boolean captureOnly = "yes".equals(args.getString("captureOnly"));
-        StringBuilder rows = new StringBuilder();
-        for (int i = -5; i < frames; ++i) {
-            long cpuStart = android.os.Process.getElapsedCpuTime();
-            android.os.Trace.beginSection("MaaPetit.capture");
-            long read;
-            try {
-                Bitmap bitmap = game.frame();
-                try {
-                    core.read(bitmap);
-                    read = SystemClock.elapsedRealtimeNanos();
-                } finally {
-                    bitmap.recycle();
-                }
-            } finally {
-                android.os.Trace.endSection();
-            }
-            long cpuRead = android.os.Process.getElapsedCpuTime();
-            var t = game.timing();
-            core.hud();
-            long hud = SystemClock.elapsedRealtimeNanos();
-            android.os.Trace.beginSection("MaaPetit.scan");
-            long shore;
-            try {
-                shore = captureOnly ? hud : models.scan(core, mask).segmentedAtNs();
-            } finally {
-                android.os.Trace.endSection();
-            }
-            long end = SystemClock.elapsedRealtimeNanos();
-            if (i >= 0) {
-                long cpuEnd = android.os.Process.getElapsedCpuTime();
-                rows.append("sample ").append((t.checked()-t.start())/1000).append(' ')
-                    .append((t.acquired()-t.checked())/1000).append(' ')
-                    .append((t.scaled()-t.acquired())/1000).append(' ')
-                    .append((t.readable()-t.scaled())/1000).append(' ')
-                    .append((read-t.readable())/1000).append(' ')
-                    .append((hud-read)/1000).append(' ')
-                    .append((shore-hud)/1000).append(' ')
-                    .append((end-shore)/1000).append(' ')
-                    .append(cpuRead-cpuStart).append(' ').append(cpuEnd-cpuRead).append('\n');
-            }
-        }
-        report(rows.toString());
+        boolean overlap = "yes".equals(args.getString("overlap"));
+        if (captureOnly && overlap) throw new IllegalArgumentException("Overlap requires inference");
+        report(ScanBenchmark.run(game, core, models, mask, frames, captureOnly, overlap));
         return frames + " frames";
     }
 
