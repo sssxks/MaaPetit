@@ -74,7 +74,6 @@ fn read_label<'a>(
 }
 
 fn read_bill(pixels: &Pixels, reader: &mut Reader) -> Option<(usize, u64)> {
-    let count = detail::slider(pixels, reader)?;
     let mut badges = detail::blobs(pixels, [600, 389, 265, 55], |[h, s, v]| {
         (15..=32).contains(&h) && s >= 110 && v >= 150
     })
@@ -83,6 +82,34 @@ fn read_bill(pixels: &Pixels, reader: &mut Reader) -> Option<(usize, u64)> {
     if badges.next().is_some() {
         return None;
     }
+    let digits = |region: Region| {
+        let [_, _, w, h] = region;
+        if h > 28 {
+            return None;
+        }
+        let mut out = image::GrayImage::from_pixel((w + 2) as u32, 28, image::Luma([255]));
+        for (i, [_, s, v]) in colors(pixels, region).enumerate() {
+            if v > 210 && s < 80 {
+                out.put_pixel(
+                    (1 + i % w) as u32,
+                    ((28 - h) / 2 + i / w) as u32,
+                    image::Luma([0]),
+                );
+            }
+        }
+        Some(out)
+    };
+    if let (Some(q), Some(amount)) = (
+        digits(detail::quantity_box(pixels)?),
+        digits([x + 25, y + 3, w - 27, h - 6]),
+    ) {
+        if let Some(pair) = read_numbers(reader, &[q, amount], true) {
+            if pair[0] <= 99 {
+                return Some((pair[0] as usize, u64::from(pair[1])));
+            }
+        }
+    }
+    let count = detail::slider(pixels, reader)?;
     let total = reader.line(&crop(pixels.as_flattened(), [x + 25, y, w - 24, h]))?;
     Some((count as usize, total.trim().parse().ok()?))
 }

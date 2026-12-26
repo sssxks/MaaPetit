@@ -233,15 +233,24 @@ impl Shop<'_> {
         let reader = &mut *reader;
         with_price_queue(
             |prices: &[GrayImage]| {
-                prices
-                    .iter()
-                    .map(|patch| {
-                        reader
-                            .line(patch)
-                            .and_then(|s| detail::number(&s))
-                            .ok_or("未能识别单价")
-                    })
-                    .collect()
+                let mut output = Vec::with_capacity(prices.len());
+                for row in prices.chunks(7) {
+                    if row.len() > 1 {
+                        if let Some(values) = read_numbers(reader, row, false) {
+                            output.extend(values);
+                            continue;
+                        }
+                    }
+                    for patch in row {
+                        output.push(
+                            reader
+                                .line(patch)
+                                .and_then(|s| detail::number(&s))
+                                .ok_or("未能识别单价")?,
+                        );
+                    }
+                }
+                Ok(output)
             },
             |jobs| {
                 let mut picker = Picker {

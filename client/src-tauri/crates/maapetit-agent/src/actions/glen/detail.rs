@@ -133,7 +133,7 @@ fn stars(pixels: &Pixels) -> Option<u8> {
     (1..=3).contains(&count).then_some(count as u8)
 }
 
-pub(super) fn slider(pixels: &Pixels, reader: &mut Reader) -> Option<u32> {
+pub(super) fn quantity_box(pixels: &Pixels) -> Option<Region> {
     let ([x, y, w, h], _) = blobs(pixels, [625, 418, 220, 54], |[h, s, v]| {
         (15..=32).contains(&h) && s > 120 && v > 150
     })
@@ -141,7 +141,12 @@ pub(super) fn slider(pixels: &Pixels, reader: &mut Reader) -> Option<u32> {
         (18..=56).contains(&w) && (18..=50).contains(&h) && (250..=2200).contains(&a)
     })
     .max_by_key(|&(_, a)| a)?;
-    let inner = [x + 3, y + 3, w - 6, h - 6];
+    Some([x + 3, y + 3, w - 6, h - 6])
+}
+pub(super) fn slider(pixels: &Pixels, reader: &mut Reader) -> Option<u32> {
+    let inner = quantity_box(pixels)?;
+    let [_, _, w, h] = inner;
+    let (w, h) = (w + 6, h + 6);
     // A single white digit on yellow is often invisible to text detection.
     // Recognize the rendered line directly, rejecting contradictory counts.
     let mut ink = GrayImage::from_pixel((w + 14) as u32, (h + 6) as u32, Luma([255]));

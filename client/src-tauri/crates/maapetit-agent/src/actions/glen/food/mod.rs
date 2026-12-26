@@ -5,7 +5,7 @@ mod stack;
 
 use super::{
     detail::{self, Screen},
-    grid::{self, colors, patch, Slot},
+    grid::{self, colors, patch, Region, Slot},
     input, message,
     workflow::{Result, Ui},
     ActionArgs, Context, Pixels, Reader, RefCell, Shop, View, INTERRUPTED,
@@ -40,6 +40,48 @@ struct Inventory {
 struct ScanCursor<'a> {
     previous: Option<Slot>,
     ready: Option<View<'a>>,
+}
+
+// glenn_food.read_numbers: make boundaries visible even between
+// identical digits, then demand the exact number of decimal fields.
+fn read_numbers(
+    reader: &mut Reader,
+    patches: &[image::GrayImage],
+    badge: bool,
+) -> Option<Vec<u32>> {
+    use image::{GrayImage, Luma};
+    let first = patches.first()?;
+    let (gap, baseline, ink) = if badge { (10, 21, 0) } else { (12, 16, 66) };
+    let width = patches.iter().map(|p| p.width()).sum::<u32>() + gap * (patches.len() as u32 - 1);
+    let mut line = GrayImage::from_pixel(width, first.height(), *first.get_pixel(0, 0));
+    let mut x = 0;
+    for (i, p) in patches.iter().enumerate() {
+        if i != 0 {
+            let r: u32 = if badge { 2 } else { 1 };
+            for dy in 0..=2 * r {
+                for dx in 0..=2 * r {
+                    if dx.abs_diff(r) + dy.abs_diff(r) <= r + 1 {
+                        line.put_pixel(x + gap / 2 + dx - r, baseline + dy - r, Luma([ink]));
+                    }
+                }
+            }
+            x += gap;
+        }
+        image::imageops::replace(&mut line, p, i64::from(x), 0);
+        x += p.width();
+    }
+    let text = reader.line_above(&line, 0.98)?;
+    let parts = text
+        .split('.')
+        .map(|s| {
+            let digits = s.trim();
+            if digits.starts_with('0') || !digits.bytes().all(|v| v.is_ascii_digit()) {
+                return None;
+            }
+            digits.parse().ok()
+        })
+        .collect::<Option<Vec<u32>>>()?;
+    (parts.len() == patches.len()).then_some(parts)
 }
 
 struct Target {
