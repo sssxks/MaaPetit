@@ -1,5 +1,6 @@
 //! Foreground reward tasks, calibrated for the 1280 × 720 game view.
 mod events;
+mod footprints;
 mod gifts;
 mod mail;
 #[cfg(test)]
@@ -134,6 +135,7 @@ impl Screen for Frame<'_> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Command {
     Click(Point),
+    Swipe(Point, Point),
     Key(u8),
     Wait,
 }
@@ -165,6 +167,7 @@ impl Ui for Session<'_> {
     fn perform(&self, command: Command, delay_ms: u64) -> Result {
         let sent = match command {
             Command::Click((x, y)) => self.click(x, y),
+            Command::Swipe(from, to) => self.swipe(from, to, Duration::from_millis(160)),
             Command::Key(key) => self.press(Binding::Key(key), Duration::ZERO),
             Command::Wait => true,
         };
@@ -179,6 +182,31 @@ impl Ui for Session<'_> {
 struct Page {
     header: Roi,
     titles: &'static [&'static str],
+}
+
+fn changed(a: &impl Screen, b: &impl Screen, [x, y, w, h]: Roi) -> bool {
+    let (a, b) = (a.pixels(), b.pixels());
+    if a.len() != b.len() {
+        return true;
+    }
+    let mut total = 0u32;
+    let threshold = (w * h * 3 * 5 / 2) as u32;
+    for row in y..y + h {
+        let start = ((row * 1280 + x) * 3) as usize;
+        let end = start + w as usize * 3;
+        let (Some(old), Some(new)) = (a.get(start..end), b.get(start..end)) else {
+            return false;
+        };
+        total += old
+            .iter()
+            .zip(new)
+            .map(|(l, r)| u32::from(l.abs_diff(*r)))
+            .sum::<u32>();
+        if total > threshold {
+            return true;
+        }
+    }
+    false
 }
 
 impl Page {
@@ -311,6 +339,12 @@ fn run(
 pub(super) fn mail(context: &Context, args: &ActionArgs<'_>) -> bool {
     run(context, args, "领取飞件箱", |ui| {
         mail::claim(ui, args.param)
+    })
+}
+
+pub(super) fn footprints(context: &Context, args: &ActionArgs<'_>) -> bool {
+    run(context, args, "领取足迹手册", |ui| {
+        footprints::claim(ui)
     })
 }
 

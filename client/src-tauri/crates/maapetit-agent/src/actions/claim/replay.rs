@@ -223,3 +223,36 @@ fn gift_badges_and_chests_have_distinct_centers() {
         [(1140, 220)]
     );
 }
+
+#[test]
+fn footprints_visits_permanent_before_daily_orbit() {
+    const DAILY: Snapshot = Snapshot::text(&[
+        ("足迹手册", 100, 38),
+        ("常驻", 150, 35),
+        ("每日", 290, 35),
+        ("今日已走过星球", 300, 210),
+    ]);
+    const PAGE: Snapshot =
+        Snapshot::text(&[("足迹手册", 100, 38), ("每日", 290, 35), ("领取", 940, 278)]);
+    const EMPTY: Snapshot = Snapshot::text(&[("足迹手册", 100, 38), ("每日", 290, 35)]);
+    static ORBIT: LazyLock<Vec<u8>> = LazyLock::new(|| gifts(&[((1040, 460), 20)]));
+    let replay = Replay::new(
+        &[
+            (HUD, Key(b'L')),
+            (DAILY, Click((150, 35))),
+            (PAGE, Click((940, 278))),
+            (REWARD, Click((640, 675))),
+            (PAGE, Click((940, 278))),
+            (REWARD, Click((640, 675))),
+            (EMPTY, Click((290, 35))),
+            (Snapshot(DAILY.0, Some(&ORBIT)), Click((1006, 506))),
+            (REWARD, Click((640, 675))),
+            (DAILY, Wait),
+            (DAILY, Wait),
+            (DAILY, Key(27)),
+        ],
+        HUD,
+    );
+    super::footprints::claim(&replay).unwrap();
+    replay.complete();
+}
