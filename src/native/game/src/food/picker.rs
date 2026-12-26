@@ -78,8 +78,9 @@ impl ShopScreen<'_> {
         self.tap(if apply { [744, 456] } else { [538, 456] })?;
         // The grid is visible behind the closing surface before Unity
         // resumes hit testing. Do not send a speculative tap during fade-out.
-        self.capture(286)?;
-        if !self.wait(780, |f| f.shop() && f.details() && !f.picker())? {
+        self.capture(243)?;
+        let closed = |f: super::FoodView<'_>| f.shop() && f.details() && !f.picker();
+        if !closed(view(&self.frame)) && !self.wait(780, closed)? {
             return Err("未能返回料理详情".into());
         }
         Ok(())
@@ -141,7 +142,7 @@ impl ServingPicker for TouchPicker<'_, '_> {
             .filter(|d| (46..=148).contains(d))
             .ok_or("翻页距离异常")?;
         self.screen
-            .send([627, 335], [627, 335 - distance], 240, 250)
+            .send([627, 335], [627, 335 - distance], 161, 248)
     }
 
     fn dismiss(&mut self) -> Result<()> {
