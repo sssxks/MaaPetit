@@ -3,8 +3,10 @@
 //! last catch of a partial log into an hourly rate.
 mod clock;
 mod landing;
+mod search;
 
 use landing::Sampling;
+use search::Scans;
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -62,7 +64,14 @@ fn field<'a>(line: &'a str, key: &str) -> Result<&'a str> {
         .with_context(|| format!("missing {key} in {line}"))
 }
 
-fn parse(text: &str) -> Result<(Vec<Cast>, Option<u64>)> {
+struct Patrol {
+    casts: Vec<Cast>,
+    end: Option<u64>,
+    scans: Scans,
+}
+
+fn parse(text: &str) -> Result<Patrol> {
+    let mut scans = Scans::default();
     let mut casts: Vec<Cast> = Vec::new();
     let mut end = None;
     for line in text
@@ -70,7 +79,9 @@ fn parse(text: &str) -> Result<(Vec<Cast>, Option<u64>)> {
         .filter_map(|line| line.split_once("coastal=").map(|(_, event)| event))
     {
         ensure!(end.is_none(), "unexpected event after run end");
-        if let Some(ms) = line.strip_prefix("runMs=") {
+        if let Some(search) = line.strip_prefix("search=") {
+            scans.record(casts.len(), search)?;
+        } else if let Some(ms) = line.strip_prefix("runMs=") {
             end = Some(ms.parse()?);
         } else if line.starts_with("releaseMs=") {
             let released: u64 = field(line, "releaseMs=")?.parse()?;
@@ -140,7 +151,7 @@ fn parse(text: &str) -> Result<(Vec<Cast>, Option<u64>)> {
             "run ends before the last observation"
         );
     }
-    Ok((casts, end))
+    Ok(Patrol { casts, end, scans })
 }
 
 fn stats(values: impl Iterator<Item = u64>) -> Value {
@@ -155,7 +166,9 @@ fn stats(values: impl Iterator<Item = u64>) -> Value {
     json!({"n": n, "sum": sum, "mean": sum / n as u64, "p50": median, "p90": v[(9*n).div_ceil(10)-1]})
 }
 
-fn profile(casts: &[Cast], end: Option<u64>) -> Value {
+fn profile(patrol: &Patrol) -> Value {
+    let casts = patrol.casts.as_slice();
+    let end = patrol.end;
     let landings = || casts.iter().filter(|c| c.caught).filter_map(|c| c.landed);
     let catches = landings().count();
     let rate = end
@@ -184,6 +197,7 @@ fn profile(casts: &[Cast], end: Option<u64>) -> Value {
         "rolling_hour": clock::rolling_hour(casts, observed),
         "blocks": clock::blocks(casts, observed),
         "evidence": Sampling::profile(casts),
+        "search": patrol.scans.profile(casts),
         "ms": {
             "previous_evidence_to_press": stats(casts.windows(2).filter_map(|p|
                 (p[1].released - p[1].aim).checked_sub(p[0].landed?))),
@@ -204,18 +218,41 @@ fn main() -> Result<()> {
     let path = std::env::args_os()
         .nth(1)
         .context("expected a patrol log")?;
-    let (casts, end) = parse(&std::fs::read_to_string(path)?)?;
+    let patrol = parse(&std::fs::read_to_string(path)?)?;
     ensure!(
-        !casts.is_empty() || end.is_some(),
+        !patrol.casts.is_empty() || patrol.end.is_some(),
         "no contact records, run with -e contacts yes"
     );
-    println!("{}", serde_json::to_string_pretty(&profile(&casts, end))?);
+    println!("{}", serde_json::to_string_pretty(&profile(&patrol))?);
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dropped_search_snapshot_does_not_shift_an_adjustment_onto_another_cast() {
+        let log = r#"coastal=search={"frames":2,"with_shadows":1,"walk_ms":50,"track_ms":50,"edge":{"casts":1,"extra_ms":100,"paired":1,"from_px":38,"to_px":4},"tail":{"casts":0,"extra_ms":0,"paired":0,"from_px":0,"to_px":0}}
+coastal=releaseMs=1000 aimMs=600 {"fish":[]}
+coastal=firstDipMs=400 waitMs=540 hooked=true
+coastal=1600ms EVIDENCE 沙丁鱼
+coastal=releaseMs=3100 aimMs=600 {"fish":[]}
+coastal=firstDipMs=0 waitMs=600 hooked=false
+coastal=search={"frames":4,"with_shadows":3,"walk_ms":60,"track_ms":120,"edge":{"casts":1,"extra_ms":100,"paired":1,"from_px":38,"to_px":4},"tail":{"casts":1,"extra_ms":150,"paired":0,"from_px":0,"to_px":0}}
+coastal=releaseMs=5200 aimMs=300 {"fish":[]}
+coastal=search={"frames":5,"with_shadows":3,"walk_ms":130,"track_ms":120,"edge":{"casts":1,"extra_ms":100,"paired":1,"from_px":38,"to_px":4},"tail":{"casts":1,"extra_ms":150,"paired":0,"from_px":0,"to_px":0}}
+coastal=runMs=8000"#;
+        let summary = profile(&parse(log).unwrap());
+        let searches = &summary["search"];
+        assert_eq!(searches["frames_per_second"], 20.);
+        assert_eq!(searches["edge"]["press_to_dip_ms"]["sum"], 1000);
+        assert_eq!(searches["edge"]["catches"], 1);
+        assert_eq!(searches["totals"]["tail"]["casts"], 1);
+        assert_eq!(searches["tail"]["releases"], 0);
+        assert_eq!(searches["unclassified"], 2);
+        assert!(parse(&log.replace(r#""walk_ms":130"#, r#""walk_ms":59"#)).is_err());
+    }
 
     #[test]
     fn rolling_counts_drop_expired_fish_and_resolve_simultaneous_events_once() {
@@ -235,7 +272,7 @@ coastal={time}ms EVIDENCE {name}
                 time - 4
             ));
         }
-        let (casts, _) = parse(&log).unwrap();
+        let casts = parse(&log).unwrap().casts;
         assert!(clock::rolling_hour(&casts, 3599999).is_none());
         let hour = clock::rolling_hour(&casts, 3600150).unwrap();
         assert_eq!(hour["first"], 3);
@@ -251,8 +288,7 @@ coastal=firstDipMs=0 waitMs=26000 hooked=false
 coastal=releaseMs=640000 aimMs=1000 {"fish":[]}
 coastal=firstDipMs=2000 waitMs=3000 hooked=true
 coastal=runMs=644000"#;
-        let (casts, end) = parse(log).unwrap();
-        let result = profile(&casts, end);
+        let result = profile(&parse(log).unwrap());
         let blocks = &result["blocks"];
         assert_eq!(blocks[0]["wait_ms"], 10000);
         assert_eq!(blocks[1]["wait_ms"], 19000);
@@ -271,8 +307,7 @@ coastal=sampleUs=631756 saveUs=21 readerUs=55 ocrUs=54023 rows=3
 coastal=607000ms EVIDENCE 鳀鱼
 coastal=releaseMs=609000 aimMs=600 flags=176 {"fish":[],"reticle":null}
 coastal=firstDipMs=-1 waitMs=22000 hooked=false"#;
-        let (casts, end) = parse(log).unwrap();
-        let result = profile(&casts, end);
+        let result = profile(&parse(log).unwrap());
         assert!(result["catches_per_hour"].is_null());
         assert_eq!(result["blocks"][0]["releases"], 1);
         assert_eq!(result["blocks"][1]["catches"], 1);
