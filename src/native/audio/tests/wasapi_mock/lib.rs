@@ -83,6 +83,7 @@ impl Probe {
 fn wasapi_mock(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Probe>()?;
     m.add_function(wrap_pyfunction!(audio::audio_mono, m)?)?;
+    m.add_function(wrap_pyfunction!(audio::audio_wave_is_float, m)?)?;
     m.add_class::<audio::AudioTimeline>()?;
     m.add_function(wrap_pyfunction!(api::install, m)?)?;
     wasapi::register(m)

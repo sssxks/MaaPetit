@@ -9,6 +9,66 @@ pub enum SampleFormat {
 }
 
 impl SampleFormat {
+    /// Validate the layout of a packed WAVE frame before decoding any data.
+    /// The extensible subtype is the full GUID in canonical integer order.
+    pub fn from_wave(
+        tag: u16,
+        channels: u16,
+        bits: u16,
+        block_align: u16,
+        extra: u16,
+        subtype: Option<u128>,
+    ) -> Result<Self, String> {
+        const PCM: u128 = 0x00000001_0000_0010_8000_00aa00389b71;
+        const FLOAT: u128 = 0x00000003_0000_0010_8000_00aa00389b71;
+        let float = match tag {
+            1 => false,
+            3 => true,
+            0xfffe => match subtype {
+                _ if extra < 22 => {
+                    return Err(format!(
+                        "truncated extensible mix format (cbSize {extra} < 22)"
+                    ));
+                }
+                Some(PCM) => false,
+                Some(FLOAT) => true,
+                Some(guid) => {
+                    let hex = format!("{guid:032X}");
+                    return Err(format!(
+                        "unsupported mix subformat {{{}-{}-{}-{}-{}}}",
+                        &hex[..8],
+                        &hex[8..12],
+                        &hex[12..16],
+                        &hex[16..20],
+                        &hex[20..]
+                    ));
+                }
+                None => return Err("missing mix subformat".into()),
+            },
+            _ => return Err(format!("unsupported mix format tag {tag}")),
+        };
+        if channels == 0 || block_align == 0 {
+            return Err("invalid mix format".into());
+        }
+        let sample = match (float, bits) {
+            (true, 32) => Self::Float32,
+            (true, 64) => Self::Float64,
+            (false, 16) => Self::Pcm16,
+            (false, 24) => Self::Pcm24,
+            (false, 32) => Self::Pcm32,
+            _ => {
+                let kind = if float { "float" } else { "PCM" };
+                return Err(format!("unsupported mix sample type: {bits}-bit {kind}"));
+            }
+        };
+        if channels.checked_mul(bits / 8) != Some(block_align) {
+            return Err(format!(
+                "unsupported mix layout: {channels} ch x {bits} bit in {block_align}-byte frames"
+            ));
+        }
+        Ok(sample)
+    }
+
     /// Decode complete frames into reusable storage. Clipping belongs after resampling.
     pub fn decode_mono(
         self,

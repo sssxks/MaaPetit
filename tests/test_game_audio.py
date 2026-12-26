@@ -186,7 +186,6 @@ def _mock_native():
     return module
 
 
-@unittest.skipUnless(WINDOWS, "the Windows mix parser runs against a fake render device")
 class TestMixFormat(unittest.TestCase):
     def _ext(self, tag: int, channels: int, rate: int, bits: int, subformat: str = "",
              cb_size: int = 22) -> WAVEFORMATEXTENSIBLE:
@@ -203,6 +202,14 @@ class TestMixFormat(unittest.TestCase):
         return ext
 
     def _parse(self, ext: WAVEFORMATEXTENSIBLE) -> ga.MixFormat:
+        if not WINDOWS:
+            header = ext.Format
+            is_float = ga._native.audio_wave_is_float(
+                header.wFormatTag, header.nChannels, header.wBitsPerSample, header.nBlockAlign,
+                header.cbSize, uuid.UUID(bytes_le=bytes(ext.SubFormat)).int,
+            )
+            return ga.MixFormat(header.nSamplesPerSec, header.nChannels, header.wBitsPerSample,
+                                is_float, header.nBlockAlign)
         stream = _Probe(_Fixture(client=_FakeAudioClient(_FakeCaptureClient(), mix=ext)))
         try:
             return stream.format

@@ -88,6 +88,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<audio::AudioResampler>()?;
     m.add_class::<audio::AudioTimeline>()?;
     m.add_function(wrap_pyfunction!(audio::audio_mono, m)?)?;
+    m.add_function(wrap_pyfunction!(audio::audio_wave_is_float, m)?)?;
     m.add_class::<inference::CompiledModel>()?;
     m.add_class::<fishing::BiteWait>()?;
     m.add_class::<fishing::FishingReel>()?;

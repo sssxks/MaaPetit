@@ -91,13 +91,34 @@ fn audio_rate(rate: i64) -> PyResult<NonZeroU32> {
 }
 
 // NumPy borrows this writable storage. The capture thread clips in place.
-pub(super) fn sample_bytes<'py>(py: Python<'py>, samples: &[f64]) -> PyResult<Bound<'py, PyByteArray>> {
+pub(super) fn sample_bytes<'py>(
+    py: Python<'py>,
+    samples: &[f64],
+) -> PyResult<Bound<'py, PyByteArray>> {
     PyByteArray::new_with(py, std::mem::size_of_val(samples), |bytes| {
         for (dest, sample) in bytes.as_chunks_mut::<8>().0.iter_mut().zip(samples) {
             *dest = sample.to_ne_bytes();
         }
         Ok(())
     })
+}
+
+/// Offline WAVE layout validation, including on hosts without WASAPI.
+#[pyfunction]
+pub(crate) fn audio_wave_is_float(
+    tag: u16,
+    channels: u16,
+    bits: u16,
+    block_align: u16,
+    extra: u16,
+    subtype: u128,
+) -> PyResult<bool> {
+    let format = SampleFormat::from_wave(tag, channels, bits, block_align, extra, Some(subtype))
+        .map_err(PyOSError::new_err)?;
+    Ok(matches!(
+        format,
+        SampleFormat::Float32 | SampleFormat::Float64
+    ))
 }
 
 #[pyfunction]
