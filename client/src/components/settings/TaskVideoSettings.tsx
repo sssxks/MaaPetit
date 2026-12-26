@@ -1,4 +1,6 @@
 import { useSettingMatch } from './settingFilter';
+import { useAppStore } from '@/stores/appStore';
+import { hasPythonWorkers } from '@/types/interface';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -61,7 +63,8 @@ function VideoLimit({ label, unit, value, max, onSave }: {
 
 export function TaskVideoSettings({ devMode }: { devMode: boolean }) {
   const show = useSettingMatch();
-  const desktop = isTauri() && detectPlatform() === 'windows';
+  const available = useAppStore(state => hasPythonWorkers(state.projectInterface));
+  const desktop = available && isTauri() && detectPlatform() === 'windows';
   useEffect(() => {
     if (desktop && !devMode) {
       void invoke('task_video_settings', { devMode: false }).catch((error) => toast.error(String(error)));

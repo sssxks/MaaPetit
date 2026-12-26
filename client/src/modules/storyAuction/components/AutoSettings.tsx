@@ -1,10 +1,14 @@
 import { SwitchTrack } from '@/components/ui/SwitchTrack';
+import { useAppStore } from '@/stores/appStore';
+import { hasPythonWorkers } from '@/types/interface';
 import { autoWords } from '../locales/auto';
 import { validTiming } from '../services/automation';
 import { useStory } from '../store';
 
 export function AutoSettings() {
   const { automatic, timing, busy, configureAuto, phase } = useStory();
+  const available = useAppStore(state => hasPythonWorkers(state.projectInterface));
+  if (!available) return null;
   const t = autoWords();
   return (
     <section className="space-y-2 rounded-xl border border-border bg-bg-secondary px-4 py-3 text-sm">

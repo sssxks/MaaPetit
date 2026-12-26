@@ -152,6 +152,13 @@ export function normalizeAgentConfigs(
   return Array.isArray(agent) ? agent : [agent];
 }
 
+/** The native desktop package omits the video and story automation workers. */
+export function hasPythonWorkers(project: ProjectInterface | null): boolean {
+  return !!project && !normalizeAgentConfigs(project.agent)?.some(
+    ({ child_exec }) => /(?:^|[\\/])maapetit-agent(?:\.exe)?$/i.test(child_exec.trim()),
+  );
+}
+
 export type ControllerType =
   | 'Adb'
   | 'Win32'
