@@ -285,6 +285,39 @@ mod tests {
         }
     }
     #[test]
+    fn use_only_this_accounts_ordinary_catches_from_the_native_journal() {
+        use maapetit_account::{
+            build_fishing_stats_readonly_in_root, Catch, CatchKind, CatchSession, SessionEnd,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let owner = "CN:101";
+        let mut day = Value::Null;
+        for key in ["default", owner] {
+            let mut session =
+                CatchSession::start(root, key, CatchKind::Fishing, "assist", "test", 1).unwrap();
+            for name in ["彩虹鱥", "彩虹鱊"] {
+                session
+                    .record(Catch {
+                        name: Some(name.into()),
+                        ..Catch::default()
+                    })
+                    .unwrap();
+            }
+            if key == owner {
+                session.upgrade("彩虹鱊", true, false).unwrap();
+            }
+            session.finish(SessionEnd::Completed, "").unwrap();
+            day = session.take_commits()[0]["data"]["day_key"].clone();
+        }
+        let stats = build_fishing_stats_readonly_in_root(root, owner).unwrap();
+        let plan = Plan::new(
+            Config::default(),
+            &stats["stats"]["days"][day.as_str().unwrap()],
+        );
+        assert_eq!(plan.draft(&fish(), None).unwrap().qty, 1);
+    }
+    #[test]
     fn unlimited_still_requires_ordinary_catch() {
         let plan = Plan::new(
             Config {
