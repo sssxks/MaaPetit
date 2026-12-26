@@ -13,6 +13,7 @@ pub struct Session {
     walk_start: Option<(u64, Option<f32>)>,
     stick: Option<[i32; 2]>,
     missing_stick: bool,
+    recovery: Option<(u64, [f32; 2])>,
     press: Option<u64>,
     aim: aim::Aim,
     approach: Option<Approach>,
@@ -30,6 +31,7 @@ impl Session {
             walk_start: None,
             stick: None,
             missing_stick: false,
+            recovery: None,
             press: None,
             aim: aim::Aim::default(),
             approach: None,
@@ -82,6 +84,7 @@ impl Session {
             };
         }
         self.stick = None;
+        self.recovery = None;
         self.missing_stick = false;
         match command {
             // Start looking as the hold animation opens. Ignore frames
@@ -182,7 +185,16 @@ impl Session {
             },
             pier,
         )?;
+        if self
+            .recovery
+            .is_some_and(|(start, _)| now.saturating_sub(start) >= 450)
+            || !matches!(command, Command::Walk(..))
+            || self.task.confirming_target()
+        {
+            self.recovery = None;
+        }
         let pan = self.continuous
+            && self.recovery.is_none()
             && self.stick.is_some()
             && matches!(command, Command::Walk(_, false))
             && pier.is_none()
@@ -211,9 +223,20 @@ impl Session {
                     Command::Wait
                 }
             }
-            // A short course correction can be reconsidered next frame.
-            // A genuine collision still needs an independent new gesture.
-            Command::Walk(dir, true) if self.continuous && !stalled => Command::Walk(dir, false),
+            // Steer out of a collision on the current pointer. Keep scanning
+            // throughout the sidestep so a fish or a lost shore preempts it.
+            Command::Walk(dir, true) if self.continuous && stalled && self.stick.is_some() => {
+                if petit_hud::joystick_active(pixels) {
+                    self.recovery = Some((now, dir));
+                    Command::Walk(dir, false)
+                } else {
+                    // The game ignored the press. Re-arm on the next scan.
+                    Command::Wait
+                }
+            }
+            Command::Walk(dir, _) if self.continuous && !stalled => {
+                Command::Walk(self.recovery.map_or(dir, |(_, side)| side), false)
+            }
             other => other,
         };
         // A press during landing can be ignored for the entire drag.
@@ -384,6 +407,30 @@ mod tests {
     }
 
     #[test]
+    fn a_collision_steers_without_lifting_and_a_fish_preempts_the_sidestep() {
+        let mut s = Session::continuous(Run::island());
+        let mut pixels = vec![0; 1280 * 576 * 4];
+        for y in 398..434 {
+            pixels[(y * 1280 + 122) * 4..(y * 1280 + 158) * 4].fill(230);
+        }
+        let mut mask = vec![0; 320 * 192];
+        mask[..320 * 81].fill(1);
+        let mut step = |now, fish: &[[f32; 2]]| {
+            let cmd = s.scan(now, true, &pixels, &mask, fish).unwrap();
+            s.input(cmd)
+        };
+        let start = step(0, &[]);
+        let side = step(930, &[]);
+        assert!(matches!(side, Input::Move { .. }));
+        assert_ne!(start, side);
+        assert_eq!(step(1150, &[]), side);
+        assert!(matches!(
+            step(1200, &[[490., 210.]]),
+            Input::Move { tracking: true, .. }
+        ));
+    }
+
+    #[test]
     fn keep_a_visible_thumb_across_long_walks_and_rearm_an_ignored_drag() {
         let mut s = Session::continuous(Run::island());
         let mut pixels = vec![0; 1280 * 576 * 4];
@@ -504,7 +551,7 @@ mod tests {
     }
 
     #[test]
-    fn movement_samples_span_time_and_recovery_needs_a_new_gesture() {
+    fn a_stalled_walk_without_a_thumb_rearms_before_approaching_a_fish() {
         let mut session = Session::continuous(Run::new(Mode::Patrol, 0));
         let pixels = vec![0; 1280 * 576 * 4];
         let mut mask = vec![0; 320 * 192];
@@ -516,15 +563,19 @@ mod tests {
         for t in [0, 140, 280, 420, 560, 700, 840] {
             assert!(matches!(scan(t, &[]), Input::Move { .. }));
         }
-        // Unchanged terrain over a full window triggers a bounded recovery.
-        assert!(matches!(scan(980, &[]), Input::Swipe(_)));
+        // Stop the ignored pointer. No blocking swipe precedes the next scan.
+        assert_eq!(scan(980, &[]), Input::Delay(15));
+        assert!(matches!(scan(1010, &[]), Input::Move { .. }));
         let fish = [[640., 240.]];
-        assert!(matches!(scan(2100, fish.as_slice()), Input::Delay(_)));
         assert!(matches!(
-            scan(2200, fish.as_slice()),
+            scan(1090, fish.as_slice()),
             Input::Move { tracking: true, .. }
         ));
-        assert!(matches!(scan(2400, fish.as_slice()), Input::Delay(_)));
+        assert!(matches!(
+            scan(1160, fish.as_slice()),
+            Input::Move { tracking: true, .. }
+        ));
+        assert!(matches!(scan(1360, fish.as_slice()), Input::Delay(_)));
         assert_eq!(session.request(), Request::Aim);
     }
 }
