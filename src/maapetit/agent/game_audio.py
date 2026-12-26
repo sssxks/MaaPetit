@@ -1,8 +1,8 @@
 """Game audio capture shared by audio-driven features.
 
 `GameAudioCapture` records what the game plays through WASAPI loopback and hands out
-mono 48 kHz blocks of 20 ms. The agent ships no audio package, so WASAPI is called
-through `ctypes`; petit-audio converts the packets and tracks the stream clock.
+mono 48 kHz blocks of 20 ms. petit-audio owns the WASAPI stream, converts packets
+and tracks the stream clock on the capture thread.
 
 Sources
 -------
@@ -68,16 +68,14 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Callable
-import ctypes
 from dataclasses import dataclass
-from functools import cache
 import itertools
 import logging
 import math
 import sys
 import threading
 import time
-from typing import Literal, NamedTuple
+from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
@@ -98,12 +96,6 @@ type Samples = NDArray[np.float64]
 type Source = Literal["process", "system"]
 
 # ------------------------------------------------------------------ tunables
-# 200 ms WASAPI buffer: rides out Python GC pauses while keeping latency bounded.
-_BUFFER_HNS = 2_000_000
-# Longest sleep between buffer checks. The stream's event normally ends the wait as
-# soon as a packet is ready; the timeout covers an engine that never signals it.
-_WAIT_SEC = 0.02
-_ACTIVATE_TIMEOUT = 2.0
 # Step of the waits in `start()`, so that a stop request is seen in time.
 _POLL_SEC = 0.05
 # How long `stop()` waits for the thread to release the device.
@@ -133,14 +125,6 @@ class MixFormat:
     bits: int
     is_float: bool
     block_align: int
-
-
-class _Packet(NamedTuple):
-    data: bytes | None  # None: silent packet
-    frames: int
-    flags: int
-    qpc: float | None  # perf_counter seconds of the first frame, if the source gave one
-    received: float  # perf_counter right after GetBuffer
 
 
 # ------------------------------------------------------------------ conversion
@@ -181,596 +165,20 @@ class _Timeline:
                 for t, position, data, gap in blocks]
 
 
-# ------------------------------------------------------------------ COM plumbing
-
-_HRESULT = ctypes.c_long
-_S_OK = 0
-_E_NOINTERFACE = -2147467262  # 0x80004002
-_E_POINTER = -2147467261  # 0x80004003
-_E_UNEXPECTED = -2147418113  # 0x8000FFFF
-_RPC_E_CHANGED_MODE = -2147417850  # 0x80010106
-_AUDCLNT_S_BUFFER_EMPTY = 0x08890001
-_COINIT_MULTITHREADED = 0x0
-_CLSCTX_ALL = 23
-
-_CLSID_MMDeviceEnumerator = "{BCDE0395-E52F-467C-8E3D-C4579291692E}"
-_IID_IMMDeviceEnumerator = "{A95664D2-9614-4F35-A746-DE8DB63617E6}"
-_IID_IAudioClient = "{1CB9AD4C-DBFA-4C32-B178-C2F568A703B2}"
-_IID_IAudioCaptureClient = "{C8ADBD64-E71E-48A0-A4DE-185C395CD317}"
-_IID_IUnknown = "{00000000-0000-0000-C000-000000000046}"
-_IID_IAgileObject = "{94EA2B94-E9CC-49E0-C0FF-EE64CA8F5B90}"
-_IID_IActivateAudioInterfaceCompletionHandler = "{41D949AB-9862-444A-80F6-C261334DA5EB}"
-
-_E_RENDER = 0
-_E_CONSOLE = 0
-_AUDCLNT_SHAREMODE_SHARED = 0
-_AUDCLNT_STREAMFLAGS_LOOPBACK = 0x00020000
-_AUDCLNT_STREAMFLAGS_EVENTCALLBACK = 0x00040000
-_AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY = 0x08000000
-_AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM = 0x80000000
-_AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY = 0x1
-_AUDCLNT_BUFFERFLAGS_SILENT = 0x2
-_AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR = 0x4
-_WAVE_FORMAT_PCM = 1
-_WAVE_FORMAT_IEEE_FLOAT = 3
-_WAVE_FORMAT_EXTENSIBLE = 0xFFFE
-_KSDATAFORMAT_SUBTYPE_PCM = "{00000001-0000-0010-8000-00AA00389B71}"
-_KSDATAFORMAT_SUBTYPE_IEEE_FLOAT = "{00000003-0000-0010-8000-00AA00389B71}"
-
-_VT_BLOB = 65
-_ACTIVATION_TYPE_PROCESS_LOOPBACK = 1
-_PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE = 0
-_VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK = "VAD\\Process_Loopback"
-# Process loopback has no mix format to ask for: request 48 kHz float stereo and let
-# the engine convert.
-_PROCESS_FORMAT = MixFormat(rate=SAMPLE_RATE, channels=2, bits=32, is_float=True, block_align=8)
-
-
-class GUID(ctypes.Structure):
-    _fields_ = [
-        ("Data1", ctypes.c_uint32),
-        ("Data2", ctypes.c_uint16),
-        ("Data3", ctypes.c_uint16),
-        ("Data4", ctypes.c_ubyte * 8),
-    ]
-
-    def __init__(self, text: str | None = None) -> None:
-        super().__init__()
-        if text:
-            parts = text.strip("{}").split("-")
-            self.Data1 = int(parts[0], 16)
-            self.Data2 = int(parts[1], 16)
-            self.Data3 = int(parts[2], 16)
-            tail = parts[3] + parts[4]
-            for i in range(8):
-                self.Data4[i] = int(tail[i * 2:i * 2 + 2], 16)
-
-    def __str__(self) -> str:
-        tail = bytes(self.Data4).hex().upper()
-        return f"{{{self.Data1:08X}-{self.Data2:04X}-{self.Data3:04X}-{tail[:4]}-{tail[4:]}}}"
-
-
-class WAVEFORMATEX(ctypes.Structure):
-    _pack_ = 1
-    _fields_ = [
-        ("wFormatTag", ctypes.c_uint16),
-        ("nChannels", ctypes.c_uint16),
-        ("nSamplesPerSec", ctypes.c_uint32),
-        ("nAvgBytesPerSec", ctypes.c_uint32),
-        ("nBlockAlign", ctypes.c_uint16),
-        ("wBitsPerSample", ctypes.c_uint16),
-        ("cbSize", ctypes.c_uint16),
-    ]
-
-
-class WAVEFORMATEXTENSIBLE(ctypes.Structure):
-    _pack_ = 1
-    _fields_ = [
-        ("Format", WAVEFORMATEX),
-        ("wValidBitsPerSample", ctypes.c_uint16),
-        ("dwChannelMask", ctypes.c_uint32),
-        ("SubFormat", GUID),
-    ]
-
-
-class _Blob(ctypes.Structure):
-    _fields_ = [("cbSize", ctypes.c_uint32), ("pBlobData", ctypes.c_void_p)]
-
-
-class _PropVariant(ctypes.Structure):
-    """PROPVARIANT holding a VT_BLOB (24 bytes on 64-bit Windows)."""
-
-    _fields_ = [
-        ("vt", ctypes.c_uint16),
-        ("wReserved1", ctypes.c_uint16),
-        ("wReserved2", ctypes.c_uint16),
-        ("wReserved3", ctypes.c_uint16),
-        ("blob", _Blob),
-    ]
-
-
-class _ProcessLoopbackParams(ctypes.Structure):
-    _fields_ = [("TargetProcessId", ctypes.c_uint32), ("ProcessLoopbackMode", ctypes.c_int32)]
-
-
-class _ActivationParams(ctypes.Structure):
-    """AUDIOCLIENT_ACTIVATION_PARAMS (12 bytes)."""
-
-    _fields_ = [("ActivationType", ctypes.c_int32), ("ProcessLoopbackParams", _ProcessLoopbackParams)]
-
-
-def _com_method(ptr: ctypes.c_void_p, index: int, restype, argtypes) -> Callable[..., int]:
-    vtbl = ctypes.cast(ptr, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
-    proto = ctypes.WINFUNCTYPE(restype, ctypes.c_void_p, *argtypes)
-    return proto(vtbl[index])
-
-
-def _check(hr: int, what: str) -> None:
-    if hr < 0:
-        raise OSError(f"{what} failed (HRESULT 0x{hr & 0xFFFFFFFF:08X})")
-
-
-def _release(ptr: ctypes.c_void_p) -> None:
-    if ptr and ptr.value:
-        try:
-            _com_method(ptr, 2, ctypes.c_ulong, [])(ptr)
-        except Exception:
-            pass
-
-
-def _parse_format(fmt_ptr: ctypes.c_void_p) -> MixFormat:
-    fmt = ctypes.cast(fmt_ptr, ctypes.POINTER(WAVEFORMATEX)).contents
-    is_float = fmt.wFormatTag == _WAVE_FORMAT_IEEE_FLOAT
-    if fmt.wFormatTag == _WAVE_FORMAT_EXTENSIBLE:
-        extension = ctypes.sizeof(WAVEFORMATEXTENSIBLE) - ctypes.sizeof(WAVEFORMATEX)
-        if fmt.cbSize < extension:
-            # SubFormat would be read past the end of the format.
-            raise OSError(f"truncated extensible mix format (cbSize {fmt.cbSize} < {extension})")
-        ext = ctypes.cast(fmt_ptr, ctypes.POINTER(WAVEFORMATEXTENSIBLE)).contents
-        subformat = bytes(ext.SubFormat)
-        is_float = subformat == bytes(GUID(_KSDATAFORMAT_SUBTYPE_IEEE_FLOAT))
-        if not is_float and subformat != bytes(GUID(_KSDATAFORMAT_SUBTYPE_PCM)):
-            raise OSError(f"unsupported mix subformat {ext.SubFormat}")
-    elif fmt.wFormatTag not in (_WAVE_FORMAT_PCM, _WAVE_FORMAT_IEEE_FLOAT):
-        raise OSError(f"unsupported mix format tag {fmt.wFormatTag}")
-    if fmt.nSamplesPerSec <= 0 or fmt.nChannels <= 0 or fmt.nBlockAlign <= 0:
-        raise OSError("invalid mix format")
-    bits = int(fmt.wBitsPerSample)
-    if bits not in ((32, 64) if is_float else (16, 24, 32)):
-        # Only what `_to_mono` converts: anything else fails here, at open, and not on
-        # the first packet after `start()` has reported success.
-        raise OSError(f"unsupported mix sample type: {bits}-bit {'float' if is_float else 'PCM'}")
-    if fmt.nBlockAlign != fmt.nChannels * (bits // 8):
-        # Conversion reads packed frames of nChannels samples of wBitsPerSample each.
-        raise OSError(f"unsupported mix layout: {fmt.nChannels} ch x {bits} bit "
-                      f"in {fmt.nBlockAlign}-byte frames")
-    return MixFormat(
-        rate=int(fmt.nSamplesPerSec),
-        channels=int(fmt.nChannels),
-        bits=bits,
-        is_float=is_float,
-        block_align=int(fmt.nBlockAlign),
-    )
-
-
-def _require_windows() -> None:
-    if sys.platform != "win32":
-        raise OSError("game audio capture needs Windows (WASAPI)")
-
-
-@cache
-def _ole32() -> ctypes.WinDLL:
-    """A private ole32 handle, so these prototypes never touch ``ctypes.windll.ole32``."""
-    ole32 = ctypes.WinDLL("ole32")
-    ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
-    ole32.CoInitializeEx.restype = _HRESULT
-    ole32.CoUninitialize.argtypes = []
-    ole32.CoUninitialize.restype = None
-    ole32.CoCreateInstance.argtypes = [ctypes.POINTER(GUID), ctypes.c_void_p, ctypes.c_uint32,
-                                       ctypes.POINTER(GUID), ctypes.POINTER(ctypes.c_void_p)]
-    ole32.CoCreateInstance.restype = _HRESULT
-    ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
-    ole32.CoTaskMemFree.restype = None
-    return ole32
-
-
-_WAIT_FAILED = 0xFFFFFFFF
-
-
-@cache
-def _kernel32() -> ctypes.WinDLL:
-    """A private kernel32 handle for the stream's wake-up event."""
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.CreateEventW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_wchar_p]
-    kernel32.CreateEventW.restype = ctypes.c_void_p
-    kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
-    kernel32.WaitForSingleObject.restype = ctypes.c_uint32
-    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
-    kernel32.CloseHandle.restype = ctypes.c_int
-    return kernel32
-
-
-def _com_initialize() -> bool:
-    """Join the multithreaded apartment; ``True`` if `CoUninitialize` is owed."""
-    if sys.platform != "win32":
-        return False
-    hr = _ole32().CoInitializeEx(None, _COINIT_MULTITHREADED)
-    if hr == _RPC_E_CHANGED_MODE:
-        return False
-    _check(hr, "CoInitializeEx")
-    return True
-
-
-def _com_uninitialize() -> None:
-    try:
-        _ole32().CoUninitialize()
-    except Exception:
-        pass
-
-
-# Process loopback completes asynchronously on a system thread, and the system may
-# release the completion handler after the activation call has returned (also after
-# a timeout). Each handler therefore lives in this registry until its COM reference
-# count reaches zero, and the vtable plus its callbacks live for the whole process.
-class _HandlerObject(ctypes.Structure):
-    _fields_ = [("vtable", ctypes.c_void_p)]
-
-
-class _HandlerState:
-    __slots__ = ("done", "keep", "obj", "refs")
-
-    def __init__(self, obj: _HandlerObject, done: threading.Event, keep: tuple[object, ...]) -> None:
-        self.obj = obj
-        self.done = done
-        self.keep = keep
-        self.refs = 1
-
-
-_handlers: dict[int, _HandlerState] = {}
-_handlers_lock = threading.Lock()
-
-
-@cache
-def _handler_iids() -> frozenset[bytes]:
-    return frozenset(
-        bytes(GUID(iid))
-        for iid in (_IID_IUnknown, _IID_IAgileObject, _IID_IActivateAudioInterfaceCompletionHandler)
-    )
-
-
-def _handler_add_ref(this: int | None) -> int:
-    with _handlers_lock:
-        state = _handlers.get(this or 0)
-        if state is None:
-            return 0
-        state.refs += 1
-        return state.refs
-
-
-def _handler_release(this: int | None) -> int:
-    with _handlers_lock:
-        state = _handlers.get(this or 0)
-        if state is None:
-            return 0
-        state.refs -= 1
-        if state.refs <= 0:
-            del _handlers[this or 0]
-            return 0
-        return state.refs
-
-
-def _handler_query(this: int | None, iid: int | None, out) -> int:
-    try:
-        if not out:
-            return _E_POINTER
-        out[0] = None
-        if not this or not iid or ctypes.string_at(iid, 16) not in _handler_iids():
-            return _E_NOINTERFACE
-        if _handler_add_ref(this) == 0:
-            return _E_NOINTERFACE
-        out[0] = this
-        return _S_OK
-    except Exception:
-        return _E_UNEXPECTED
-
-
-def _handler_completed(this: int | None, _operation: int | None) -> int:
-    try:
-        with _handlers_lock:
-            state = _handlers.get(this or 0)
-        if state is not None:
-            state.done.set()
-    except Exception:
-        pass
-    return _S_OK
-
-
-@cache
-def _handler_vtable() -> tuple[ctypes.Array[ctypes.c_void_p], tuple[object, ...]]:
-    query = ctypes.WINFUNCTYPE(_HRESULT, ctypes.c_void_p, ctypes.c_void_p,
-                               ctypes.POINTER(ctypes.c_void_p))(_handler_query)
-    add_ref = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(_handler_add_ref)
-    release = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(_handler_release)
-    completed = ctypes.WINFUNCTYPE(_HRESULT, ctypes.c_void_p, ctypes.c_void_p)(_handler_completed)
-    callbacks = (query, add_ref, release, completed)
-    table = (ctypes.c_void_p * 4)(*(ctypes.cast(cb, ctypes.c_void_p).value for cb in callbacks))
-    return table, callbacks
-
-
-class _CompletionHandler:
-    """An `IActivateAudioInterfaceCompletionHandler` (also `IAgileObject`)."""
-
-    def __init__(self, keep: tuple[object, ...] = ()) -> None:
-        self.done = threading.Event()
-        with _handlers_lock:
-            # Under the lock because @cache may run the function in two threads at once:
-            # the table that loses would be freed while COM still calls through it.
-            table, _ = _handler_vtable()
-            obj = _HandlerObject(ctypes.cast(table, ctypes.c_void_p).value)
-            self.address = ctypes.addressof(obj)
-            _handlers[self.address] = _HandlerState(obj, self.done, keep)
-
-    def release(self) -> None:
-        """Drop the creator's reference; the object lives on while COM holds one."""
-        _handler_release(self.address)
-
-
-@cache
-def _activate_audio_interface_async() -> Callable[..., int]:
-    fn = ctypes.WinDLL("Mmdevapi").ActivateAudioInterfaceAsync
-    fn.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(GUID), ctypes.POINTER(_PropVariant),
-                   ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
-    fn.restype = _HRESULT
-    return fn
-
-
-# ------------------------------------------------------------------ WASAPI streams
-
-
-class _WasapiStream:
-    """A started event-driven loopback `IAudioClient` with its capture service.
-
-    Used by the capture thread only. The client must have been initialized with
-    ``AUDCLNT_STREAMFLAGS_EVENTCALLBACK``. The stream takes over the caller's
-    reference to ``client`` only when the constructor succeeds; on failure the caller
-    still owns (and releases) it.
-    """
-
-    def __init__(self, source: Source, client: ctypes.c_void_p, fmt: MixFormat) -> None:
-        self.source: Source = source
-        self.format = fmt
-        self._client = client
-        self._capture = ctypes.c_void_p()
-        self._event: int | None = None
-        self._started = False
-        try:
-            _check(
-                _com_method(client, 14, _HRESULT, [ctypes.POINTER(GUID), ctypes.POINTER(ctypes.c_void_p)])(
-                    client, ctypes.byref(GUID(_IID_IAudioCaptureClient)), ctypes.byref(self._capture)
-                ),
-                "IAudioClient.GetService(IAudioCaptureClient)",
-            )
-            self._next_packet_size = _com_method(self._capture, 5, _HRESULT, [ctypes.POINTER(ctypes.c_uint32)])
-            self._get_buffer = _com_method(
-                self._capture, 3, _HRESULT,
-                [ctypes.POINTER(ctypes.POINTER(ctypes.c_ubyte)), ctypes.POINTER(ctypes.c_uint32),
-                 ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint64),
-                 ctypes.POINTER(ctypes.c_uint64)],
-            )
-            self._release_buffer = _com_method(self._capture, 4, _HRESULT, [ctypes.c_uint32])
-            # Auto-reset: a packet signalled while the thread is still reading makes the
-            # next wait return at once, so no packet is slept through.
-            self._event = _kernel32().CreateEventW(None, False, False, None)
-            if not self._event:
-                raise ctypes.WinError(ctypes.get_last_error())
-            _check(_com_method(client, 13, _HRESULT, [ctypes.c_void_p])(client, self._event),
-                   "IAudioClient.SetEventHandle")
-            _check(_com_method(client, 10, _HRESULT, [])(client), "IAudioClient.Start")
-            self._started = True
-        except BaseException:
-            self._client = ctypes.c_void_p()  # still the caller's
-            _release(self._capture)
-            self._capture = ctypes.c_void_p()
-            self._close_event()  # the client never started, so it never signals it
-            raise
-        self._size = ctypes.c_uint32()
-        self._data = ctypes.POINTER(ctypes.c_ubyte)()
-        self._frames = ctypes.c_uint32()
-        self._flags = ctypes.c_uint32()
-        self._device_position = ctypes.c_uint64()
-        self._qpc = ctypes.c_uint64()
-
-    def read(self) -> _Packet | None:
-        """The next packet, or ``None`` if none is waiting."""
-        _check(self._next_packet_size(self._capture, ctypes.byref(self._size)), "GetNextPacketSize")
-        if self._size.value == 0:
-            return None
-        hr = self._get_buffer(self._capture, ctypes.byref(self._data), ctypes.byref(self._frames),
-                              ctypes.byref(self._flags), ctypes.byref(self._device_position),
-                              ctypes.byref(self._qpc))
-        _check(hr, "GetBuffer")
-        if hr == _AUDCLNT_S_BUFFER_EMPTY:  # nothing acquired, so nothing to release
-            return None
-        received = time.perf_counter()
-        frames = int(self._frames.value)
-        try:
-            flags = int(self._flags.value)
-            data: bytes | None = None
-            if frames and self._data and not flags & _AUDCLNT_BUFFERFLAGS_SILENT:
-                data = ctypes.string_at(self._data, frames * self.format.block_align)
-            qpc_raw = int(self._qpc.value)
-            qpc = qpc_raw * 1e-7 if qpc_raw and not flags & _AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR else None
-        finally:
-            _check(self._release_buffer(self._capture, frames), "ReleaseBuffer")
-        return _Packet(data, frames, flags, qpc, received) if frames else None
-
-    def wait(self, timeout: float) -> None:
-        """Sleep, without holding the GIL, until a packet is signalled or ``timeout`` passes."""
-        if _kernel32().WaitForSingleObject(self._event, max(0, int(timeout * 1000))) == _WAIT_FAILED:
-            raise ctypes.WinError(ctypes.get_last_error())
-
-    def close(self) -> None:
-        if self._started:
-            self._started = False
-            try:
-                _com_method(self._client, 11, _HRESULT, [])(self._client)
-            except Exception:
-                pass
-        _release(self._capture)
-        self._capture = ctypes.c_void_p()
-        _release(self._client)
-        self._client = ctypes.c_void_p()
-        self._close_event()  # last: nothing is left to signal it
-
-    def _close_event(self) -> None:
-        if self._event:
-            _kernel32().CloseHandle(self._event)
-        self._event = None
-
-
-def _open_system_loopback() -> _WasapiStream:
-    """Loopback of the default render endpoint in its mix format."""
-    ole32 = _ole32()
-    enum = ctypes.c_void_p()
-    device = ctypes.c_void_p()
-    client = ctypes.c_void_p()
-    fmt_ptr = ctypes.c_void_p()
-    try:
-        _check(
-            ole32.CoCreateInstance(
-                ctypes.byref(GUID(_CLSID_MMDeviceEnumerator)), None, _CLSCTX_ALL,
-                ctypes.byref(GUID(_IID_IMMDeviceEnumerator)), ctypes.byref(enum),
-            ),
-            "CoCreateInstance(MMDeviceEnumerator)",
-        )
-        _check(
-            _com_method(enum, 4, _HRESULT, [ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)])(
-                enum, _E_RENDER, _E_CONSOLE, ctypes.byref(device)
-            ),
-            "GetDefaultAudioEndpoint",
-        )
-        _check(
-            _com_method(
-                device, 3, _HRESULT,
-                [ctypes.POINTER(GUID), ctypes.c_ulong, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
-            )(device, ctypes.byref(GUID(_IID_IAudioClient)), _CLSCTX_ALL, None, ctypes.byref(client)),
-            "IMMDevice.Activate(IAudioClient)",
-        )
-        _check(
-            _com_method(client, 8, _HRESULT, [ctypes.POINTER(ctypes.c_void_p)])(client, ctypes.byref(fmt_ptr)),
-            "IAudioClient.GetMixFormat",
-        )
-        fmt = _parse_format(fmt_ptr)
-        _check(
-            _com_method(
-                client, 3, _HRESULT,
-                [ctypes.c_int, ctypes.c_ulong, ctypes.c_longlong, ctypes.c_longlong,
-                 ctypes.c_void_p, ctypes.c_void_p],
-            )(client, _AUDCLNT_SHAREMODE_SHARED, _AUDCLNT_STREAMFLAGS_LOOPBACK | _AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-              _BUFFER_HNS, 0, fmt_ptr, None),
-            "IAudioClient.Initialize(system loopback)",
-        )
-        stream = _WasapiStream("system", client, fmt)
-        client = ctypes.c_void_p()  # owned by the stream now
-        return stream
-    finally:
-        if fmt_ptr.value:
-            ole32.CoTaskMemFree(fmt_ptr)
-        _release(client)
-        _release(device)
-        _release(enum)
-
-
-def _open_process_loopback(pid: int, stop: threading.Event) -> _WasapiStream:
-    """Loopback of process ``pid`` and its children (48 kHz float stereo)."""
+def _check_process(pid: int) -> None:
     build = sys.getwindowsversion().build
     if build < PROCESS_LOOPBACK_MIN_BUILD:
         raise OSError(f"process loopback needs Windows build {PROCESS_LOOPBACK_MIN_BUILD} or later "
                       f"(this is {build})")
-    if pid <= 0:
+    if not 0 < pid <= 0xFFFFFFFF:
         raise OSError(f"invalid process id {pid}")
-    params = _ActivationParams(
-        _ACTIVATION_TYPE_PROCESS_LOOPBACK,
-        _ProcessLoopbackParams(pid, _PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE),
-    )
-    variant = _PropVariant(vt=_VT_BLOB)
-    variant.blob = _Blob(ctypes.sizeof(params), ctypes.cast(ctypes.pointer(params), ctypes.c_void_p))
-    iid = GUID(_IID_IAudioClient)
-    # The parameters stay alive with the handler in case the system reads them late.
-    handler = _CompletionHandler(keep=(params, variant, iid))
-    operation = ctypes.c_void_p()
-    unknown = ctypes.c_void_p()
-    client = ctypes.c_void_p()
-    try:
-        _check(
-            _activate_audio_interface_async()(
-                _VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, ctypes.byref(iid), ctypes.byref(variant),
-                handler.address, ctypes.byref(operation),
-            ),
-            "ActivateAudioInterfaceAsync(process loopback)",
-        )
-        deadline = time.perf_counter() + _ACTIVATE_TIMEOUT
-        while not handler.done.wait(0.02):
-            if stop.is_set():
-                raise OSError("stopped while activating process loopback")
-            if time.perf_counter() >= deadline:
-                raise OSError("process loopback activation timed out")
-        status = _HRESULT()
-        _check(
-            _com_method(operation, 3, _HRESULT, [ctypes.POINTER(_HRESULT), ctypes.POINTER(ctypes.c_void_p)])(
-                operation, ctypes.byref(status), ctypes.byref(unknown)
-            ),
-            "GetActivateResult",
-        )
-        _check(status.value, "process loopback activation")
-        if not unknown.value:
-            raise OSError("process loopback activation returned no interface")
-        _check(
-            _com_method(unknown, 0, _HRESULT, [ctypes.POINTER(GUID), ctypes.POINTER(ctypes.c_void_p)])(
-                unknown, ctypes.byref(iid), ctypes.byref(client)
-            ),
-            "QueryInterface(IAudioClient)",
-        )
-        fmt = _PROCESS_FORMAT
-        wave = WAVEFORMATEX(
-            _WAVE_FORMAT_IEEE_FLOAT, fmt.channels, fmt.rate, fmt.rate * fmt.block_align,
-            fmt.block_align, fmt.bits, 0,
-        )
-        _check(
-            _com_method(
-                client, 3, _HRESULT,
-                [ctypes.c_int, ctypes.c_ulong, ctypes.c_longlong, ctypes.c_longlong,
-                 ctypes.POINTER(WAVEFORMATEX), ctypes.c_void_p],
-            )(client, _AUDCLNT_SHAREMODE_SHARED,
-              _AUDCLNT_STREAMFLAGS_LOOPBACK | _AUDCLNT_STREAMFLAGS_EVENTCALLBACK
-              | _AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | _AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-              _BUFFER_HNS, 0, ctypes.byref(wave), None),
-            "IAudioClient.Initialize(process loopback)",
-        )
-        stream = _WasapiStream("process", client, fmt)
-        client = ctypes.c_void_p()  # owned by the stream now
-        return stream
-    finally:
-        _release(client)
-        _release(unknown)
-        _release(operation)
-        handler.release()
 
 
 def window_process_id(hwnd: int | None) -> int | None:
     """Process id owning window ``hwnd`` (``None`` if unknown or not on Windows)."""
     if sys.platform != "win32" or not hwnd:
         return None
-    from ctypes import wintypes
-
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
-    fn = user32.GetWindowThreadProcessId
-    fn.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-    fn.restype = wintypes.DWORD
-    pid = wintypes.DWORD()
-    if not fn(hwnd, ctypes.byref(pid)):
-        return None
-    return int(pid.value) or None
+    return _native.audio_window_process_id(hwnd)
 
 
 # ------------------------------------------------------------------ capture
@@ -973,81 +381,71 @@ class GameAudioCapture:
             self._cond.notify_all()
 
     # ---------------------------------------------------------------- capture thread
-    def _open_stream(self) -> _WasapiStream:
-        if self.process_id is None:
-            if not self.system_fallback:
-                raise OSError("no process id was given and recording the whole playback device is not allowed")
-            return self._open_system_loopback()
-        try:
-            return self._open_process_loopback(self.process_id)
-        except Exception as exc:
-            self._process_error = str(exc) or type(exc).__name__
-            if not self.system_fallback or self._stop.is_set():
-                raise
-            # A warning, because other programs are recorded too from here on.
-            _LOG.warning("进程回环不可用，改为录制默认播放设备的全部声音：%s", exc)
-        return self._open_system_loopback()
+    def _capture(self, pid: int | None) -> None:
+        if sys.platform != "win32":
+            raise OSError("game audio capture needs Windows (WASAPI)")
+        if pid is None:
+            _native.audio_system_loopback(self._timeline._inner, self._stop.is_set,
+                                          self._opened_system, self._publish, self._failed)
+        else:
+            _check_process(pid)
+            _native.audio_process_loopback(self._timeline._inner, pid, self._stop.is_set,
+                                           self._opened_process, self._publish, self._failed)
 
-    def _open_process_loopback(self, pid: int) -> _WasapiStream:
-        _require_windows()
-        return _open_process_loopback(pid, self._stop)
+    def _opened_process(self, rate: int, channels: int, bits: int, is_float: bool, align: int) -> None:
+        self._begin("process", MixFormat(rate, channels, bits, is_float, align))
 
-    def _open_system_loopback(self) -> _WasapiStream:
-        _require_windows()
-        return _open_system_loopback()
+    def _opened_system(self, rate: int, channels: int, bits: int, is_float: bool, align: int) -> None:
+        self._begin("system", MixFormat(rate, channels, bits, is_float, align))
 
-    def _run(self) -> None:
-        stream: _WasapiStream | None = None
-        com = False
-        try:
-            com = _com_initialize()
-            stream = self._open_stream()
-            fmt = stream.format
-            self._format = fmt
-            self._source = stream.source
-            self._timeline.begin_stream(fmt.rate)
-            if self._stop.is_set():
-                return
+    def _begin(self, source: Source, fmt: MixFormat) -> None:
+        self._source = source
+        self._format = fmt
+        if not self._stop.is_set():
             self._opened = self._running = True
             self._ready.set()
-            while not self._stop.is_set():
-                packet = stream.read()
-                if packet is None:
-                    stream.wait(_WAIT_SEC)
-                    continue
-                if packet.data is None:
-                    mono = np.zeros(packet.frames, dtype=np.float64)
-                else:
-                    mono = _to_mono(packet.data, packet.frames, fmt)
-                blocks = self._timeline.push(
-                    mono, packet.qpc, bool(packet.flags & _AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY),
-                    packet.received,
-                )
-                if blocks:
-                    self._publish(blocks)
+
+    def _run(self) -> None:
+        try:
+            pid = self.process_id
+            if pid is not None:
+                try:
+                    self._capture(pid)
+                    return
+                except OSError as exc:
+                    # Only an opening failure permits fallback. A device error
+                    # after Start must never widen the recording scope.
+                    if self._source is not None:
+                        raise
+                    self._process_error = str(exc) or type(exc).__name__
+                    if not self.system_fallback or self._stop.is_set():
+                        raise
+                    _LOG.warning("进程回环不可用，改为录制默认播放设备的全部声音：%s", exc)
+            elif not self.system_fallback:
+                raise OSError("no process id was given and recording the whole playback device is not allowed")
+            self._capture(None)
         except Exception as exc:  # the capture must never take the agent down
-            if not self._stop.is_set():  # keep start()'s own message
-                self._error = str(exc) or type(exc).__name__
-                if self._running:
-                    _LOG.warning("游戏音频采集中断：%s", exc)
+            self._failed(exc)
         finally:
-            if stream is not None:
-                stream.close()
-            if com:
-                _com_uninitialize()
             self._running = False
             self._ready.set()
 
-    def _publish(self, blocks: list[tuple[float, int, Samples, bool]]) -> None:
+    def _failed(self, exc: Exception) -> None:
+        if not self._stop.is_set():  # keep start()'s own message
+            self._error = str(exc) or type(exc).__name__
+            if self._running:
+                _LOG.warning("游戏音频采集中断：%s", exc)
+
+    def _publish(self, t: float, position: int, data: bytearray, gap: bool) -> None:
+        samples = np.frombuffer(data, dtype=np.float64)
+        # Float streams and the low-pass can overshoot full scale, and a NaN
+        # would stay in a reader's running averages for good.
+        np.clip(samples, -1.0, 1.0, out=samples)
+        samples[np.isnan(samples)] = 0.0
+        samples.setflags(write=False)
         with self._cond:
-            for t, position, samples, gap in blocks:
-                # Float streams and the low-pass can overshoot full scale, and a float stream
-                # can carry NaN, which would stay in a reader's running averages for good.
-                np.clip(samples, -1.0, 1.0, out=samples)
-                samples[np.isnan(samples)] = 0.0
-                samples.setflags(write=False)
-                self._blocks.append(AudioBlock(self._next_index, t, position, samples, gap))
-                self._next_index += 1
+            self._blocks.append(AudioBlock(self._next_index, t, position, samples, gap))
+            self._next_index += 1
             self._cond.notify_all()
 
 

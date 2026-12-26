@@ -19,9 +19,18 @@ fn audio_process_loopback(
     stopped: Py<PyAny>,
     opened: Py<PyAny>,
     publish: Py<PyAny>,
+    failed: Py<PyAny>,
 ) -> PyResult<()> {
     let pid = NonZeroU32::new(pid).ok_or_else(|| PyOSError::new_err("invalid process id 0"))?;
-    capture(py, timeline, Source::Process(pid), stopped, opened, publish)
+    capture(
+        py,
+        timeline,
+        Source::Process(pid),
+        stopped,
+        opened,
+        publish,
+        failed,
+    )
 }
 
 #[pyfunction]
@@ -31,8 +40,17 @@ fn audio_system_loopback(
     stopped: Py<PyAny>,
     opened: Py<PyAny>,
     publish: Py<PyAny>,
+    failed: Py<PyAny>,
 ) -> PyResult<()> {
-    capture(py, timeline, Source::System, stopped, opened, publish)
+    capture(
+        py,
+        timeline,
+        Source::System,
+        stopped,
+        opened,
+        publish,
+        failed,
+    )
 }
 
 enum Source {
@@ -47,6 +65,7 @@ fn capture(
     stopped: Py<PyAny>,
     opened: Py<PyAny>,
     publish: Py<PyAny>,
+    failed: Py<PyAny>,
 ) -> PyResult<()> {
     // detach is synchronous. The apartment, stream, and all their destructors
     // stay on the capture thread, including on cancellation or Python errors.
@@ -80,30 +99,38 @@ fn capture(
                 (fmt.rate.get(), fmt.channels, bits, float, fmt.block_align),
             )
         })?;
-        while !stopping()? {
-            let Some(packet) = stream.read().map_err(PyOSError::new_err)? else {
-                stream
-                    .wait(Duration::from_millis(20))
-                    .map_err(PyOSError::new_err)?;
-                continue;
-            };
-            let mut result = Ok(());
-            clock.push(
-                packet.mono,
-                packet.qpc,
-                packet.discontinuity,
-                packet.received,
-                |block| {
-                    if result.is_ok() {
-                        result = Python::attach(|py| {
-                            let data = sample_bytes(py, block.samples)?;
-                            publish.call1(py, (block.t, block.position, data, block.gap))?;
-                            Ok::<_, PyErr>(())
-                        });
-                    }
-                },
-            );
-            result?;
+        // Notify readers before Stop and interface release, which can block
+        // after device loss. No failure during streaming can trigger fallback.
+        let mut pump = || -> PyResult<()> {
+            while !stopping()? {
+                let Some(packet) = stream.read().map_err(PyOSError::new_err)? else {
+                    stream
+                        .wait(Duration::from_millis(20))
+                        .map_err(PyOSError::new_err)?;
+                    continue;
+                };
+                let mut result = Ok(());
+                clock.push(
+                    packet.mono,
+                    packet.qpc,
+                    packet.discontinuity,
+                    packet.received,
+                    |block| {
+                        if result.is_ok() {
+                            result = Python::attach(|py| {
+                                let data = sample_bytes(py, block.samples)?;
+                                publish.call1(py, (block.t, block.position, data, block.gap))?;
+                                Ok::<_, PyErr>(())
+                            });
+                        }
+                    },
+                );
+                result?;
+            }
+            Ok(())
+        };
+        if let Err(err) = pump() {
+            Python::attach(|py| failed.call1(py, (err.value(py),)))?;
         }
         Ok(())
     })

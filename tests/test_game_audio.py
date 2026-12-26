@@ -3,7 +3,14 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+from functools import cache
+import importlib.machinery
+import importlib.util
 import io
+import os
+from pathlib import Path
+import subprocess
+from typing import NamedTuple
 import sys
 import threading
 import time
@@ -47,10 +54,143 @@ def _timeline(rate: int = SR) -> ga._Timeline:
     return timeline
 
 
+# ctypes describes only the independent fake ABI. Production uses windows-rs.
+_BUFFER_HNS = 2_000_000
+_WAIT_SEC = 0.02
+_E_NOINTERFACE = -2147467262  # 0x80004002
+_E_POINTER = -2147467261  # 0x80004003
+_E_UNEXPECTED = -2147418113  # 0x8000FFFF
+_AUDCLNT_S_BUFFER_EMPTY = 0x08890001
+
+_CLSID_MMDeviceEnumerator = "{BCDE0395-E52F-467C-8E3D-C4579291692E}"
+_IID_IMMDeviceEnumerator = "{A95664D2-9614-4F35-A746-DE8DB63617E6}"
+_IID_IAudioClient = "{1CB9AD4C-DBFA-4C32-B178-C2F568A703B2}"
+_IID_IAudioCaptureClient = "{C8ADBD64-E71E-48A0-A4DE-185C395CD317}"
+_IID_IUnknown = "{00000000-0000-0000-C000-000000000046}"
+_IID_IAgileObject = "{94EA2B94-E9CC-49E0-C0FF-EE64CA8F5B90}"
+_IID_IActivateAudioInterfaceCompletionHandler = "{41D949AB-9862-444A-80F6-C261334DA5EB}"
+
+_E_RENDER = 0
+_E_CONSOLE = 0
+_AUDCLNT_SHAREMODE_SHARED = 0
+_AUDCLNT_STREAMFLAGS_LOOPBACK = 0x00020000
+_AUDCLNT_STREAMFLAGS_EVENTCALLBACK = 0x00040000
+_AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY = 0x08000000
+_AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM = 0x80000000
+_AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY = 0x1
+_AUDCLNT_BUFFERFLAGS_SILENT = 0x2
+_AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR = 0x4
+_WAVE_FORMAT_PCM = 1
+_WAVE_FORMAT_IEEE_FLOAT = 3
+_WAVE_FORMAT_EXTENSIBLE = 0xFFFE
+_KSDATAFORMAT_SUBTYPE_PCM = "{00000001-0000-0010-8000-00AA00389B71}"
+_KSDATAFORMAT_SUBTYPE_IEEE_FLOAT = "{00000003-0000-0010-8000-00AA00389B71}"
+
+
+class GUID(ctypes.Structure):
+    _fields_ = [
+        ("Data1", ctypes.c_uint32),
+        ("Data2", ctypes.c_uint16),
+        ("Data3", ctypes.c_uint16),
+        ("Data4", ctypes.c_ubyte * 8),
+    ]
+
+    def __init__(self, text: str | None = None) -> None:
+        super().__init__()
+        if text:
+            parts = text.strip("{}").split("-")
+            self.Data1 = int(parts[0], 16)
+            self.Data2 = int(parts[1], 16)
+            self.Data3 = int(parts[2], 16)
+            tail = parts[3] + parts[4]
+            for i in range(8):
+                self.Data4[i] = int(tail[i * 2:i * 2 + 2], 16)
+
+    def __str__(self) -> str:
+        tail = bytes(self.Data4).hex().upper()
+        return f"{{{self.Data1:08X}-{self.Data2:04X}-{self.Data3:04X}-{tail[:4]}-{tail[4:]}}}"
+
+
+class WAVEFORMATEX(ctypes.Structure):
+    _pack_ = 1
+    _fields_ = [
+        ("wFormatTag", ctypes.c_uint16),
+        ("nChannels", ctypes.c_uint16),
+        ("nSamplesPerSec", ctypes.c_uint32),
+        ("nAvgBytesPerSec", ctypes.c_uint32),
+        ("nBlockAlign", ctypes.c_uint16),
+        ("wBitsPerSample", ctypes.c_uint16),
+        ("cbSize", ctypes.c_uint16),
+    ]
+
+
+class WAVEFORMATEXTENSIBLE(ctypes.Structure):
+    _pack_ = 1
+    _fields_ = [
+        ("Format", WAVEFORMATEX),
+        ("wValidBitsPerSample", ctypes.c_uint16),
+        ("dwChannelMask", ctypes.c_uint32),
+        ("SubFormat", GUID),
+    ]
+
+
+class _Blob(ctypes.Structure):
+    _fields_ = [("cbSize", ctypes.c_uint32), ("pBlobData", ctypes.c_void_p)]
+
+
+class _PropVariant(ctypes.Structure):
+    """PROPVARIANT holding a VT_BLOB (24 bytes on 64-bit Windows)."""
+
+    _fields_ = [
+        ("vt", ctypes.c_uint16),
+        ("wReserved1", ctypes.c_uint16),
+        ("wReserved2", ctypes.c_uint16),
+        ("wReserved3", ctypes.c_uint16),
+        ("blob", _Blob),
+    ]
+
+
+class _ProcessLoopbackParams(ctypes.Structure):
+    _fields_ = [("TargetProcessId", ctypes.c_uint32), ("ProcessLoopbackMode", ctypes.c_int32)]
+
+
+class _ActivationParams(ctypes.Structure):
+    """AUDIOCLIENT_ACTIVATION_PARAMS (12 bytes)."""
+
+    _fields_ = [("ActivationType", ctypes.c_int32), ("ProcessLoopbackParams", _ProcessLoopbackParams)]
+
+
+class _Packet(NamedTuple):
+    data: bytes | None  # None: silent packet
+    frames: int
+    flags: int
+    qpc: float | None  # perf_counter seconds of the first frame, if the source gave one
+    received: float  # perf_counter right after GetBuffer
+
+
+@cache
+def _mock_native():
+    # Never substitute the production extension for this DLL. Its entry points
+    # only know how to invoke the fixtures below.
+    root = Path(__file__).resolve().parents[1]
+    target = root / ".build" / "wasapi-port" / "target"
+    subprocess.run(["cargo", "build", "--locked", "--offline", "-p", "petit-audio",
+                    "--example", "wasapi_mock", "--target-dir", str(target)], cwd=root,
+                   env={**os.environ, "PYO3_PYTHON": sys.executable, "CARGO_BUILD_JOBS": "2"}, check=True)
+    dll = target / "debug" / "examples" / "wasapi_mock.dll"
+    loader = importlib.machinery.ExtensionFileLoader("wasapi_mock", str(dll))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec is not None
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+@unittest.skipUnless(WINDOWS, "the Windows mix parser runs against a fake render device")
 class TestMixFormat(unittest.TestCase):
     def _ext(self, tag: int, channels: int, rate: int, bits: int, subformat: str = "",
-             cb_size: int = 22) -> ga.WAVEFORMATEXTENSIBLE:
-        ext = ga.WAVEFORMATEXTENSIBLE()
+             cb_size: int = 22) -> WAVEFORMATEXTENSIBLE:
+        ext = WAVEFORMATEXTENSIBLE()
         ext.Format.wFormatTag = tag
         ext.Format.nChannels = channels
         ext.Format.nSamplesPerSec = rate
@@ -59,32 +199,36 @@ class TestMixFormat(unittest.TestCase):
         ext.Format.wBitsPerSample = bits
         ext.Format.cbSize = cb_size
         if subformat:
-            ext.SubFormat = ga.GUID(subformat)
+            ext.SubFormat = GUID(subformat)
         return ext
 
-    def _parse(self, ext: ga.WAVEFORMATEXTENSIBLE) -> ga.MixFormat:
-        return ga._parse_format(ctypes.c_void_p(ctypes.addressof(ext)))
+    def _parse(self, ext: WAVEFORMATEXTENSIBLE) -> ga.MixFormat:
+        stream = _Probe(_Fixture(client=_FakeAudioClient(_FakeCaptureClient(), mix=ext)))
+        try:
+            return stream.format
+        finally:
+            stream.close()
 
     def test_extensible_float_stereo(self) -> None:
-        fmt = self._parse(self._ext(ga._WAVE_FORMAT_EXTENSIBLE, 2, 48000, 32, ga._KSDATAFORMAT_SUBTYPE_IEEE_FLOAT))
+        fmt = self._parse(self._ext(_WAVE_FORMAT_EXTENSIBLE, 2, 48000, 32, _KSDATAFORMAT_SUBTYPE_IEEE_FLOAT))
         self.assertEqual(fmt, ga.MixFormat(rate=48000, channels=2, bits=32, is_float=True, block_align=8))
 
     def test_extensible_pcm(self) -> None:
-        fmt = self._parse(self._ext(ga._WAVE_FORMAT_EXTENSIBLE, 2, 44100, 16, ga._KSDATAFORMAT_SUBTYPE_PCM))
+        fmt = self._parse(self._ext(_WAVE_FORMAT_EXTENSIBLE, 2, 44100, 16, _KSDATAFORMAT_SUBTYPE_PCM))
         self.assertEqual((fmt.rate, fmt.channels, fmt.bits, fmt.is_float), (44100, 2, 16, False))
 
     def test_plain_pcm16_mono(self) -> None:
-        fmt = self._parse(self._ext(ga._WAVE_FORMAT_PCM, 1, 44100, 16))
+        fmt = self._parse(self._ext(_WAVE_FORMAT_PCM, 1, 44100, 16))
         self.assertEqual((fmt.rate, fmt.channels, fmt.bits, fmt.is_float, fmt.block_align),
                          (44100, 1, 16, False, 2))
 
     def test_unsupported_formats_raise(self) -> None:
         with self.assertRaises(OSError):
-            self._parse(self._ext(ga._WAVE_FORMAT_EXTENSIBLE, 2, 48000, 32, ADPCM))
+            self._parse(self._ext(_WAVE_FORMAT_EXTENSIBLE, 2, 48000, 32, ADPCM))
         with self.assertRaises(OSError):
             self._parse(self._ext(2, 2, 48000, 16))
         with self.assertRaises(OSError):
-            self._parse(self._ext(ga._WAVE_FORMAT_PCM, 0, 48000, 16))
+            self._parse(self._ext(_WAVE_FORMAT_PCM, 0, 48000, 16))
 
     def test_extensible_needs_the_whole_subformat_guid(self) -> None:
         # Only the full KSDATAFORMAT_SUBTYPE_* GUIDs count, not their first field alone.
@@ -92,46 +236,46 @@ class TestMixFormat(unittest.TestCase):
                           "{00000001-0000-0010-8000-00AA00389B72}"):
             with self.subTest(subformat=subformat):
                 with self.assertRaises(OSError) as ctx:
-                    self._parse(self._ext(ga._WAVE_FORMAT_EXTENSIBLE, 2, 48000, 32, subformat))
+                    self._parse(self._ext(_WAVE_FORMAT_EXTENSIBLE, 2, 48000, 32, subformat))
                 self.assertIn(subformat, str(ctx.exception))
 
     def test_extensible_needs_the_whole_extension(self) -> None:
-        float_ext = ga._KSDATAFORMAT_SUBTYPE_IEEE_FLOAT
+        float_ext = _KSDATAFORMAT_SUBTYPE_IEEE_FLOAT
         with self.assertRaises(OSError) as ctx:
-            self._parse(self._ext(ga._WAVE_FORMAT_EXTENSIBLE, 2, 48000, 32, float_ext, cb_size=21))
+            self._parse(self._ext(_WAVE_FORMAT_EXTENSIBLE, 2, 48000, 32, float_ext, cb_size=21))
         self.assertIn("cbSize 21", str(ctx.exception))
-        longer = self._ext(ga._WAVE_FORMAT_EXTENSIBLE, 2, 48000, 32, float_ext, cb_size=24)
+        longer = self._ext(_WAVE_FORMAT_EXTENSIBLE, 2, 48000, 32, float_ext, cb_size=24)
         self.assertTrue(self._parse(longer).is_float)
         # Plain PCM and float formats have no extension to check.
-        self.assertEqual(self._parse(self._ext(ga._WAVE_FORMAT_IEEE_FLOAT, 2, 48000, 32, cb_size=0)), FLOAT_STEREO)
+        self.assertEqual(self._parse(self._ext(_WAVE_FORMAT_IEEE_FLOAT, 2, 48000, 32, cb_size=0)), FLOAT_STEREO)
 
     def test_every_accepted_sample_type_converts(self) -> None:
         for is_float, bits in ((True, 32), (True, 64), (False, 16), (False, 24), (False, 32)):
-            subformat = ga._KSDATAFORMAT_SUBTYPE_IEEE_FLOAT if is_float else ga._KSDATAFORMAT_SUBTYPE_PCM
+            subformat = _KSDATAFORMAT_SUBTYPE_IEEE_FLOAT if is_float else _KSDATAFORMAT_SUBTYPE_PCM
             with self.subTest(is_float=is_float, bits=bits):
-                fmt = self._parse(self._ext(ga._WAVE_FORMAT_EXTENSIBLE, 2, 48000, bits, subformat))
+                fmt = self._parse(self._ext(_WAVE_FORMAT_EXTENSIBLE, 2, 48000, bits, subformat))
                 self.assertEqual((fmt.is_float, fmt.bits, fmt.block_align), (is_float, bits, bits // 4))
                 np.testing.assert_array_equal(ga._to_mono(bytes(3 * fmt.block_align), 3, fmt), np.zeros(3))
 
     def test_other_sample_types_are_refused_at_open(self) -> None:
         # Refused by the parser, so start() reports them instead of the first packet failing.
-        for tag, bits, subformat in ((ga._WAVE_FORMAT_EXTENSIBLE, 16, ga._KSDATAFORMAT_SUBTYPE_IEEE_FLOAT),
-                                     (ga._WAVE_FORMAT_IEEE_FLOAT, 24, ""),
-                                     (ga._WAVE_FORMAT_PCM, 8, ""),
-                                     (ga._WAVE_FORMAT_EXTENSIBLE, 20, ga._KSDATAFORMAT_SUBTYPE_PCM)):
+        for tag, bits, subformat in ((_WAVE_FORMAT_EXTENSIBLE, 16, _KSDATAFORMAT_SUBTYPE_IEEE_FLOAT),
+                                     (_WAVE_FORMAT_IEEE_FLOAT, 24, ""),
+                                     (_WAVE_FORMAT_PCM, 8, ""),
+                                     (_WAVE_FORMAT_EXTENSIBLE, 20, _KSDATAFORMAT_SUBTYPE_PCM)):
             with self.subTest(tag=tag, bits=bits):
                 with self.assertRaises(OSError) as ctx:
                     self._parse(self._ext(tag, 2, 48000, bits, subformat))
                 self.assertIn("sample type", str(ctx.exception))
 
     def test_frames_must_be_packed(self) -> None:
-        padded = self._ext(ga._WAVE_FORMAT_EXTENSIBLE, 2, 48000, 24, ga._KSDATAFORMAT_SUBTYPE_PCM)
+        padded = self._ext(_WAVE_FORMAT_EXTENSIBLE, 2, 48000, 24, _KSDATAFORMAT_SUBTYPE_PCM)
         padded.Format.nBlockAlign = 8  # 24-bit samples in 32-bit slots, labelled as 24
         with self.assertRaises(OSError) as ctx:
             self._parse(padded)
         self.assertIn("layout", str(ctx.exception))
         # A 24-bit valid range in 32-bit containers says 32 bits and converts as int32.
-        container = self._ext(ga._WAVE_FORMAT_EXTENSIBLE, 2, 48000, 32, ga._KSDATAFORMAT_SUBTYPE_PCM)
+        container = self._ext(_WAVE_FORMAT_EXTENSIBLE, 2, 48000, 32, _KSDATAFORMAT_SUBTYPE_PCM)
         container.wValidBitsPerSample = 24
         self.assertEqual(self._parse(container).bits, 32)
 
@@ -628,7 +772,7 @@ class _FakeStream:
         self.waits: list[float] = []
         self.closed = False
 
-    def read(self) -> ga._Packet | None:
+    def read(self) -> _Packet | None:
         self.reads += 1
         if self._packets:
             return self._packets.pop(0)
@@ -644,10 +788,10 @@ class _FakeStream:
         self.closed = True
 
 
-def _stream_packets(count: int, t0: float, value: float = 0.25) -> list[ga._Packet]:
+def _stream_packets(count: int, t0: float, value: float = 0.25) -> list[_Packet]:
     """``count`` packets of 480 stereo float frames with exact stamps from ``t0``."""
     data = np.full((480, 2), value, dtype=np.float32).tobytes()
-    return [ga._Packet(data, 480, 0, t0 + k * 0.01, t0 + k * 0.01 + 0.0013) for k in range(count)]
+    return [_Packet(data, 480, 0, t0 + k * 0.01, t0 + k * 0.01 + 0.0013) for k in range(count)]
 
 
 class _FakeCapture(ga.GameAudioCapture):
@@ -656,17 +800,28 @@ class _FakeCapture(ga.GameAudioCapture):
         self.system = system
         self.process = process
 
-    def _open_process_loopback(self, pid: int):
-        if isinstance(self.process, Exception):
-            raise self.process
-        return self.process
-
-    def _open_system_loopback(self):
-        if isinstance(self.system, Exception):
-            raise self.system
-        if callable(self.system):
-            return self.system()
-        return self.system
+    def _capture(self, pid: int | None) -> None:
+        # Cross-platform synthetic source for reader, cancellation and history tests.
+        stream = self.system if pid is None else self.process
+        if isinstance(stream, Exception):
+            raise stream
+        if callable(stream):
+            stream = stream()
+        try:
+            self._timeline.begin_stream(stream.format.rate)
+            self._begin(stream.source, stream.format)
+            while not self._stop.is_set():
+                packet = stream.read()
+                if packet is None:
+                    stream.wait(_WAIT_SEC)
+                    continue
+                mono = ga._to_mono(packet.data, packet.frames, stream.format)
+                for t, position, samples, gap in self._timeline.push(mono, packet.qpc, False, packet.received):
+                    self._publish(t, position, bytearray(samples), gap)
+        except Exception as exc:
+            self._failed(exc)
+        finally:
+            stream.close()
 
 
 def _wait_for(predicate, timeout: float = 10.0) -> bool:
@@ -765,18 +920,19 @@ class TestCaptureThread(unittest.TestCase):
         with _FakeCapture(system=stream) as capture:
             self.assertTrue(capture.start())
             self.assertTrue(_wait_for(lambda: stream.reads >= 5))
-        self.assertEqual(stream.waits, [ga._WAIT_SEC] * stream.reads)
+        self.assertEqual(stream.waits, [_WAIT_SEC] * stream.reads)
 
+    @unittest.skipUnless(WINDOWS, "COM apartment lifetime")
     def test_com_is_left_after_the_stream_is_closed(self) -> None:
-        for owed in (True, False):
-            with self.subTest(owed=owed):
-                stream, left = _FakeStream(), []
-                with mock.patch.object(ga, "_com_initialize", lambda: owed), \
-                        mock.patch.object(ga, "_com_uninitialize", lambda: left.append(stream.closed)), \
-                        _FakeCapture(system=stream) as capture:
-                    self.assertTrue(capture.start())
+        for hr in (0, 1, -2147417850):  # S_OK, S_FALSE, RPC_E_CHANGED_MODE
+            with self.subTest(hr=hr):
+                client = _FakeAudioClient(_FakeCaptureClient(), mix=_float_stereo_mix())
+                fixture = _Fixture(client=client, init_hr=hr)
+                with _mock_capture(fixture) as capture:
+                    self.assertTrue(capture.start(), capture.error)
                     capture.stop()
-                self.assertEqual(left, [True] if owed else [])
+                self.assertEqual(fixture.left, [] if hr < 0 else [True])
+                self.assertEqual(len(set(fixture.threads)), 1)
 
     def test_since_in_the_future_skips_the_blocks_before_it(self) -> None:
         t0 = time.perf_counter()
@@ -1038,20 +1194,20 @@ class TestCaptureThread(unittest.TestCase):
 
 class TestComLayout(unittest.TestCase):
     def test_structure_sizes_match_the_windows_abi(self) -> None:
-        self.assertEqual(ctypes.sizeof(ga.GUID), 16)
-        self.assertEqual(ctypes.sizeof(ga.WAVEFORMATEX), 18)
-        self.assertEqual(ctypes.sizeof(ga.WAVEFORMATEXTENSIBLE), 40)
-        self.assertEqual(ctypes.sizeof(ga._ActivationParams), 12)
+        self.assertEqual(ctypes.sizeof(GUID), 16)
+        self.assertEqual(ctypes.sizeof(WAVEFORMATEX), 18)
+        self.assertEqual(ctypes.sizeof(WAVEFORMATEXTENSIBLE), 40)
+        self.assertEqual(ctypes.sizeof(_ActivationParams), 12)
         if ctypes.sizeof(ctypes.c_void_p) == 8:
-            self.assertEqual(ctypes.sizeof(ga._PropVariant), 24)
-            self.assertEqual(ga._PropVariant.blob.offset, 8)
-            self.assertEqual(ga._Blob.pBlobData.offset, 8)
+            self.assertEqual(ctypes.sizeof(_PropVariant), 24)
+            self.assertEqual(_PropVariant.blob.offset, 8)
+            self.assertEqual(_Blob.pBlobData.offset, 8)
 
     def test_guid_bytes(self) -> None:
-        for text in (ga._IID_IUnknown, ga._IID_IAgileObject, ga._IID_IAudioClient,
-                     ga._KSDATAFORMAT_SUBTYPE_PCM, ga._KSDATAFORMAT_SUBTYPE_IEEE_FLOAT):
-            self.assertEqual(bytes(ga.GUID(text)), uuid.UUID(text).bytes_le)
-            self.assertEqual(str(ga.GUID(text)), text)
+        for text in (_IID_IUnknown, _IID_IAgileObject, _IID_IAudioClient,
+                     _KSDATAFORMAT_SUBTYPE_PCM, _KSDATAFORMAT_SUBTYPE_IEEE_FLOAT):
+            self.assertEqual(bytes(GUID(text)), uuid.UUID(text).bytes_le)
+            self.assertEqual(str(GUID(text)), text)
 
     def test_window_process_id_needs_a_window(self) -> None:
         self.assertIsNone(ga.window_process_id(0))
@@ -1061,7 +1217,7 @@ class TestComLayout(unittest.TestCase):
 class _PacedStream(_FakeStream):
     """Hands out each packet once its read time has come, like a device."""
 
-    def read(self) -> ga._Packet | None:
+    def read(self) -> _Packet | None:
         if self._packets and self._packets[0].received > time.perf_counter():
             return None
         return super().read()
@@ -1093,71 +1249,67 @@ class TestSelfCheck(unittest.TestCase):
 
 @unittest.skipUnless(WINDOWS, "COM callbacks need Windows")
 class TestCompletionHandler(unittest.TestCase):
-    def setUp(self) -> None:
-        table, _ = ga._handler_vtable()
-        hr = ctypes.c_long
-        self.query = ctypes.WINFUNCTYPE(hr, ctypes.c_void_p, ctypes.c_void_p,
-                                        ctypes.POINTER(ctypes.c_void_p))(table[0])
-        self.add_ref = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(table[1])
-        self.release = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(table[2])
-        self.completed = ctypes.WINFUNCTYPE(hr, ctypes.c_void_p, ctypes.c_void_p)(table[3])
+    def _pending(self):
+        activation = _FakeActivation(_FakeOperation(), complete_after=None)
+        stop = threading.Event()
+        stop.set()
+        with self.assertRaisesRegex(OSError, "stopped"):
+            _Probe(_Fixture(activation=activation), stop)
+        return activation
 
     def test_object_points_at_the_shared_vtable(self) -> None:
-        handler = ga._CompletionHandler()
-        table, _ = ga._handler_vtable()
-        vtbl = ctypes.cast(handler.address, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
-        self.assertEqual([vtbl[i] for i in range(4)], [table[i] for i in range(4)])
-        handler.release()
-        self.assertNotIn(handler.address, ga._handlers)
+        a, b = self._pending(), self._pending()
+        self.assertEqual(ctypes.c_void_p.from_address(a.handler).value,
+                         ctypes.c_void_p.from_address(b.handler).value)
+        for pending in (a, b):
+            pending.finish()
+            self.assertEqual(pending.remaining, 0)
 
-    def test_the_vtable_is_built_under_the_lock(self) -> None:
-        # @cache alone lets two threads build one each, and frees the one that loses.
-        build, locked = ga._handler_vtable, []
-
-        def watched():
-            locked.append(ga._handlers_lock.locked())
-            return build()
-
-        with mock.patch.object(ga, "_handler_vtable", watched):
-            handler = ga._CompletionHandler()
-        handler.release()
-        self.assertEqual(locked, [True])
+    def test_the_vtable_is_shared_across_threads(self) -> None:
+        # windows-implement builds a static vtable, with no Python cache or lock.
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            pending = list(pool.map(lambda _: self._pending(), range(8)))
+        self.assertEqual(len({ctypes.c_void_p.from_address(a.handler).value for a in pending}), 1)
+        for activation in pending:
+            activation.finish()
+            self.assertEqual(activation.remaining, 0)
 
     def test_reference_counting_and_interfaces(self) -> None:
-        handler = ga._CompletionHandler(keep=("params",))
+        activation = self._pending()
+        addr = activation.handler
+        query = activation._vtable_call(0, ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p,
+                                                              ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)))
+        counter = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)
+        add_ref, release = (activation._vtable_call(i, counter) for i in (1, 2))
         out = ctypes.c_void_p()
-        for iid in (ga._IID_IUnknown, ga._IID_IAgileObject, ga._IID_IActivateAudioInterfaceCompletionHandler):
-            guid = ga.GUID(iid)
-            self.assertEqual(self.query(handler.address, ctypes.addressof(guid), ctypes.byref(out)), 0)
-            self.assertEqual(out.value, handler.address)
-        self.assertEqual(ga._handlers[handler.address].refs, 4)
-        other = ga.GUID(ga._IID_IAudioClient)
-        out = ctypes.c_void_p(123)
-        self.assertEqual(self.query(handler.address, ctypes.addressof(other), ctypes.byref(out)),
-                         ga._E_NOINTERFACE)
+        identities = []
+        for iid in (_IID_IUnknown, _IID_IAgileObject, _IID_IActivateAudioInterfaceCompletionHandler):
+            self.assertEqual(query(addr, ctypes.byref(GUID(iid)), ctypes.byref(out)), 0)
+            identities.append(out.value)
+        # COM identity is the controlling IUnknown, distinct from the callback interface.
+        self.assertTrue(identities[0])
+        self.assertEqual(identities[0], identities[1])
+        self.assertEqual(identities[2], addr)
+        other = GUID(_IID_IAudioClient)
+        self.assertEqual(query(addr, ctypes.byref(other), ctypes.byref(out)), _E_NOINTERFACE)
         self.assertIsNone(out.value)
-        self.assertEqual(self.query(handler.address, ctypes.addressof(other), None), ga._E_POINTER)
-        self.assertEqual(self.add_ref(handler.address), 5)
+        self.assertEqual(query(addr, ctypes.byref(other), None), _E_POINTER)
+        self.assertEqual(add_ref(addr), 5)
         for expected in (4, 3, 2, 1):
-            self.assertEqual(self.release(handler.address), expected)
-        self.assertFalse(handler.done.is_set())
-        self.assertEqual(self.completed(handler.address, None), 0)
-        self.assertTrue(handler.done.is_set())
-        handler.release()
-        self.assertNotIn(handler.address, ga._handlers)
-        # A late call on a released object must not crash.
-        self.assertEqual(self.release(handler.address), 0)
-        self.assertEqual(self.add_ref(handler.address), 0)
-        self.assertEqual(self.completed(handler.address, None), 0)
+            self.assertEqual(release(addr), expected)
+        activation.finish()
+        self.assertEqual(activation.completed_hr, 0)
+        self.assertEqual(activation.remaining, 0)
 
     def test_system_holding_a_reference_keeps_the_object(self) -> None:
-        handler = ga._CompletionHandler()
-        self.add_ref(handler.address)  # as ActivateAudioInterfaceAsync would
-        handler.release()  # our side gives up (for example after a timeout)
-        self.assertIn(handler.address, ga._handlers)
-        self.assertEqual(self.completed(handler.address, None), 0)
-        self.assertEqual(self.release(handler.address), 0)
-        self.assertNotIn(handler.address, ga._handlers)
+        activation = self._pending()
+        # Late completion is legal with a retained reference. Calling a freed
+        # COM pointer after Release reaches zero would be undefined behavior.
+        self.assertEqual(activation.params_pointer.contents.ProcessLoopbackParams.TargetProcessId, 4321)
+        activation.finish()
+        self.assertEqual(activation.completed_hr, 0)
+        self.assertEqual(activation.remaining, 0)
 
 
 # ---------------------------------------------------------------- fake COM objects
@@ -1262,7 +1414,7 @@ class _FakeAudioClient(_FakeCom):
     """IAudioClient: Initialize, GetMixFormat, Start, Stop, SetEventHandle and GetService."""
 
     def __init__(self, capture: _FakeCaptureClient | None = None, *, start_hr: int = 0,
-                 init_hr: int = 0, event_hr: int = 0, mix: ga.WAVEFORMATEXTENSIBLE | None = None) -> None:
+                 init_hr: int = 0, event_hr: int = 0, mix: WAVEFORMATEXTENSIBLE | None = None) -> None:
         super().__init__(15)
         self.capture = capture
         self.start_hr = start_hr
@@ -1272,13 +1424,13 @@ class _FakeAudioClient(_FakeCom):
         self.mix = mix
         self.init_args: tuple | None = None
         self.slot(3, ctypes.WINFUNCTYPE(_HR, ctypes.c_void_p, ctypes.c_int, ctypes.c_ulong, ctypes.c_longlong,
-                                        ctypes.c_longlong, ctypes.POINTER(ga.WAVEFORMATEX), ctypes.c_void_p),
+                                        ctypes.c_longlong, ctypes.POINTER(WAVEFORMATEX), ctypes.c_void_p),
                   self._initialize)
         self.slot(8, ctypes.WINFUNCTYPE(_HR, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)), self._mix_format)
         self.slot(10, ctypes.WINFUNCTYPE(_HR, ctypes.c_void_p), self._start)
         self.slot(11, ctypes.WINFUNCTYPE(_HR, ctypes.c_void_p), self._stop)
         self.slot(13, ctypes.WINFUNCTYPE(_HR, ctypes.c_void_p, ctypes.c_void_p), self._set_event)
-        self.slot(14, ctypes.WINFUNCTYPE(_HR, ctypes.c_void_p, ctypes.POINTER(ga.GUID),
+        self.slot(14, ctypes.WINFUNCTYPE(_HR, ctypes.c_void_p, ctypes.POINTER(GUID),
                                          ctypes.POINTER(ctypes.c_void_p)), self._get_service)
 
     def _set_event(self, _this, handle) -> int:
@@ -1294,7 +1446,7 @@ class _FakeAudioClient(_FakeCom):
 
     def _mix_format(self, _this, out) -> int:
         out[0] = ctypes.addressof(self.mix) if self.mix is not None else None
-        return 0 if self.mix is not None else ga._E_UNEXPECTED
+        return 0 if self.mix is not None else _E_UNEXPECTED
 
     def _start(self, _this) -> int:
         self.calls.append("Start")
@@ -1305,9 +1457,9 @@ class _FakeAudioClient(_FakeCom):
         return 0
 
     def _get_service(self, _this, iid, out) -> int:
-        if self.capture is None or bytes(iid.contents) != bytes(ga.GUID(ga._IID_IAudioCaptureClient)):
+        if self.capture is None or bytes(iid.contents) != bytes(GUID(_IID_IAudioCaptureClient)):
             out[0] = None
-            return ga._E_NOINTERFACE
+            return _E_NOINTERFACE
         out[0] = self.capture.hand_out()
         return 0
 
@@ -1319,13 +1471,13 @@ class _FakeUnknown(_FakeCom):
         super().__init__(3)
         self.refs = 1  # the system's own reference
         self.client = client
-        self.slot(0, ctypes.WINFUNCTYPE(_HR, ctypes.c_void_p, ctypes.POINTER(ga.GUID),
+        self.slot(0, ctypes.WINFUNCTYPE(_HR, ctypes.c_void_p, ctypes.POINTER(GUID),
                                         ctypes.POINTER(ctypes.c_void_p)), self._query)
 
     def _query(self, _this, iid, out) -> int:
-        if self.client is None or bytes(iid.contents) != bytes(ga.GUID(ga._IID_IAudioClient)):
+        if self.client is None or bytes(iid.contents) != bytes(GUID(_IID_IAudioClient)):
             out[0] = None
-            return ga._E_NOINTERFACE
+            return _E_NOINTERFACE
         out[0] = self.client.hand_out()
         return 0
 
@@ -1358,12 +1510,14 @@ class _FakeActivation:
         self.operation = operation
         self.complete_after = complete_after
         self.handler = 0
+        self.remaining = None
+        self.completed_hr = None
         self.device = ""
         self.iid = b""
         self.blob_size = 0
         self.params: tuple[int, int, int] | None = None
         self.thread: threading.Thread | None = None
-        proto = ctypes.WINFUNCTYPE(_HR, ctypes.c_wchar_p, ctypes.POINTER(ga.GUID), ctypes.POINTER(ga._PropVariant),
+        proto = ctypes.WINFUNCTYPE(_HR, ctypes.c_wchar_p, ctypes.POINTER(GUID), ctypes.POINTER(_PropVariant),
                                    ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))
         self.function = proto(self._activate)
 
@@ -1376,7 +1530,8 @@ class _FakeActivation:
         self.iid = bytes(iid.contents)
         blob = variant.contents.blob
         self.blob_size = blob.cbSize
-        params = ctypes.cast(blob.pBlobData, ctypes.POINTER(ga._ActivationParams)).contents
+        self.params_pointer = ctypes.cast(blob.pBlobData, ctypes.POINTER(_ActivationParams))
+        params = self.params_pointer.contents
         self.params = (params.ActivationType, params.ProcessLoopbackParams.TargetProcessId,
                        params.ProcessLoopbackParams.ProcessLoopbackMode)
         self.handler = handler
@@ -1392,9 +1547,9 @@ class _FakeActivation:
         self.finish()
 
     def finish(self) -> None:
-        self._vtable_call(3, ctypes.WINFUNCTYPE(_HR, ctypes.c_void_p, ctypes.c_void_p))(
+        self.completed_hr = self._vtable_call(3, ctypes.WINFUNCTYPE(_HR, ctypes.c_void_p, ctypes.c_void_p))(
             self.handler, self.operation.ptr)
-        self._vtable_call(2, ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p))(self.handler)
+        self.remaining = self._vtable_call(2, ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p))(self.handler)
 
 
 class _FakeOle32:
@@ -1404,14 +1559,14 @@ class _FakeOle32:
         self.enumerator = enumerator
         self.freed: list[int] = []
         self.CoCreateInstance = ctypes.WINFUNCTYPE(
-            _HR, ctypes.POINTER(ga.GUID), ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ga.GUID),
+            _HR, ctypes.POINTER(GUID), ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(GUID),
             ctypes.POINTER(ctypes.c_void_p))(self._create)
         self.CoTaskMemFree = ctypes.WINFUNCTYPE(None, ctypes.c_void_p)(self._free)
 
     def _create(self, clsid, _outer, _context, iid, out) -> int:
-        if (bytes(clsid.contents) != bytes(ga.GUID(ga._CLSID_MMDeviceEnumerator))
-                or bytes(iid.contents) != bytes(ga.GUID(ga._IID_IMMDeviceEnumerator))):
-            return ga._E_NOINTERFACE
+        if (bytes(clsid.contents) != bytes(GUID(_CLSID_MMDeviceEnumerator))
+                or bytes(iid.contents) != bytes(GUID(_IID_IMMDeviceEnumerator))):
+            return _E_NOINTERFACE
         out[0] = self.enumerator.hand_out()
         return 0
 
@@ -1419,9 +1574,9 @@ class _FakeOle32:
         self.freed.append(pointer or 0)
 
 
-def _float_stereo_mix() -> ga.WAVEFORMATEXTENSIBLE:
-    mix = ga.WAVEFORMATEXTENSIBLE()
-    mix.Format.wFormatTag = ga._WAVE_FORMAT_EXTENSIBLE
+def _float_stereo_mix() -> WAVEFORMATEXTENSIBLE:
+    mix = WAVEFORMATEXTENSIBLE()
+    mix.Format.wFormatTag = _WAVE_FORMAT_EXTENSIBLE
     mix.Format.nChannels = 2
     mix.Format.nSamplesPerSec = 48000
     mix.Format.nBlockAlign = 8
@@ -1429,7 +1584,7 @@ def _float_stereo_mix() -> ga.WAVEFORMATEXTENSIBLE:
     mix.Format.wBitsPerSample = 32
     mix.Format.cbSize = 22
     mix.wValidBitsPerSample = 32
-    mix.SubFormat = ga.GUID("{00000003-0000-0010-8000-00AA00389B71}")
+    mix.SubFormat = GUID("{00000003-0000-0010-8000-00AA00389B71}")
     return mix
 
 
@@ -1439,8 +1594,8 @@ def _system_endpoint(client: _FakeAudioClient) -> tuple[_FakeCom, _FakeCom]:
     enumerator = _FakeCom(5)
 
     def activate(_this, iid, _context, _params, out) -> int:
-        if bytes(iid.contents) != bytes(ga.GUID(ga._IID_IAudioClient)):
-            return ga._E_NOINTERFACE
+        if bytes(iid.contents) != bytes(GUID(_IID_IAudioClient)):
+            return _E_NOINTERFACE
         out[0] = client.hand_out()
         return 0
 
@@ -1449,7 +1604,7 @@ def _system_endpoint(client: _FakeAudioClient) -> tuple[_FakeCom, _FakeCom]:
         out[0] = device.hand_out()
         return 0
 
-    device.slot(3, ctypes.WINFUNCTYPE(_HR, ctypes.c_void_p, ctypes.POINTER(ga.GUID), ctypes.c_ulong,
+    device.slot(3, ctypes.WINFUNCTYPE(_HR, ctypes.c_void_p, ctypes.POINTER(GUID), ctypes.c_ulong,
                                       ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)), activate)
     enumerator.slot(4, ctypes.WINFUNCTYPE(_HR, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
                                           ctypes.POINTER(ctypes.c_void_p)), default_endpoint)
@@ -1461,20 +1616,95 @@ def _float_packet(value: float, frames: int = 480, flags: int = 0, qpc_raw: int 
     return np.full((frames, 2), value, dtype=np.float32).tobytes(), frames, flags, qpc_raw, hr
 
 
+class _Fixture:
+    def __init__(self, *, client=None, activation=None, init_hr=0):
+        self.client = client
+        self.activation = activation
+        self.init_hr = init_hr
+        self.left = []
+        self.threads = []
+        self.creates = 0
+        if client is not None:
+            self.enumerator, self.device = _system_endpoint(client)
+            self.ole = _FakeOle32(self.enumerator)
+
+    def initialize(self):
+        self.threads.append(threading.get_ident())
+        return self.init_hr
+
+    def uninitialize(self):
+        self.threads.append(threading.get_ident())
+        if self.client is not None:
+            self.left.append(self.client.calls[-1:] == ["Stop"] and self.client.refs == 0
+                             and not _handle_is_open(self.client.event))
+
+    def activate(self, path, iid, variant, handler):
+        out = ctypes.c_void_p()
+        hr = self.activation.function(ctypes.wstring_at(path), ctypes.cast(iid, ctypes.POINTER(GUID)),
+                                      ctypes.cast(variant, ctypes.POINTER(_PropVariant)), handler,
+                                      ctypes.byref(out))
+        return hr, out.value or 0
+
+    def create(self, clsid, context, iid):
+        self.creates += 1
+        if self.client is None:
+            return _E_ACCESSDENIED, 0
+        out = ctypes.c_void_p()
+        hr = self.ole.CoCreateInstance(ctypes.cast(clsid, ctypes.POINTER(GUID)), None, context,
+                                       ctypes.cast(iid, ctypes.POINTER(GUID)), ctypes.byref(out))
+        return hr, out.value or 0
+
+    def free(self, pointer):
+        self.ole.CoTaskMemFree(pointer)
+
+
+class _Probe:
+    def __init__(self, fixture, stop=None, timeout=2.0):
+        self.fixture = fixture
+        native = _mock_native()
+        native.install(fixture)
+        self.source = "process" if fixture.activation else "system"
+        self.stream = native.Probe(4321 if fixture.activation else 0, timeout, (stop or threading.Event()).is_set)
+        self.format = ga.MixFormat(*self.stream.format())
+
+    def read(self):
+        return self.stream.read()
+
+    def wait(self, timeout):
+        self.stream.wait(timeout)
+
+    def close(self):
+        self.stream.close()
+
+
+def _mock_capture(fixture, **options):
+    # Load before starting the worker. Only the isolated module can ever be
+    # called here, including when a process-open failure permits fallback.
+    native = _mock_native()
+
+    class Capture(ga.GameAudioCapture):
+        def _run(self):
+            native.install(fixture)
+            with mock.patch.object(ga, "_native", native):
+                super()._run()
+
+    with mock.patch.object(ga, "_native", native):
+        return Capture(**options)
+
+
 @unittest.skipUnless(WINDOWS, "COM callbacks need Windows")
 class TestWasapiStream(unittest.TestCase):
-    def _stream(self, packets: list) -> tuple[ga._WasapiStream, _FakeAudioClient, _FakeCaptureClient]:
+    def _stream(self, packets: list) -> tuple[_Probe, _FakeAudioClient, _FakeCaptureClient]:
         capture = _FakeCaptureClient(packets)
-        client = _FakeAudioClient(capture)
-        client.refs = 1  # the caller's reference, handed to the stream
-        return ga._WasapiStream("system", client.ptr, FLOAT_STEREO), client, capture
+        client = _FakeAudioClient(capture, mix=_float_stereo_mix())
+        return _Probe(_Fixture(client=client)), client, capture
 
     def test_reads_packets_and_releases_every_buffer(self) -> None:
         stream, client, capture = self._stream([
             _float_packet(0.5, qpc_raw=12_345_678),
-            _float_packet(0.9, flags=ga._AUDCLNT_BUFFERFLAGS_SILENT),
-            _float_packet(0.1, flags=ga._AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR),
-            _float_packet(0.2, qpc_raw=0, flags=ga._AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY),
+            _float_packet(0.9, flags=_AUDCLNT_BUFFERFLAGS_SILENT),
+            _float_packet(0.1, flags=_AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR),
+            _float_packet(0.2, qpc_raw=0, flags=_AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY),
         ])
         self.assertEqual(client.calls, ["SetEventHandle", "Start"])
         before = time.perf_counter()
@@ -1485,32 +1715,31 @@ class TestWasapiStream(unittest.TestCase):
             packets.append(packet)
             self.assertEqual(capture.released, [480] * count)
         first, silent, unstamped, zero = packets
-        self.assertEqual(first.data, _float_packet(0.5)[0])
-        self.assertEqual(first.frames, 480)
-        self.assertAlmostEqual(first.qpc or 0.0, 1.2345678, delta=1e-12)
-        self.assertGreaterEqual(first.received, before)
-        self.assertIsNone(silent.data)
-        self.assertEqual(silent.frames, 480)
-        self.assertIsNotNone(unstamped.data)
-        self.assertIsNone(unstamped.qpc)
-        self.assertIsNone(zero.qpc)
-        self.assertEqual(zero.flags, ga._AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY)
+        np.testing.assert_array_equal(first[0], np.full(480, 0.5))
+        self.assertAlmostEqual(first[1] or 0.0, 1.2345678, delta=1e-12)
+        self.assertGreaterEqual(first[2], before)
+        np.testing.assert_array_equal(silent[0], np.zeros(480))
+        np.testing.assert_array_equal(unstamped[0], np.full(480, np.float32(0.1)))
+        self.assertIsNone(unstamped[1])
+        self.assertIsNone(zero[1])
+        self.assertTrue(zero[3])
         self.assertIsNone(stream.read())
         self.assertEqual(capture.released, [480] * 4)
         stream.close()
 
     def test_an_empty_buffer_result_is_not_released(self) -> None:
-        stream, _, capture = self._stream([(b"", 0, 0, 0, ga._AUDCLNT_S_BUFFER_EMPTY)])
+        stream, _, capture = self._stream([(b"", 0, 0, 0, _AUDCLNT_S_BUFFER_EMPTY)])
         self.assertIsNone(stream.read())
         self.assertEqual(capture.released, [])
         stream.close()
 
     def test_packets_read_before_a_device_error_still_arrive(self) -> None:
         t0 = time.perf_counter()
-        stream, client, capture_client = self._stream(
+        capture_client = _FakeCaptureClient(
             [_float_packet(0.5, qpc_raw=int((t0 + k * 0.01) * 1e7)) for k in range(20)]
             + [(b"", 480, 0, 0, _E_DEVICE_INVALIDATED)])
-        capture = _FakeCapture(system=stream)
+        client = _FakeAudioClient(capture_client, mix=_float_stereo_mix())
+        capture = _mock_capture(_Fixture(client=client))
         reader = capture.reader()
         with self.assertLogs(ga._LOG, "WARNING"):
             self.assertTrue(capture.start())
@@ -1562,21 +1791,24 @@ class TestWasapiStream(unittest.TestCase):
         client = _FakeAudioClient(capture, start_hr=_E_DEVICE_INVALIDATED)
         client.refs = 1
         with self.assertRaises(OSError):
-            ga._WasapiStream("system", client.ptr, FLOAT_STEREO)
+            client.mix = _float_stereo_mix()
+            _Probe(_Fixture(client=client))
         self.assertEqual((client.refs, capture.refs), (1, 0))
         self.assertEqual(client.calls, ["SetEventHandle", "Start"])
         self.assertFalse(_handle_is_open(client.event))
         no_event = _FakeAudioClient(_FakeCaptureClient(), event_hr=_E_EVENTHANDLE_NOT_EXPECTED)
         no_event.refs = 1
         with self.assertRaises(OSError):
-            ga._WasapiStream("system", no_event.ptr, FLOAT_STEREO)
+            no_event.mix = _float_stereo_mix()
+            _Probe(_Fixture(client=no_event))
         self.assertEqual((no_event.refs, no_event.capture.refs if no_event.capture else -1), (1, 0))
         self.assertEqual(no_event.calls, ["SetEventHandle"])
         self.assertFalse(_handle_is_open(no_event.event))
         no_service = _FakeAudioClient(None)
         no_service.refs = 1
         with self.assertRaises(OSError):
-            ga._WasapiStream("system", no_service.ptr, FLOAT_STEREO)
+            no_service.mix = _float_stereo_mix()
+            _Probe(_Fixture(client=no_service))
         self.assertEqual(no_service.refs, 1)
         self.assertEqual(no_service.calls, [])
 
@@ -1584,29 +1816,28 @@ class TestWasapiStream(unittest.TestCase):
 @unittest.skipUnless(WINDOWS, "COM callbacks need Windows")
 class TestOpenSystemLoopback(unittest.TestCase):
     def _open(self, client: _FakeAudioClient):
-        enumerator, device = _system_endpoint(client)
-        ole32 = _FakeOle32(enumerator)
-        with mock.patch.object(ga, "_ole32", lambda: ole32):
-            try:
-                return ga._open_system_loopback(), enumerator, device, ole32
-            except OSError as exc:
-                return exc, enumerator, device, ole32
+        fixture = _Fixture(client=client)
+        try:
+            stream = _Probe(fixture)
+        except OSError as exc:
+            stream = exc
+        return stream, fixture.enumerator, fixture.device, fixture.ole
 
     def test_opens_the_default_render_endpoint_in_its_mix_format(self) -> None:
         mix = _float_stereo_mix()
         capture = _FakeCaptureClient()
         client = _FakeAudioClient(capture, mix=mix)
         stream, enumerator, device, ole32 = self._open(client)
-        self.assertIsInstance(stream, ga._WasapiStream)
-        assert isinstance(stream, ga._WasapiStream)
+        self.assertIsInstance(stream, _Probe)
+        assert isinstance(stream, _Probe)
         self.assertEqual(stream.source, "system")
         self.assertEqual(stream.format, FLOAT_STEREO)
-        self.assertEqual(device.calls, [f"default {ga._E_RENDER} {ga._E_CONSOLE}"])
+        self.assertEqual(device.calls, [f"default {_E_RENDER} {_E_CONSOLE}"])
         mode, flags, duration, period, fmt_address = (client.init_args or ())[:5]
         self.assertEqual((mode, flags, duration, period),
-                         (ga._AUDCLNT_SHAREMODE_SHARED,
-                          ga._AUDCLNT_STREAMFLAGS_LOOPBACK | ga._AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-                          ga._BUFFER_HNS, 0))
+                         (_AUDCLNT_SHAREMODE_SHARED,
+                          _AUDCLNT_STREAMFLAGS_LOOPBACK | _AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                          _BUFFER_HNS, 0))
         self.assertEqual(client.calls, ["SetEventHandle", "Start"])
         self.assertEqual(fmt_address, ctypes.addressof(mix))  # initialized with the mix format itself
         self.assertEqual(ole32.freed, [ctypes.addressof(mix)])
@@ -1641,9 +1872,9 @@ class TestOpenProcessLoopback(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def _open(self, activation: _FakeActivation, stop: threading.Event | None = None):
-        with mock.patch.object(ga, "_activate_audio_interface_async", lambda: activation.function):
-            return ga._open_process_loopback(4321, stop or threading.Event())
+    def _open(self, activation: _FakeActivation, stop: threading.Event | None = None, timeout: float = 2.0):
+        ga._check_process(4321)
+        return _Probe(_Fixture(activation=activation), stop, timeout)
 
     def test_activation_on_build_19041_hands_over_a_started_stream_and_releases_the_rest(self) -> None:
         capture = _FakeCaptureClient()
@@ -1653,19 +1884,19 @@ class TestOpenProcessLoopback(unittest.TestCase):
         activation = _FakeActivation(operation)
         stream = self._open(activation)
         self.assertEqual(stream.source, "process")
-        self.assertEqual(stream.format, ga._PROCESS_FORMAT)
+        self.assertEqual(stream.format, FLOAT_STEREO)
         self.assertEqual(activation.device, "VAD\\Process_Loopback")
-        self.assertEqual(activation.iid, bytes(ga.GUID(ga._IID_IAudioClient)))
+        self.assertEqual(activation.iid, bytes(GUID(_IID_IAudioClient)))
         self.assertEqual(activation.blob_size, 12)
         self.assertEqual(activation.params, (1, 4321, 0))  # process loopback, include the tree
         mode, flags, duration, period, _, *wave = client.init_args or ()
-        self.assertEqual((mode, duration, period), (ga._AUDCLNT_SHAREMODE_SHARED, ga._BUFFER_HNS, 0))
-        self.assertEqual(flags, ga._AUDCLNT_STREAMFLAGS_LOOPBACK | ga._AUDCLNT_STREAMFLAGS_EVENTCALLBACK
-                         | ga._AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | ga._AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY)
-        self.assertEqual(wave, [ga._WAVE_FORMAT_IEEE_FLOAT, 2, 48000, 32, 8, 384000])
+        self.assertEqual((mode, duration, period), (_AUDCLNT_SHAREMODE_SHARED, _BUFFER_HNS, 0))
+        self.assertEqual(flags, _AUDCLNT_STREAMFLAGS_LOOPBACK | _AUDCLNT_STREAMFLAGS_EVENTCALLBACK
+                         | _AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | _AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY)
+        self.assertEqual(wave, [_WAVE_FORMAT_IEEE_FLOAT, 2, 48000, 32, 8, 384000])
         self.assertEqual(client.calls, ["SetEventHandle", "Start"])
         self.assertEqual((operation.refs, unknown.refs, client.refs, capture.refs), (0, 1, 1, 1))
-        self.assertTrue(_wait_for(lambda: activation.handler not in ga._handlers))
+        self.assertTrue(_wait_for(lambda: activation.remaining in (0, 1)))
         stream.close()
         self.assertEqual((client.refs, capture.refs), (0, 0))
 
@@ -1675,7 +1906,7 @@ class TestOpenProcessLoopback(unittest.TestCase):
             self._open(activation)
         self.assertIn("0x80070005", str(ctx.exception))
         self.assertEqual(activation.operation.refs, 0)
-        self.assertTrue(_wait_for(lambda: activation.handler not in ga._handlers))
+        self.assertTrue(_wait_for(lambda: activation.remaining in (0, 1)))
 
     def test_a_missing_audio_client_releases_the_unknown(self) -> None:
         unknown = _FakeUnknown(None)
@@ -1694,16 +1925,16 @@ class TestOpenProcessLoopback(unittest.TestCase):
 
     def test_a_timeout_leaves_the_handler_and_its_parameters_to_the_system(self) -> None:
         activation = _FakeActivation(_FakeOperation(0, None), complete_after=None)
-        with mock.patch.object(ga, "_ACTIVATE_TIMEOUT", 0.05), self.assertRaises(OSError) as ctx:
-            self._open(activation)
+        with self.assertRaises(OSError) as ctx:
+            self._open(activation, timeout=0.05)
         self.assertIn("timed out", str(ctx.exception))
         self.assertEqual(activation.operation.refs, 0)
-        state = ga._handlers[activation.handler]
-        self.assertEqual(state.refs, 1)  # the system's reference only
-        params = next(item for item in state.keep if isinstance(item, ga._ActivationParams))
-        self.assertEqual(params.ProcessLoopbackParams.TargetProcessId, 4321)
+        counter = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)
+        self.assertEqual(activation._vtable_call(1, counter)(activation.handler), 2)
+        self.assertEqual(activation._vtable_call(2, counter)(activation.handler), 1)
+        self.assertEqual(activation.params_pointer.contents.ProcessLoopbackParams.TargetProcessId, 4321)
         activation.finish()  # completes late, then lets go
-        self.assertNotIn(activation.handler, ga._handlers)
+        self.assertEqual(activation.remaining, 0)
 
     def test_stop_interrupts_the_wait(self) -> None:
         stop = threading.Event()
@@ -1713,7 +1944,7 @@ class TestOpenProcessLoopback(unittest.TestCase):
             self._open(activation, stop)
         self.assertIn("stopped", str(ctx.exception))
         activation.finish()
-        self.assertNotIn(activation.handler, ga._handlers)
+        self.assertEqual(activation.remaining, 0)
 
     def test_older_windows_is_refused_before_activating(self) -> None:
         activation = _FakeActivation(_FakeOperation())
