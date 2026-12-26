@@ -1,5 +1,6 @@
 mod cv;
 mod desktop;
+mod viewport;
 pub(in crate::actions) use desktop::run;
 mod flow;
 mod icons;
