@@ -8,6 +8,26 @@ fn window(c: &Conv, x: &[u8], dims: &[usize], pixel: usize, output: &mut [u8]) {
     let y = pixel / out_width * c.stride;
     let col = pixel % out_width * c.stride;
     let k = c.kernel;
+    // Interior windows span three contiguous channel runs per row.
+    // Keep the RGB stem constant-sized so LLVM inlines its nine-byte copies.
+    if k == 3 && y >= 1 && col >= 1 && y + 1 < h && col + 1 < w {
+        let channels = c.channels;
+        let row = w * channels;
+        let src = &x[((y - 1) * w + col - 1) * channels..];
+        if channels == 3 {
+            output[..9].copy_from_slice(&src[..9]);
+            output[9..18].copy_from_slice(&src[row..row + 9]);
+            output[18..27].copy_from_slice(&src[2 * row..2 * row + 9]);
+            output[27] = 0;
+        } else {
+            let n = channels * 3;
+            output[..n].copy_from_slice(&src[..n]);
+            output[n..2 * n].copy_from_slice(&src[row..row + n]);
+            output[2 * n..3 * n].copy_from_slice(&src[2 * row..2 * row + n]);
+            output[3 * n..].fill(0);
+        }
+        return;
+    }
     for v in 0..k {
         let row = (y + v).wrapping_sub(k / 2);
         for u in 0..k {
