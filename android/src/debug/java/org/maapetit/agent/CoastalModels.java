@@ -214,6 +214,9 @@ public final class CoastalModels implements AutoCloseable {
     }
 
     private long fishNs, finderNs, labelNs;
+    private int proposals;
+
+    synchronized int proposals() { return proposals; }
 
     Detection detect(CoastalCore core) throws OrtException {
         return detect(core, true);
@@ -223,6 +226,7 @@ public final class CoastalModels implements AutoCloseable {
         if (closed) throw new IllegalStateException("CoastalModels closed");
         core.desktopView(pixels);
         finderNs = labelNs = 0;
+        proposals = 0;
         CompletableFuture<Reticle> pending = null;
         if (reticle && aimWorker != null) {
             // JNA may copy primitive arrays back on return. Give each call
@@ -366,6 +370,7 @@ public final class CoastalModels implements AutoCloseable {
     private Reticle detectReticle(int[] image) throws OrtException {
         long start = SystemClock.elapsedRealtimeNanos();
         int count = finder.find(image);
+        proposals = count;
         long classified = SystemClock.elapsedRealtimeNanos();
         finderNs = classified - start;
         labelNs = 0;

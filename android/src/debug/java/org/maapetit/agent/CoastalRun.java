@@ -307,7 +307,7 @@ public final class CoastalRun extends Instrumentation {
         while (true) {
             var request = task.request();
             if (trace != null && lastRequest == NativeRun.Request.BITE && request != lastRequest)
-                trace.missed(request);
+                trace.afterBite(request);
             if (request == NativeRun.Request.DONE) return task.result(mask != null);
             if (request == NativeRun.Request.EVIDENCE) {
                 String name = readResult(game, sheet, ++samples, timings);
@@ -352,6 +352,7 @@ public final class CoastalRun extends Instrumentation {
                     (SystemClock.elapsedRealtimeNanos() - live.timing().delivered()) / 1_000_000) : 0;
             var input = aiming ? task.aim(game, age, flags, scene)
                     : task.frame(game, flags, map == null ? null : scan.core().pixels(), map, scene);
+            String motion = timings || trace != null ? task.motion(input) : "";
             if (scan != null) {
                 long end = SystemClock.elapsedRealtimeNanos();
                 if (!input.moving()) scans.stopMoving();
@@ -371,22 +372,23 @@ public final class CoastalRun extends Instrumentation {
                             " deliveredMs=" + (end-t.delivered())/1_000_000 +
                             " queuedMs=" + (begin-scan.read())/1_000_000 +
                             " prefetched=" + scan.prefetched() + " fast=" + fast +
-                            " tracking=" + task.tracking() + task.motion(input) + (map == null ? " hudOnly=true" : ""));
+                            " tracking=" + task.tracking() + motion + (map == null ? " hudOnly=true" : ""));
                 }
             }
             long now = game.now();
             long held = game.held() ? now - game.changedAt() : 0;
             if (timings && request == NativeRun.Request.AIM) {
                 report("aimUs=" + (SystemClock.elapsedRealtimeNanos() - begin) / 1000
-                        + " heldMs=" + held + models.aimTimings() + " ageMs=" + age + task.motion(input));
+                        + " heldMs=" + held + models.aimTimings() + " ageMs=" + age + motion);
             }
             // The launcher discards the shell stream. Don't serialize every
             // scene or send 30 Binder reports per second to a closed consumer.
             boolean log = verbose && (input != previous || request != lastRequest || flags != lastFlags || scene != null);
             if (trace != null || log) {
                 String detections = scene == null ? "" : " " + scene.json();
-                if (trace != null) trace.sample(now - start, request, input, flags, task,
-                        (scan == null ? core : scan.core()).pixels(), map, detections, held, age);
+                if (trace != null) trace.sample(now - start, request, input, flags, motion,
+                        (scan == null ? core : scan.core()).pixels(), map, detections, held, age,
+                        aiming ? models.proposals() : 0);
                 if (log) report((now - start) + "ms " + request + " " + input + " flags=" + flags + detections);
             }
             previous = input;

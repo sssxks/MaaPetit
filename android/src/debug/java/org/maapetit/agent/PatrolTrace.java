@@ -20,7 +20,13 @@ import java.util.zip.ZipOutputStream;
 /** Opt-in local field diagnostics. No extra screenshots, no frame queue. */
 final class PatrolTrace implements AutoCloseable {
     private static final int WIDTH = 320, HEIGHT = 144, FRAMES = 24;
-    private static final int INTERVAL_MS = 250, SLOTS = 8, LIMIT = 2 * 1024 * 1024;
+    private static final int INTERVAL_MS = 250, LIMIT = 2 * 1024 * 1024;
+    // Frequent control shots must not evict a rare missed cast.
+    private enum Kind {
+        CONTROL(0, 2), MISS(2, 6), OTHER(6, 8);
+        final int start, end;
+        Kind(int start, int end) { this.start = start; this.end = end; }
+    }
     private final File directory;
     private final long started = System.currentTimeMillis();
     private final long scanInterval;
@@ -58,12 +64,48 @@ final class PatrolTrace implements AutoCloseable {
         }
     }
 
+    /** Lossless center of the 1280×576 source, before detector resizing.
+     * Only allocate on the first relevant frame, never during a survey. */
+    private static final class Detail {
+        private static final int WIDTH = 384, HEIGHT = 448;
+        private int[] pixels;
+        long time = -1;
+
+        void set(long ms, int[] frame) {
+            if (pixels == null) pixels = new int[WIDTH * HEIGHT];
+            for (int y = 0; y < HEIGHT; y++)
+                System.arraycopy(frame, (80 + y) * 1280 + 448, pixels, y * WIDTH, WIDTH);
+            time = ms;
+        }
+
+        void encode(ZipOutputStream zip, String stage) throws IOException {
+            if (time < 0) return;
+            Bitmap image = Bitmap.createBitmap(pixels, WIDTH, HEIGHT, Bitmap.Config.ARGB_8888);
+            try {
+                zip.putNextEntry(new ZipEntry(stage + "-" + time + ".png"));
+                if (!image.compress(Bitmap.CompressFormat.PNG, 100, zip)) throw new IOException("Aim crop");
+            } finally {
+                image.recycle();
+            }
+        }
+    }
+
     private static final class Ring {
+        final Detail opening = new Detail(), release = new Detail();
+        boolean sawReticle, slow;
+        long pressed;
         final Frame[] frames = new Frame[FRAMES];
         int cursor, size;
         // Keep inter-frame corrections even after a long wait has displaced
         // their screenshots. Never grow the history on an endless patrol.
         final java.util.ArrayDeque<String> aim = new java.util.ArrayDeque<>(64);
+
+        void resetAim(long ms) {
+            aim.clear();
+            opening.time = release.time = -1;
+            sawReticle = slow = false;
+            pressed = ms;
+        }
 
         void record(String step) {
             if (aim.size() == 64) aim.removeFirst();
@@ -79,7 +121,7 @@ final class PatrolTrace implements AutoCloseable {
             return frame;
         }
 
-        void encode(ZipOutputStream zip) throws IOException {
+        void encode(ZipOutputStream zip, boolean details) throws IOException {
             Bitmap image = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888);
             StringBuilder index = new StringBuilder();
             try {
@@ -96,6 +138,10 @@ final class PatrolTrace implements AutoCloseable {
                 }
                 zip.putNextEntry(new ZipEntry("frames.txt"));
                 zip.write(index.toString().getBytes(StandardCharsets.UTF_8));
+                if (details) {
+                    opening.encode(zip, "opening");
+                    release.encode(zip, "release");
+                }
                 if (!aim.isEmpty()) {
                     zip.putNextEntry(new ZipEntry("aim.txt"));
                     for (String step : aim) zip.write((step + "\n").getBytes(StandardCharsets.UTF_8));
@@ -106,19 +152,31 @@ final class PatrolTrace implements AutoCloseable {
         }
     }
 
-    void sample(long ms, NativeRun.Request request, NativeRun.Input input, int flags, NativeRun task,
-                int[] pixels, byte[] mask, String detections, long held, long age) {
+    void sample(long ms, NativeRun.Request request, NativeRun.Input input, int flags, String motion,
+                int[] pixels, byte[] mask, String detections, long held, long age, int proposals) {
+        long start = SystemClock.elapsedRealtimeNanos();
         if (request == NativeRun.Request.AIM) {
-            if (input == NativeRun.Input.AIM) active.aim.clear();
-            active.record(ms + " " + request + " " + input + " flags=" + flags + task.motion(input)
-                    + " heldMs=" + held + " ageMs=" + age + detections);
+            if (input == NativeRun.Input.AIM) active.resetAim(ms);
+            active.record(ms + " " + request + " " + input + " flags=" + flags + motion
+                    + " heldMs=" + held + " ageMs=" + age + " proposals=" + proposals + detections);
+            active.sawReticle |= (flags & CoastalCore.RETICLE) != 0;
+            if (!active.sawReticle && held - age >= 280 && input != NativeRun.Input.RELEASE) {
+                active.opening.set(ms, pixels);
+                active.slow |= held - age >= 500;
+            }
+            if (input == NativeRun.Input.RELEASE) {
+                active.release.set(ms, pixels);
+                active.slow |= ms - active.pressed >= 1250;
+            }
         }
         // Preserve the actual corrections and the bobber just after release.
         // Decimate the long wait so it cannot displace a normal cast.
         if (phase == request && ms < next && input != NativeRun.Input.STOP
                 && input != NativeRun.Input.SWIPE && input != NativeRun.Input.RELEASE
-                && input != NativeRun.Input.ADJUST) return;
-        long start = SystemClock.elapsedRealtimeNanos();
+                && input != NativeRun.Input.ADJUST) {
+            if (request == NativeRun.Request.AIM) measure(start);
+            return;
+        }
         phase = request;
         if (request == NativeRun.Request.AIM && input == NativeRun.Input.RELEASE) released = ms;
         next = ms + switch (request) {
@@ -128,27 +186,34 @@ final class PatrolTrace implements AutoCloseable {
             default -> INTERVAL_MS;
         };
         active.take().set(pixels, mask, ms + " " + request + " " + input + " flags=" + flags
-                + task.motion(input) + detections);
+                + motion + detections);
+        count++;
+        measure(start);
+    }
+
+    private void measure(long start) {
         long elapsed = SystemClock.elapsedRealtimeNanos() - start;
         peakNs = Math.max(peakNs, elapsed);
         copyNs += elapsed;
-        count++;
+    }
+
+    void landing(int sample, String name, CatchSheet sheet) {
+        if (name == null || sample == 1 || sample % 20 == 0) {
+            save(name == null ? Kind.OTHER : Kind.CONTROL, name == null ? "unconfirmed" : "caught " + name, sheet);
+        }
+    }
+
+    void afterBite(NativeRun.Request nextPhase) {
+        if (nextPhase == NativeRun.Request.SCAN || nextPhase == NativeRun.Request.DONE) {
+            save(Kind.MISS, "missed", null);
+        } else if (active.slow) {
+            // Archive before a long fight can overwrite the opening.
+            save(Kind.OTHER, "slow aim", null);
+        }
     }
 
     /** Hand over one complete ring. A busy writer can only drop a diagnostic. */
-    void landing(int sample, String name, CatchSheet sheet) {
-        if (name == null || sample == 1 || sample % 20 == 0) {
-            save(name == null ? "unconfirmed" : "caught " + name, sheet);
-        }
-    }
-
-    void missed(NativeRun.Request nextPhase) {
-        if (nextPhase == NativeRun.Request.SCAN || nextPhase == NativeRun.Request.DONE) {
-            save("missed", null);
-        }
-    }
-
-    private void save(String reason, CatchSheet sheet) {
+    private void save(Kind kind, String reason, CatchSheet sheet) {
         if (writer != null && writer.isAlive()) {
             skipped++;
             return;
@@ -157,12 +222,12 @@ final class PatrolTrace implements AutoCloseable {
         var full = active;
         active = spare;
         active.cursor = active.size = 0;
-        active.aim.clear();
+        active.resetAim(0);
         spare = full;
         writer = new Thread(() -> {
             Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
             try {
-                store(full, toast, reason, false);
+                store(full, toast, reason, kind);
             } finally {
                 if (toast != null) toast.recycle();
             }
@@ -170,9 +235,9 @@ final class PatrolTrace implements AutoCloseable {
         writer.start();
     }
 
-    private File oldest() {
+    private File oldest(Kind kind) {
         File oldest = null;
-        for (int i = 0; i < SLOTS; i++) {
+        for (int i = kind.start; i < kind.end; i++) {
             var file = new File(directory, "event-" + i + ".zip");
             if (!file.exists()) return file;
             if (oldest == null || file.lastModified() < oldest.lastModified()) oldest = file;
@@ -181,16 +246,16 @@ final class PatrolTrace implements AutoCloseable {
     }
 
     /** Eight events, one last stop, one temporary file. Enforce the bound before writing. */
-    private void store(Ring ring, Bitmap toast, String reason, boolean terminal) {
+    private void store(Ring ring, Bitmap toast, String reason, Kind kind) {
         long start = SystemClock.elapsedRealtimeNanos(), cpu = Debug.threadCpuTimeNanos();
         File temp = new File(directory, "pending.zip");
         try {
             Files.createDirectories(directory.toPath());
-            File target = terminal ? new File(directory, "end.zip") : oldest();
+            File target = kind == null ? new File(directory, "end.zip") : oldest(kind);
             try (var stream = new FileOutputStream(temp);
                  var zip = new ZipOutputStream(new BufferedOutputStream(new Limited(stream)))) {
                 zip.setLevel(1);
-                ring.encode(zip);
+                ring.encode(zip, toast == null);
                 zip.putNextEntry(new ZipEntry("started.txt"));
                 zip.write(Long.toString(started).getBytes(StandardCharsets.UTF_8));
                 zip.putNextEntry(new ZipEntry("outcome.txt"));
@@ -237,6 +302,6 @@ final class PatrolTrace implements AutoCloseable {
 
     @Override public void close() throws InterruptedException {
         if (writer != null) writer.join();
-        if (active.size > 0) store(active, null, outcome, true);
+        if (active.size > 0) store(active, null, outcome, null);
     }
 }
