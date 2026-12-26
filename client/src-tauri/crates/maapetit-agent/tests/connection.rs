@@ -316,6 +316,24 @@ fn check_replay(
         .as_raw()
         .iter()
         .all(|&byte| byte == 0));
+    #[cfg(windows)]
+    {
+        // Only an OCR gate. No movement, item catalog request, or publication.
+        for (text, expected) in [("商店", true), ("打开货柜", false)] {
+            let options = serde_json::json!({"MaaPetit_ShopItemScan":{"custom_action_param":{
+                "pipeline_name":"offline_scan",
+                "steps":[{"gate":{"text":text,"roi":[0,0,230,85]},"duration_s":0}]
+            }}});
+            let job = tasker.post_task("MaaPetit_ShopItemScan", &options.to_string())?;
+            assert_eq!(job.wait().succeeded(), expected);
+        }
+        let history: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(
+            data.join("config/shop_item_scan/offline_scan.json"),
+        )?)?;
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0]["matched"], true);
+        assert_eq!(history[1]["matched"], false);
+    }
     // A real shop frame is neither the mailbox nor a valid target for input.
     for entry in ["MaaPetit_ClaimMail", "MaaPetit_ClaimEvents"] {
         assert!(tasker.post_task(entry, "{}")?.wait().failed());
