@@ -171,6 +171,26 @@ impl Loopback {
         Ok(())
     }
 
+    /// Drain one packet or wait briefly for the endpoint. The second
+    /// callback argument is the packet arrival time in QPC seconds.
+    pub fn pump(
+        &mut self,
+        clock: &mut crate::Timeline,
+        mut publish: impl FnMut(crate::AudioBlock<'_>, f64),
+    ) -> Result<()> {
+        let Some(packet) = self.read()? else {
+            return self.wait(Duration::from_millis(20));
+        };
+        clock.push(
+            packet.mono,
+            packet.qpc,
+            packet.discontinuity,
+            packet.received,
+            |block| publish(block, packet.received),
+        );
+        Ok(())
+    }
+
     pub fn read(&mut self) -> Result<Option<Packet<'_>>> {
         let capture = &self.capture;
         // SAFETY: the capture service is live on its owning thread. Exclusive

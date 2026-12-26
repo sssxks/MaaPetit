@@ -103,19 +103,9 @@ fn capture(
         // after device loss. No failure during streaming can trigger fallback.
         let mut pump = || -> PyResult<()> {
             while !stopping()? {
-                let Some(packet) = stream.read().map_err(PyOSError::new_err)? else {
-                    stream
-                        .wait(Duration::from_millis(20))
-                        .map_err(PyOSError::new_err)?;
-                    continue;
-                };
                 let mut result = Ok(());
-                clock.push(
-                    packet.mono,
-                    packet.qpc,
-                    packet.discontinuity,
-                    packet.received,
-                    |block| {
+                stream
+                    .pump(clock, |block, _| {
                         if result.is_ok() {
                             result = Python::attach(|py| {
                                 let data = sample_bytes(py, block.samples)?;
@@ -123,8 +113,8 @@ fn capture(
                                 Ok::<_, PyErr>(())
                             });
                         }
-                    },
-                );
+                    })
+                    .map_err(PyOSError::new_err)?;
                 result?;
             }
             Ok(())

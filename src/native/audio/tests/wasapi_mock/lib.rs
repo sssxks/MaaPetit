@@ -5,7 +5,9 @@
 extern crate petit_audio as dsp;
 extern crate self as petit_audio;
 
-pub use dsp::{KnockDetector, KnockStream, KnockTimer, Resampler, SampleFormat, Timeline};
+pub use dsp::{
+    AudioBlock, KnockDetector, KnockStream, KnockTimer, Resampler, SampleFormat, Timeline,
+};
 mod api;
 #[path = "../../../python/src/audio.rs"]
 mod audio;
