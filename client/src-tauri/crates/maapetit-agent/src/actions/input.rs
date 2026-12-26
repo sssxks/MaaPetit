@@ -47,6 +47,20 @@ impl Session<'_> {
         controller.wait(id).succeeded()
     }
 
+    pub(super) fn swipe(&self, from: (i32, i32), to: (i32, i32), duration: Duration) -> bool {
+        let Ok(ms) = i32::try_from(duration.as_millis()) else {
+            return false;
+        };
+        let Some((controller, window)) = self.foreground() else {
+            return false;
+        };
+        // SAFETY: the controller belongs to the live action callback.
+        let id = unsafe {
+            sys::MaaControllerPostSwipe(controller.raw(), from.0, from.1, to.0, to.1, ms)
+        };
+        controller.wait(id).succeeded() && window.active() && !self.stopping()
+    }
+
     pub(super) fn press(&self, binding: Binding, duration: Duration) -> bool {
         let Some((controller, window)) = self.foreground() else {
             return false;
