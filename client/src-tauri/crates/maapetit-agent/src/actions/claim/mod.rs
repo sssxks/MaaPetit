@@ -7,6 +7,7 @@ mod footprints;
 pub(super) mod local_ocr;
 mod mail;
 mod markers;
+mod meteor;
 #[cfg(windows)]
 pub(super) mod redeem;
 #[cfg(test)]
@@ -382,6 +383,21 @@ fn run(
 pub(super) fn mail(context: &Context, args: &ActionArgs<'_>) -> bool {
     run(context, args, "领取飞件箱", |ui| {
         mail::claim(ui, args.param)
+    })
+}
+
+pub(super) fn open_meteors(context: &Context, args: &ActionArgs<'_>) -> bool {
+    run(context, args, "自动打开流星", |ui| {
+        let mut count = meteor::Count::default();
+        let result = meteor::claim(ui, args.param, &mut count);
+        message::write(
+            args.node_name,
+            &format!(
+                "【自动打开流星】已确认领取飞流星 {} 个，漂流星 {} 个",
+                count.flying, count.drifting
+            ),
+        );
+        result
     })
 }
 
