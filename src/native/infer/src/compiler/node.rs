@@ -4,10 +4,17 @@ use onnx_rs::ast::Node;
 pub(super) trait Attributes {
     fn int(&self, name: &str, default: i64) -> i64;
     fn list(&self, name: &str) -> Option<&[i64]>;
+    fn float(&self, name: &str, default: f32) -> f32;
     fn string<'b>(&'b self, name: &str, default: &'b [u8]) -> &'b [u8];
 }
 
 impl Attributes for Node<'_> {
+    fn float(&self, name: &str, default: f32) -> f32 {
+        self.attribute
+            .iter()
+            .find(|a| a.name == name)
+            .map_or(default, |a| a.f)
+    }
     fn int(&self, name: &str, default: i64) -> i64 {
         self.attribute
             .iter()

@@ -201,6 +201,29 @@ impl<'a> Builder<'a> {
         let &[name] = n.output.as_slice() else {
             bail!("expected one output")
         };
+        if matches!(key, ("", "Add" | "BatchNormalization"))
+            && let Op::Calibration(layer) = &self.steps[inputs[0]].op
+            && let Reference::Conv(filter) = &**layer
+        {
+            let folded = if op == "BatchNormalization" {
+                Some(p.normalized(filter)?)
+            } else if let Op::Constant { dims, data } = &self.steps[inputs[1]].op
+                && *dims == [1, filter.outputs, 1, 1]
+            {
+                let mut f = filter.clone();
+                for (bias, &value) in f.bias.iter_mut().zip(data) {
+                    *bias += value;
+                }
+                Some(f)
+            } else {
+                None
+            };
+            if let Some(f) = folded {
+                let src = self.steps[inputs[0]].inputs.clone();
+                self.emit(name, src, Op::Calibration(Box::new(Reference::Conv(f))))?;
+                return Ok(());
+            }
+        }
         if key == ("", "Gemm") {
             let f = p.dense()?;
             ensure!(*dims == [1, f.channels], "expected a single feature vector");
@@ -244,6 +267,11 @@ impl<'a> Builder<'a> {
             ("petit", "Lookup") => Op::Lookup(p.bytes(1, DataType::Uint8)?.into_owned()),
             ("com.microsoft", "QLinearAdd") => {
                 Op::QuantAdd([p.quant(1)?, p.quant(4)?, p.quant(6)?])
+            }
+            ("", "ReduceMean")
+                if rank == 4 && n.list("axes") == Some(&[2, 3]) && n.int("keepdims", 1) == 1 =>
+            {
+                Op::Calibration(Box::new(Reference::GlobalMean))
             }
             ("", "AveragePool") | ("", "GlobalAveragePool") => {
                 ensure!(rank == 4, "expected NCHW pooling input");

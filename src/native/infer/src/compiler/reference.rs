@@ -5,6 +5,7 @@ use super::params::{Params, dimensions};
 use crate::shape::{Kind, Shape, elements};
 use anyhow::{Context, Result, bail, ensure};
 
+#[derive(Clone)]
 pub(crate) struct Filter {
     pub outputs: usize,
     pub channels: usize,
@@ -16,6 +17,42 @@ pub(crate) struct Filter {
 }
 
 impl Params<'_> {
+    /// Fold inference-only normalization into each output channel before
+    /// range collection. Keep the original filter for any other consumers.
+    pub(super) fn normalized(&self, src: &Filter) -> Result<Filter> {
+        let eps = self.node.float("epsilon", 1e-5);
+        ensure!(
+            self.node.int("training_mode", 0) == 0
+                && self.node.input.len() == 5
+                && eps.is_finite()
+                && eps >= 0.,
+            "expected inference batch normalization"
+        );
+        for slot in 1..=4 {
+            ensure!(
+                dimensions(self.get(slot)?.dims())? == [src.outputs],
+                "batch norm channel mismatch"
+            );
+        }
+        let (gain, offset, mean, var) = (
+            self.floats(1)?,
+            self.floats(2)?,
+            self.floats(3)?,
+            self.floats(4)?,
+        );
+        let mut f = src.clone();
+        let size = f.weights.len() / f.outputs;
+        for (i, row) in f.weights.chunks_exact_mut(size).enumerate() {
+            let scale = gain[i] / (var[i] + eps).sqrt();
+            ensure!(scale.is_finite(), "invalid batch norm variance");
+            f.bias[i] = (f.bias[i] - mean[i]) * scale + offset[i];
+            for tap in row {
+                *tap *= scale;
+            }
+        }
+        Ok(f)
+    }
+
     pub(super) fn dense(&self) -> Result<Filter> {
         let node = self.node;
         let [outputs, channels] = dimensions(self.get(1)?.dims())?[..] else {
