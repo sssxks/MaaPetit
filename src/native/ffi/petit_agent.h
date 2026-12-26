@@ -26,6 +26,18 @@ int32_t maapetit_coastal_view_v1(const uint8_t *bgra, uint32_t len,
 int32_t maapetit_coastal_input_v1(const uint8_t *bgra, uint32_t len, int32_t cx,
                                  int32_t cy, float *out, uint32_t capacity);
 
+/* Available with the infer feature. Load one compiled model and keep the
+ * handle exclusive until freed. Use 1..32 threads. Nonzero profile enables
+ * cumulative per-node wall times in microseconds. Null indicates load failure. */
+typedef struct petit_fish petit_fish;
+petit_fish *maapetit_fish_new_v1(const uint8_t *model, uint32_t len, uint32_t threads, int32_t profile);
+/* 1280x720 BGRA. Output rows and short buffer behavior match maapetit_fish_boxes_v1. */
+int32_t maapetit_fish_detect_v1(petit_fish *fish, const uint8_t *bgra, uint32_t len,
+                                float *out, uint32_t capacity);
+/* UTF-8 JSON. Returns required bytes, writes only if the entire result fits. */
+uint32_t maapetit_fish_profile_v1(const petit_fish *fish, uint8_t *out, uint32_t capacity);
+void maapetit_fish_free_v1(petit_fish *fish);
+
 /* Both templates are 30x36 grayscale. Keep the returned detector exclusive
  * until freed. It copies the weights and reuses its own scratch space. */
 typedef struct petit_reticle petit_reticle;

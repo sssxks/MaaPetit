@@ -7,7 +7,11 @@ publish = false
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+infer = ["dep:petit-infer"]
+
 [dependencies]
+petit-infer = { path = "../infer", optional = true }
 petit-game = { path = "../game" }
 petit-hud = { path = "../hud" }
 serde = { version = "1", features = ["derive"] }

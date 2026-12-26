@@ -89,6 +89,7 @@ dependencies = [
  "petit-flower",
  "petit-game",
  "petit-hud",
+ "petit-infer",
  "petit-task",
  "serde",
  "serde_json",

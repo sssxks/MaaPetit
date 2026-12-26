@@ -1,6 +1,8 @@
 mod catch;
 mod coastal;
 mod detection;
+#[cfg(feature = "infer")]
+mod infer;
 mod patrol;
 mod reticle;
 mod run;
