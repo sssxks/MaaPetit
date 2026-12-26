@@ -8,6 +8,8 @@ extern "C" {
 /* One 1280x576 tightly packed BGRA frame. Returns flags or -1 on error. */
 enum petit_coastal_flag {
     PETIT_READY = 1, PETIT_BITE = 2, PETIT_REEL = 4, PETIT_RED = 8, PETIT_LINE_OUT = 64,
+    /* A possible wheel obscured by glare. Only pauses an active fight. */
+    PETIT_REEL_GLARE = 1024,
     /* Add these flags from the host's model inference before stepping. */
     PETIT_FISH = 16, PETIT_HIT = 32, PETIT_RETICLE = 128,
     /* Optional maapetit_run_aim_v1 hints for an isolated fish only. */

@@ -9,6 +9,9 @@ pub struct Observation {
     pub bite: bool,
     pub red: bool,
     pub reel: bool,
+    /// A bright reflection fills the hollow of a possible crank. Never
+    /// treat this as a positive wheel detection or a reason to press.
+    pub reel_glare: bool,
     /// The cast action and equipment selector are both visible.
     pub ready: bool,
     /// Curved rod present without the equipment selector or a reel.
@@ -24,13 +27,15 @@ pub fn observe(bgra: &[u8]) -> Option<Observation> {
     // On the Civi 3 the game shifts both right-hand controls by 23 px
     // after a landscape layout change. The central scene stays fixed.
     let shifted = &pixels[23..];
-    let reel = reel(pixels) || reel(shifted);
+    let wheel = wheel(pixels).max(wheel(shifted));
+    let reel = wheel == Wheel::Visible;
     let ready = ready(pixels) || ready(shifted);
     Some(Observation {
         bite: bite(pixels),
         red: red_line(pixels),
         reel,
         ready,
+        reel_glare: wheel == Wheel::Obscured && !ready,
         line_out: !ready && !reel && (line_out(pixels) || line_out(shifted)),
     })
 }
@@ -46,7 +51,14 @@ fn white_count(frame: &[Pixel], points: &[(usize, usize)]) -> usize {
         .count()
 }
 
-fn reel(frame: &[Pixel]) -> bool {
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Wheel {
+    Missing,
+    Obscured,
+    Visible,
+}
+
+fn wheel(frame: &[Pixel]) -> Wheel {
     // The crank rotates across the hollow center. Only the rim stays fixed.
     let rim = [
         (1136, 400),
@@ -69,7 +81,13 @@ fn reel(frame: &[Pixel]) -> bool {
         (1130, 428),
         (1148, 428),
     ];
-    white_count(frame, &rim) >= 10 && white_count(frame, &center) <= 2
+    if white_count(frame, &rim) < 10 {
+        Wheel::Missing
+    } else if white_count(frame, &center) <= 2 {
+        Wheel::Visible
+    } else {
+        Wheel::Obscured
+    }
 }
 
 fn rod(frame: &[Pixel]) -> usize {

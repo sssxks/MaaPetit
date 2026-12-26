@@ -4,6 +4,8 @@ use petit_game::{AimFrame, Input, Session};
 use petit_task::{CastAction, CastObservation, End, Mode, PatrolLimits, Request, Run};
 use std::{ptr, slice};
 
+pub(super) const REEL_GLARE: u32 = 1024;
+
 #[unsafe(no_mangle)]
 pub extern "C" fn maapetit_run_new_v1(patrol: i32, now: u64) -> *mut Session {
     let mode = if patrol == 0 {
@@ -215,7 +217,7 @@ pub unsafe extern "C" fn maapetit_run_frame_v1(
     count: u32,
     out: *mut i32,
 ) -> i32 {
-    if p.is_null() || out.is_null() || flags > 255 || held > 1 {
+    if p.is_null() || out.is_null() || flags & !(0xff | REEL_GLARE) != 0 || held > 1 {
         return -1;
     }
     // SAFETY: caller grants exclusive access to a live handle.
@@ -258,21 +260,30 @@ pub unsafe extern "C" fn maapetit_run_frame_v1(
             };
             s.scan(now, ready, image, map, fish)
         }
-        Request::Aim | Request::Bite | Request::Reel => s.frame(
-            now,
-            CastObservation {
-                ready,
-                line_out: flags & 64 != 0,
-                bite: flags & 2 != 0,
-                reel: flags & 4 != 0,
-                red: flags & 8 != 0,
-                fish: flags & 16 != 0,
-                hit: flags & 32 != 0,
-            },
-            held != 0,
-            since,
-            flags & 128 != 0,
-        ),
+        Request::Aim | Request::Bite | Request::Reel => {
+            let pause = if flags & (REEL_GLARE | 1 | 4 | 64) == REEL_GLARE {
+                s.obscured_reel(now, held != 0)
+            } else {
+                None
+            };
+            pause.or_else(|| {
+                s.frame(
+                    now,
+                    CastObservation {
+                        ready,
+                        line_out: flags & 64 != 0,
+                        bite: flags & 2 != 0,
+                        reel: flags & 4 != 0,
+                        red: flags & 8 != 0,
+                        fish: flags & 16 != 0,
+                        hit: flags & 32 != 0,
+                    },
+                    held != 0,
+                    since,
+                    flags & 128 != 0,
+                )
+            })
+        }
         _ => None,
     };
     let Some(command) = command else {
@@ -350,7 +361,7 @@ pub unsafe extern "C" fn maapetit_run_aim_v1(
         // SAFETY: valid center pairs for this call, checked non-null above.
         unsafe { slice::from_raw_parts(centers.cast::<[f64; 2]>(), count as usize) }
     };
-    let heading = match flags & !0xff {
+    let heading = match flags & !(0xff | REEL_GLARE) {
         0 => None,
         FACING_LEFT if count == 1 => Some(petit_hud::Heading::Left),
         FACING_RIGHT if count == 1 => Some(petit_hud::Heading::Right),
@@ -486,6 +497,69 @@ pub unsafe extern "C" fn maapetit_run_result_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn surf_washing_across_the_wheel_does_not_end_a_fight() {
+        let mut session = Session::continuous(Run::new(Mode::Single, 0));
+        let flags = |glare: bool| {
+            let mut frame = vec![0u8; 1280 * 576 * 4];
+            for y in 393_i32..444 {
+                for x in 1113_i32..1164 {
+                    let r2 = (x - 1138).pow(2) + (y - 418).pow(2);
+                    if r2 <= 25 * 25 && (glare || r2 >= 14 * 14) {
+                        let pos = ((y * 1280 + x) * 4) as usize;
+                        frame[pos..pos + 4].fill(234);
+                    }
+                }
+            }
+            // SAFETY: the entire BGRA image lives through this call.
+            unsafe {
+                crate::coastal::maapetit_coastal_observe_v2(frame.as_ptr(), frame.len() as u32)
+                    as u32
+            }
+        };
+        let wheel = flags(false);
+        let glare = flags(true);
+        assert_eq!(wheel, 4);
+        assert_eq!(glare, REEL_GLARE);
+        let mut step = |now, flags, held, since| {
+            let mut out = [0; 8];
+            // SAFETY: no scan request, exclusive session and writable command buffer.
+            let status = unsafe {
+                maapetit_run_frame_v1(
+                    &mut session,
+                    now,
+                    flags,
+                    held,
+                    since,
+                    ptr::null(),
+                    0,
+                    ptr::null(),
+                    0,
+                    ptr::null(),
+                    0,
+                    out.as_mut_ptr(),
+                )
+            };
+            assert_eq!(status, 0);
+            out[0]
+        };
+        assert_eq!(step(0, 17, 0, 0), 2);
+        assert_eq!(step(400, 48, 1, 400), 4);
+        assert_eq!(step(3600, 2, 0, 3200), 5);
+        assert_eq!(step(3950, wheel, 1, 350), 5);
+        // 626 ms from the last good wheel to a false landing in a live trace.
+        assert_eq!(step(4229, glare, 1, 629), 6);
+        assert_eq!(step(4487, glare, 0, 258), 0);
+        assert_eq!(step(4576, glare, 0, 347), 0);
+        assert_eq!(step(4860, wheel, 0, 631), 5);
+        // Persistent glare cannot renew the last reliable observation.
+        assert_eq!(step(4990, glare, 1, 130), 6);
+        assert_eq!(step(6820, glare, 0, 1830), 0);
+        assert_eq!(step(6880, glare, 0, 1890), 6);
+        assert_eq!(step(7000, glare, 0, 2010), 4);
+        assert_eq!(session.request(), Request::Evidence);
+    }
 
     #[test]
     fn patrol_keeps_confirmed_fish_when_the_game_loses_focus() {

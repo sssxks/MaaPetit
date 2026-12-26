@@ -123,6 +123,22 @@ impl Session {
         }
     }
 
+    /// The rim is present but a reflection obscures the hollow. Pause only
+    /// after a reliable sighting, without refreshing that sighting or asking
+    /// the generic cast to confirm a landing. A white scene cannot stall the
+    /// task indefinitely. A missing rim still uses the short end check.
+    pub fn obscured_reel(&self, now: u64, held: bool) -> Option<Command> {
+        if self.continuous
+            && self.task.request() == Request::Reel
+            && self
+                .wheel_seen_at
+                .is_some_and(|t| now.saturating_sub(t) < 2_000)
+        {
+            return Some(if held { Command::Rest } else { Command::Wait });
+        }
+        None
+    }
+
     pub fn frame(
         &mut self,
         now: u64,
