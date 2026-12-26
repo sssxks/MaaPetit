@@ -335,10 +335,11 @@ impl Detector {
             // visit each center exactly once and in the original tie order.
             let mut next = 18;
             let line = &hp[y * W..(y + 1) * W];
-            for (edge, &left) in line.iter().enumerate().take(W - 25).skip(5) {
-                if left < 24 {
-                    continue;
-                }
+            #[cfg(target_arch = "x86_64")]
+            let edges = x86::edges(line);
+            #[cfg(not(target_arch = "x86_64"))]
+            let edges = (5..W - 25).filter(|&x| line[x] >= 24);
+            for edge in edges {
                 let end = (edge + 14).min(W - 18);
                 for x in next.max(edge + 7)..end {
                     let i = y * W + x;
@@ -457,10 +458,10 @@ impl Detector {
         }
         // The scaled white plane is dead once the byte response is ready.
         let queue = &mut self.scratch;
-        for i in 0..self.red.len() {
-            if !self.red[i] {
-                continue;
-            }
+        let mut next = 0;
+        while let Some(offset) = next_red(&self.red[next..]) {
+            let i = next + offset;
+            next = i + 1;
             let (mut left, mut right, mut top, mut bottom) = (i % W, i % W, i / W, i / W);
             self.red[i] = false;
             queue[0] = i as u32;
@@ -504,6 +505,22 @@ impl Detector {
             }
         }
     }
+}
+
+// Flood fill clears neighbors, so resume on the live mask after each component.
+fn next_red(red: &[bool]) -> Option<usize> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let (blocks, tail) = red.as_chunks::<64>();
+        for (i, block) in blocks.iter().enumerate() {
+            if block != &[false; 64] {
+                return block.iter().position(|&v| v).map(|x| i * 64 + x);
+            }
+        }
+        tail.iter().position(|&v| v).map(|x| blocks.len() * 64 + x)
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    red.iter().position(|&v| v)
 }
 
 fn red_candidate(

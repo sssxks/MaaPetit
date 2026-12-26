@@ -1,5 +1,5 @@
 //! AVX2 kernels for the desktop detector.
-use super::{Detector, H, HALF, W, clear_hud};
+use super::{Detector, H, HALF, SCALES, Template, W, clear_hud};
 use std::arch::x86_64::*;
 
 #[target_feature(enable = "avx2")]
@@ -87,8 +87,6 @@ pub(super) fn extract(d: &mut Detector, pixels: &[[u8; 4]]) {
         clear_hud(y, &mut d.red[y * W..(y + 1) * W]);
     }
 }
-
-use super::{SCALES, Template};
 
 // Both templates of a scale cover exactly the same pixels. Compute the
 // moments once but emit scores in original order (all miss, then all hit).
@@ -255,9 +253,88 @@ fn interior(line: &mut [u8; W], white: &[u32; W], a: &[f32; HALF], b: &[f32; HAL
     }
 }
 
+// Collect bright pixels once per row. Drain low bits first to retain
+// left-to-right tie order, excluding the same margins as the scalar scan.
+pub(super) fn edges(line: &[u8]) -> impl Iterator<Item = usize> {
+    let mut masks = if is_x86_feature_detected!("avx2") {
+        // SAFETY: runtime check above.
+        unsafe { bright(line) }
+    } else {
+        let mut masks = [0u32; W / 32];
+        for (i, &v) in line.iter().enumerate() {
+            masks[i / 32] |= u32::from(v >= 24) << (i % 32);
+        }
+        masks
+    };
+    masks[0] &= u32::MAX << 5;
+    masks[W / 32 - 1] &= u32::MAX >> 25;
+    masks.into_iter().enumerate().flat_map(|(i, mut mask)| {
+        std::iter::from_fn(move || {
+            if mask == 0 {
+                return None;
+            }
+            let x = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            Some(i * 32 + x)
+        })
+    })
+}
+
+#[target_feature(enable = "avx2")]
+fn bright(line: &[u8]) -> [u32; W / 32] {
+    let mut masks = [0; W / 32];
+    for (mask, chunk) in masks.iter_mut().zip(line.as_chunks::<32>().0) {
+        // SAFETY: load exactly one 32-byte chunk.
+        let v = unsafe { _mm256_loadu_si256(chunk.as_ptr().cast()) };
+        *mask = _mm256_movemask_epi8(_mm256_cmpeq_epi8(
+            v,
+            _mm256_max_epu8(v, _mm256_set1_epi8(24)),
+        )) as u32;
+    }
+    masks
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sparse_scans_preserve_thresholds_margins_and_order() {
+        for offset in 0..64 {
+            let row: [u8; W] = std::array::from_fn(|i| [0, 23, 24, 25, 255][(i + offset) % 5]);
+            assert!(edges(&row).eq((5..W - 25).filter(|&x| row[x] >= 24)));
+            let mut red = [false; 256];
+            for i in [offset, offset + 64, offset + 128, 255] {
+                red[i] = true;
+            }
+            for start in 0..=red.len() {
+                let tail = &red[start..];
+                assert_eq!(super::super::next_red(tail), tail.iter().position(|&v| v));
+            }
+        }
+    }
+
+    #[test]
+    fn paired_scores_keep_scalar_bits_and_template_order() {
+        let pattern =
+            |seed: usize| std::array::from_fn::<_, 1080, _>(|i| ((i * seed + i / 17) % 166) as u8);
+        let d = Detector::new(&pattern(37), &pattern(59)).unwrap();
+        let mut pixels: Vec<_> = (0..W * H)
+            .map(|i| (i as u32).wrapping_mul(0x9e3779b9).to_be_bytes()[0])
+            .collect();
+        for _ in 0..2 {
+            for y in [90, 515, 633, H - 22] {
+                for x in [18, 19, 31, 32, 63, 64, 639, W - 19] {
+                    let i = y * W + x;
+                    let actual = scores(&d.templates, &pixels, i);
+                    for (t, v) in d.templates.iter().zip(actual) {
+                        assert_eq!(v.to_bits(), t.correlation(&pixels, i).to_bits());
+                    }
+                }
+            }
+            pixels.fill(255);
+        }
+    }
 
     #[test]
     fn filters_preserve_scalar_taps_and_highpass_at_borders() {
