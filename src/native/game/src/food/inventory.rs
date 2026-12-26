@@ -4,7 +4,7 @@ impl FoodShop<'_> {
     fn stable_grid(&mut self) -> Result<FoodGrid> {
         let mut last: Option<FoodGrid> = None;
         for i in 0..22 {
-            self.screen.capture(if i == 0 { 155 } else { 72 })?;
+            self.screen.capture(if i == 0 { 95 } else { 45 })?;
             let frame = view(&self.screen.frame);
             if frame.shop()
                 && !frame.filter()
@@ -26,7 +26,7 @@ impl FoodShop<'_> {
             return Err("商店界面已变化".into());
         }
         let (from, to) = if back { (125, 452) } else { (452, 198) };
-        self.screen.send([1024, from], [1024, to], 320, 205)?;
+        self.screen.send([1024, from], [1024, to], 190, 112)?;
         self.stable_grid()
     }
 
@@ -46,10 +46,10 @@ impl FoodShop<'_> {
                 return Err("未能打开筛选菜单".into());
             }
         }
-        self.screen.send([977, 473], [977, 255], 260, 170)?;
+        self.screen.send([977, 473], [977, 255], 162, 102)?;
         let mut food = false;
         for i in 0..6 {
-            self.screen.capture(if i == 0 { 220 } else { 90 })?;
+            self.screen.capture(if i == 0 { 97 } else { 45 })?;
             let f = view(&self.screen.frame);
             if !f.shop() || !f.filter() {
                 return Err("筛选菜单已关闭".into());
