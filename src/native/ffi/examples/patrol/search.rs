@@ -124,6 +124,9 @@ pub(super) fn outcomes(casts: &[&Cast]) -> Value {
         "catches": casts.iter().filter(|c| c.caught).count(),
         "no_bite": casts.iter().filter(|c| c.wait.as_ref().is_some_and(|w| !w.hooked)).count(),
         "aim_ms": stats(casts.iter().map(|c| c.aim)),
+        // Include misses and exclude pending waits. Counting only bites
+        // would make a technique with costly timeouts appear faster.
+        "press_to_wait_end_ms": stats(casts.iter().filter_map(|c| Some(c.aim + c.wait.as_ref()?.elapsed))),
         "press_to_dip_ms": stats(casts.iter().filter_map(|c| Some(c.aim + c.dip()?))),
         "release_to_dip_ms": stats(casts.iter().filter_map(|c| c.dip())),
         "dip_to_bite_ms": stats(casts.iter().filter_map(|c| c.hook()?.checked_sub(c.dip()?))),

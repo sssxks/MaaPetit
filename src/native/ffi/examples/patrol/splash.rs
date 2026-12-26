@@ -59,7 +59,7 @@ struct Pair<'a> {
 
 impl<'a> Pair<'a> {
     fn new(cast: &'a Cast) -> Option<Self> {
-        let before = cast.distance?;
+        let before = cast.release.distance()?;
         let splash = cast.splash.as_ref()?;
         let [fish] = splash.fish.as_slice() else {
             return None;

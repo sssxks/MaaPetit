@@ -25,10 +25,63 @@ struct Scene {
     reticle: Option<Center>,
 }
 
+/// Preserve the signed vertical error of a single shadow. A ring can
+/// obscure a fish during the zoom. Count those casts even without a dip.
+enum Release {
+    NoRing,
+    Obscured,
+    School,
+    Single { dx: f64, dy: f64 },
+}
+
+impl Scene {
+    fn release(&self) -> Release {
+        let Some(r) = &self.reticle else {
+            return Release::NoRing;
+        };
+        match self.fish.as_slice() {
+            [] => Release::Obscured,
+            [fish] => Release::Single {
+                dx: r.cx - fish.cx,
+                dy: r.cy - fish.cy,
+            },
+            _ => Release::School,
+        }
+    }
+}
+
+impl Release {
+    fn distance(&self) -> Option<f64> {
+        match self {
+            Self::Single { dx, dy } => Some(dx.hypot(*dy)),
+            _ => None,
+        }
+    }
+
+    fn profile(casts: &[Cast]) -> Value {
+        let group = |select: fn(&Self) -> bool| {
+            search::outcomes(
+                &casts
+                    .iter()
+                    .filter(|c| select(&c.release))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        json!({
+            "above": group(|r| matches!(r, Self::Single{dy, ..} if *dy <= -10.)),
+            "level": group(|r| matches!(r, Self::Single{dy, ..} if dy.abs() < 10.)),
+            "below": group(|r| matches!(r, Self::Single{dy, ..} if *dy >= 10.)),
+            "obscured": group(|r| matches!(r, Self::Obscured)),
+            "school": group(|r| matches!(r, Self::School)),
+            "no_ring": group(|r| matches!(r, Self::NoRing)),
+        })
+    }
+}
+
 struct Cast {
     released: u64,
     aim: u64,
-    distance: Option<f64>,
+    release: Release,
     splash: Option<splash::Splash>,
     wait: Option<Wait>,
     landed: Option<u64>,
@@ -122,15 +175,10 @@ fn parse(text: &str) -> Result<Patrol> {
             );
             let scene: Scene =
                 serde_json::from_str(&line[line.find('{').context("missing scene")?..])?;
-            // No identity association is possible for a school from just the release frame.
-            let distance = match (scene.reticle, scene.fish.as_slice()) {
-                (Some(r), [f]) => Some((r.cx - f.cx).hypot(r.cy - f.cy)),
-                _ => None,
-            };
             casts.push(Cast {
                 released,
                 aim,
-                distance,
+                release: scene.release(),
                 splash: None,
                 wait: None,
                 landed: None,
@@ -225,7 +273,7 @@ fn profile(patrol: &Patrol) -> Value {
         stats(
             casts
                 .iter()
-                .filter(|c| c.distance.is_some_and(|d| (d < 20.) == near))
+                .filter(|c| c.release.distance().is_some_and(|d| (d < 20.) == near))
                 .filter_map(Cast::dip),
         )
     };
@@ -243,6 +291,7 @@ fn profile(patrol: &Patrol) -> Value {
         "evidence": Sampling::profile(casts),
         "search": patrol.scans.profile(casts),
         "trace": patrol.trace,
+        "release": Release::profile(casts),
         "splash": splash::profile(casts),
         "ms": {
             "previous_evidence_to_press": stats(casts.windows(2).filter_map(|p|
@@ -276,6 +325,25 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_height_keeps_misses_and_separates_obscured_and_unfinished_casts() {
+        let log = r#"coastal=releaseMs=500 aimMs=200 {"fish":[{"cx":500,"cy":280}],"reticle":{"cx":500,"cy":290}}
+coastal=firstDipMs=-1 waitMs=26000 hooked=false
+coastal=releaseMs=27000 aimMs=400 {"fish":[],"reticle":{"cx":500,"cy":290}}
+coastal=firstDipMs=2400 waitMs=3700 hooked=true
+coastal=releaseMs=32500 aimMs=490 {"fish":[{"cx":500,"cy":300}],"reticle":{"cx":500,"cy":290}}
+"#;
+        let p = profile(&parse(log).unwrap());
+        let r = &p["release"];
+        assert_eq!(r["below"]["no_bite"], 1);
+        assert_eq!(r["below"]["press_to_wait_end_ms"]["sum"], 26200);
+        assert_eq!(r["below"]["press_to_dip_ms"]["n"], 0);
+        assert_eq!(r["obscured"]["press_to_dip_ms"]["sum"], 2800);
+        assert_eq!(r["above"]["releases"], 1);
+        assert_eq!(r["above"]["press_to_wait_end_ms"]["n"], 0);
+        assert_eq!(r["level"]["releases"], 0);
+    }
 
     #[test]
     fn a_dropped_search_snapshot_does_not_shift_an_adjustment_onto_another_cast() {

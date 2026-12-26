@@ -68,6 +68,8 @@ adb shell am instrument -w -e mode patrol $runner
 - 有鱼影但没有选定目标时，每帧只计最近鱼影的首个原因。`above`、`below` 对应可抛区域上方和下方，`distant` 表示超出距离，`land` 和 `pier` 分别表示陆地和码头，`invalid` 和 `unselected` 表示数据无效和未选择可达目标。
 - 靠近失败时，`lost_gear`、`lost_shore`、`lost_shadow`、`lost_range`、`lost_match` 分别记录工具不可用、缺少可用岸线、看不到鱼影、全在范围外和没有匹配上原目标。`lost_while_facing` 是其中已经开始转身朝向鱼影的次数。
 - `edge` 和 `tail` 分别统计偏边缘、落在鱼后方时额外纠偏的竿数和时间。`from_px`、`to_px` 累加前后都只有一个可见鱼影的中心距离，分母为 `paired`。缺少相邻快照的竿归到 `unclassified`。
+- `release` 按松手时的画面分组。仅有一条鱼影时，准星中心比鱼影中心高或低至少 10 个模型像素就记入 `above` 或 `below`，其余记入 `level`。有准星但没识别到鱼影记入 `obscured`，多条记入 `school`，没有准星记入 `no_ring`。这些分组与落水后的 `splash.vertical` 时间点不同。
+- `press_to_wait_end_ms` 从按下抛竿算到咬钩或等待结束，包含空竿，排除仍在等待的竿。与 `press_to_dip_ms` 一起看，避免漏掉无可见浮漂或超时的代价。
 - `runMs` 是任务实际耗时，包含已经抛出的最后一竿。每小时折算渔获取有鱼名的 `EVIDENCE` 数除以实际运行小时数。
 
 在仓库根目录汇总一次巡逻，输入为 `am instrument -w` 保存的原始文本。运行中也可以读取。
