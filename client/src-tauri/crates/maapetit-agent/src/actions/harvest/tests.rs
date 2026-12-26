@@ -197,3 +197,25 @@ fn dialogue_fallback_retries_failed_ocr_but_throttles_identical_frames() {
     assert!(!events[0].upgrade && events[0].catch.is_new);
     assert_eq!(events[0].kind, CatchKind::Insect);
 }
+
+#[test]
+fn seasonal_name_survives_split_ocr_and_radiant_upgrade() {
+    let mut watcher = Watcher::default();
+    let mut frame = canvas();
+    let start = Instant::now();
+    toast(&mut frame, 411, 132, false);
+    let events = watcher.sample(&frame, true, start, |_| {
+        Some(vec![gain(411, "雲果的"), hit("草魚 ×1", 144, 411)])
+    });
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].catch.name.as_deref(), Some("云果的草鱼"));
+    assert_eq!(events[0].kind, CatchKind::Fishing);
+    assert_eq!(events[0].catch.rarity, Rarity::Purple);
+    bubble(&mut frame);
+    let upgrades = watcher.sample(&frame, true, start + Duration::from_millis(750), |_| {
+        Some(vec![hit("第一次钓到了云果的草鱼的焕彩个体！", 410, 575)])
+    });
+    assert_eq!(upgrades.len(), 1);
+    assert_eq!(upgrades[0].catch.name, events[0].catch.name);
+    assert!(upgrades[0].upgrade && upgrades[0].catch.radiant && upgrades[0].catch.is_new);
+}

@@ -1,76 +1,77 @@
 //! Desktop and mobile catches share the handbook's canonical ledger names.
 use super::{CatchKind, Event, Rarity};
 use maapetit_account::Catch;
+use petit_task::{
+    creature::{handbook, Catalog, Creature, Kind},
+    FishRarity, FishSpecies,
+};
 use regex::Regex;
 use serde::Deserialize;
-use std::{collections::HashMap, sync::LazyLock};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::LazyLock,
+};
 
-#[derive(Deserialize)]
-struct Handbook {
-    creatures: Vec<Entry>,
-}
-#[derive(Deserialize)]
-struct Entry {
-    names: HashMap<String, String>,
-    kind: String,
-    rank: u8,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-struct Species {
-    name: &'static str,
-    kind: CatchKind,
-    rarity: Rarity,
-}
+static BOOK: LazyLock<Catalog> = LazyLock::new(Catalog::desktop);
 
 fn fold(text: &str) -> String {
     super::super::zh::normalize(text)
-        .to_ascii_lowercase()
         .chars()
         .filter(|c| c.is_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
         .collect()
 }
 
-static BOOK: LazyLock<Handbook> = LazyLock::new(|| {
-    serde_json::from_str(include_str!(
-        "../../../../../../src/data/handbook/creatures.json"
-    ))
-    .expect("creature handbook")
-});
-static NAMES: LazyLock<HashMap<String, Species>> = LazyLock::new(|| {
+// Desktop OCR joins split words. Preserve handbook spellings on conflicts
+// (notably Sheepshead Wrasse) before falling back to fish aliases.
+static JOINED: LazyLock<HashMap<String, &'static str>> = LazyLock::new(|| {
     let mut names = HashMap::new();
-    for entry in &BOOK.creatures {
-        let kind = match entry.kind.as_str() {
-            "fish" => CatchKind::Fishing,
-            "shore" => CatchKind::Shore,
-            "insect" => CatchKind::Insect,
-            _ => continue,
-        };
-        let rarity = match entry.rank {
-            3 => Rarity::Gold,
-            2 => Rarity::Purple,
-            _ => Rarity::Normal,
-        };
-        let species = Species {
-            name: &entry.names["zh-CN"],
-            kind,
-            rarity,
-        };
+    for entry in handbook() {
         for spelling in entry.names.values() {
             let key = fold(spelling);
             if !key.is_empty() {
-                names.insert(key, species);
+                names.insert(key, entry.names["zh-CN"].as_str());
             }
         }
     }
-    for fish in petit_task::FishSpecies::all() {
-        if let Some(species) = names.get(&fold(fish.name)).copied() {
-            for alias in fish.aliases() {
-                names.entry(fold(alias)).or_insert(species);
-            }
+    for fish in FishSpecies::all() {
+        for alias in fish.aliases() {
+            names.entry(fold(alias)).or_insert(fish.name);
         }
     }
     names
+});
+
+fn lookup(key: &str) -> Option<Creature<'static>> {
+    BOOK.lookup(JOINED.get(key).copied().unwrap_or(key))
+}
+
+// A crop such as 仙人掌 can be an otherwise unique suffix of 海仙人掌.
+static MATERIALS: LazyLock<HashSet<String>> = LazyLock::new(|| {
+    #[derive(Deserialize)]
+    struct Item {
+        name: String,
+        category: String,
+    }
+    #[derive(Deserialize)]
+    struct Prices {
+        items: Vec<Item>,
+    }
+    let prices: Prices = serde_json::from_str(include_str!(
+        "../../../../../../../resource/data/material_prices.json"
+    ))
+    .expect("material prices");
+    let dishes: Vec<Item> = serde_json::from_str(include_str!(
+        "../../../../../../../resource/data/cuisine_recipes.json"
+    ))
+    .expect("cuisine recipes");
+    prices
+        .items
+        .into_iter()
+        .filter(|i| Kind::material(&i.category).is_none())
+        .chain(dishes)
+        .map(|i| fold(&i.name))
+        .collect()
 });
 
 static PREFIX: LazyLock<Regex> = LazyLock::new(|| {
@@ -82,13 +83,21 @@ static RADIANT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:的?焕彩(?:个体)?|[（(\[【]\s*radiant\s*[）)\]】])").unwrap()
 });
 
-fn event(species: Species, radiant: bool, is_new: bool) -> Event {
+fn event(species: Creature<'_>, radiant: bool, is_new: bool) -> Event {
     Event {
-        kind: species.kind,
+        kind: match species.kind {
+            Kind::Fish => CatchKind::Fishing,
+            Kind::Shore => CatchKind::Shore,
+            Kind::Insect => CatchKind::Insect,
+        },
         upgrade: false,
         catch: Catch {
             name: Some(species.name.into()),
-            rarity: species.rarity,
+            rarity: match species.rarity {
+                FishRarity::Normal => Rarity::Normal,
+                FishRarity::Purple => Rarity::Purple,
+                FishRarity::Gold => Rarity::Gold,
+            },
             radiant,
             is_new,
             is_gold: false,
@@ -103,13 +112,23 @@ pub(super) fn toast(line: &str, badge: Option<Rarity>) -> Option<Event> {
     let name = QUANTITY.replace(&name, "");
     // Match the complete row after joining OCR fragments. In particular,
     // "海胆" + "龙虾汤" is a dish, not a sea urchin.
-    let mut species = *NAMES.get(&fold(&name))?;
-    if species.rarity == Rarity::Normal {
-        if let Some(rarity) = badge {
-            species.rarity = rarity;
+    let key = fold(&name);
+    let species = lookup(&key).or_else(|| {
+        if MATERIALS.contains(&key) {
+            return None;
         }
+        let tier = badge.map(|b| match b {
+            Rarity::Gold => FishRarity::Gold,
+            Rarity::Purple => FishRarity::Purple,
+            Rarity::Normal => FishRarity::Normal,
+        });
+        BOOK.clipped(&key, tier, |_| true)
+    })?;
+    let mut result = event(species, RADIANT.is_match(&text), false);
+    if result.catch.rarity == Rarity::Normal {
+        result.catch.rarity = badge.unwrap_or(Rarity::Normal);
     }
-    Some(event(species, RADIANT.is_match(&text), false))
+    Some(result)
 }
 
 static CUE: LazyLock<Regex> = LazyLock::new(|| {
@@ -148,7 +167,7 @@ pub(super) fn dialogue(raw: &str) -> Option<Event> {
                 if candidate.len() > 64 {
                     break;
                 }
-                if let Some(&species) = NAMES.get(&candidate) {
+                if let Some(species) = lookup(&candidate) {
                     if best.is_none_or(|(len, _)| candidate.len() > len) {
                         best = Some((candidate.len(), species))
                     }
@@ -171,12 +190,12 @@ pub(super) fn dialogue(raw: &str) -> Option<Event> {
     }
     let name = fold(&RADIANT.replace(clause, ""));
     // Prefer a full long species over a shorter suffix such as 草鱼.
-    let species = NAMES
-        .iter()
-        .filter(|(alias, _)| !alias.is_ascii() && name.ends_with(alias.as_str()))
-        .max_by_key(|(alias, _)| alias.len())?
-        .1;
-    Some(event(*species, radiant, is_new))
+    let species = name
+        .char_indices()
+        .map(|(i, _)| &name[i..])
+        .take_while(|tail| !tail.is_ascii())
+        .find_map(lookup)?;
+    Some(event(species, radiant, is_new))
 }
 
 #[cfg(test)]
@@ -184,9 +203,23 @@ mod tests {
     use super::*;
     #[test]
     fn all_species_round_trip_and_english_aliases_keep_their_category() {
-        for e in &BOOK.creatures {
+        for e in handbook() {
             let name = &e.names["zh-CN"];
-            assert_eq!(toast(name, None).unwrap().catch.name.as_ref(), Some(name));
+            let expected = toast(name, None).unwrap();
+            assert_eq!(expected.catch.name.as_ref(), Some(name));
+            for (lang, spelling) in &e.names {
+                assert_eq!(
+                    toast(spelling, None).as_ref(),
+                    Some(&expected),
+                    "{spelling}"
+                );
+                let line = if lang == "en" {
+                    format!("I caught a {spelling}!")
+                } else {
+                    format!("抓到了{spelling}！")
+                };
+                assert_eq!(dialogue(&line).as_ref(), Some(&expected), "{line}");
+            }
         }
         let crab = toast("Obtained: Strawberry Crab (Radiant) x1", None).unwrap();
         assert_eq!(crab.kind, CatchKind::Shore);
@@ -215,5 +248,25 @@ mod tests {
                 .catch
                 .radiant
         );
+    }
+
+    #[test]
+    fn clips_only_complete_unknown_item_rows() {
+        for name in MATERIALS.iter() {
+            assert!(toast(name, None).is_none(), "{name}");
+        }
+        assert!(toast("仙人掌", Some(Rarity::Normal)).is_none());
+        assert!(toast("龍魚", None).is_none());
+        assert_eq!(
+            toast("龍魚", Some(Rarity::Gold))
+                .unwrap()
+                .catch
+                .name
+                .as_deref(),
+            Some("银龙鱼")
+        );
+        let row = toast("畫海扇蛤 x1", Some(Rarity::Purple)).unwrap();
+        assert_eq!(row.catch.name.as_deref(), Some("油画海扇蛤"));
+        assert_eq!(row.kind, CatchKind::Shore);
     }
 }

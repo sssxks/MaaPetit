@@ -285,8 +285,8 @@ impl Catalog {
             .filter(agrees)
         {
             let target = simplify(entry.name);
-            let left = target.ends_with(key.as_ref());
-            let right = target.starts_with(key.as_ref());
+            let left = target.ends_with(&*key);
+            let right = target.starts_with(&*key);
             if !left && !right {
                 continue;
             }
