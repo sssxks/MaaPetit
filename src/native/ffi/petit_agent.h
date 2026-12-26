@@ -37,7 +37,10 @@ int32_t maapetit_coastal_input_v1(const uint8_t *bgra, uint32_t len, int32_t cx,
  * cumulative per-node wall times in microseconds. Null indicates load failure. */
 typedef struct petit_fish petit_fish;
 typedef petit_fish petit_model;
-enum petit_model_kind { PETIT_FISH = 1, PETIT_COAST = 2, PETIT_RETICLE = 3, PETIT_TEXT_LINE = 4 };
+enum petit_model_kind {
+    PETIT_MODEL_FISH = 1, PETIT_MODEL_COAST = 2,
+    PETIT_MODEL_RETICLE = 3, PETIT_MODEL_TEXT_LINE = 4
+};
 petit_model *maapetit_model_new_v1(const uint8_t *model, uint32_t len, uint32_t kind,
                                    uint32_t threads, int32_t profile);
 /* The session owns both buffers. Count must match the number of floats.
