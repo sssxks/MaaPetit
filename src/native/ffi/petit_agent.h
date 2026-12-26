@@ -113,6 +113,9 @@ int32_t maapetit_run_validate_patrol_v2(uint32_t casts, uint32_t seconds, uint32
 /* v3 adds INPUT_MOVE: [code, 0, x, y, end_x, end_y, lease_ms, 0].
  * Renew the same pointer, cancel on expiry and release before any other command. */
 petit_run *maapetit_run_patrol_v3(uint64_t now, uint32_t casts, uint32_t seconds, uint32_t meals);
+/* Navigation only. Requires an explicit 1..720 second duration. Uses
+ * continuous joystick input like patrol_v3, never casts or eats. */
+petit_run *maapetit_run_survey_v1(uint64_t now, uint32_t seconds);
 petit_run *maapetit_run_patrol_v2(uint64_t now, uint32_t casts, uint32_t seconds, uint32_t meals);
 int32_t maapetit_run_request_v1(const petit_run *run);
 /* out[8] = input, settle_ms, from_x, from_y, to_x, to_y, duration_ms, hold_ms.

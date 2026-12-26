@@ -8,6 +8,8 @@ use crate::target::{Action as Next, Outcome, Reporting, Target};
 pub enum Mode {
     Single,
     Patrol,
+    /// Exercise the same navigation decisions without casting or using food.
+    Survey,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,6 +166,11 @@ impl Run {
         Self::start(Mode::Patrol, now, limits)
     }
 
+    pub fn survey(now: u64, seconds: u32) -> Option<Self> {
+        let limits = PatrolLimits::new(None, Some(seconds))?;
+        Some(Self::start(Mode::Survey, now, limits))
+    }
+
     fn start(mode: Mode, now: u64, limits: PatrolLimits) -> Self {
         Self {
             mode,
@@ -176,7 +183,7 @@ impl Run {
             target: Target::new(false, Reporting::Summary),
             phase: match mode {
                 Mode::Single => Phase::Fishing(Cast::Idle),
-                Mode::Patrol => Phase::Searching,
+                Mode::Patrol | Mode::Survey => Phase::Searching,
             },
         }
     }
@@ -231,6 +238,12 @@ impl Run {
             target,
             stalled,
         } = scan;
+        // The rod selector must be visible even for a walk without casting.
+        let (gear, target) = match (self.mode, gear) {
+            (Mode::Survey, Gear::Exhausted) => (Gear::Ready, None),
+            (Mode::Survey, gear) => (gear, None),
+            _ => (gear, target),
+        };
         let ready = gear == Gear::Ready;
         if !matches!(self.phase, Phase::Searching | Phase::Reacquire { .. }) {
             return None;
@@ -450,6 +463,44 @@ mod tests {
         )
         .unwrap()
     }
+    #[test]
+    fn survey_ignores_targets_and_empty_stamina_but_requires_the_rod_and_deadline() {
+        let mut run = Run::survey(100, 2).unwrap();
+        for t in [100, 200, 300] {
+            assert!(matches!(scan(&mut run, t), Command::Walk(..)));
+        }
+        let observe = |run: &mut Run, t, gear| {
+            run.scan(
+                t,
+                Scan {
+                    gear,
+                    target: Some(POINT),
+                    shore: Some(Shore {
+                        normal: [0., -1.],
+                        distance: 0.15,
+                        pier_offset: None,
+                    }),
+                    stalled: false,
+                },
+            )
+            .unwrap()
+        };
+        for t in [400, 500] {
+            assert!(matches!(
+                observe(&mut run, t, Gear::Exhausted),
+                Command::Walk(..)
+            ));
+        }
+        assert_eq!(observe(&mut run, 2100, Gear::Ready), Command::Stop);
+        assert_eq!(run.summary(), Some((End::Deadline, &Report::default())));
+        let mut run = Run::survey(0, 10).unwrap();
+        assert_eq!(observe(&mut run, 100, Gear::Unavailable), Command::Stop);
+        assert_eq!(
+            run.summary(),
+            Some((End::Rod(Action::NotReady), &Report::default()))
+        );
+    }
+
     fn face(run: &mut Run, t: u64) {
         assert_eq!(scan(run, t), Command::Settle);
         assert_eq!(scan(run, t + 1), Command::Face(POINT));

@@ -91,6 +91,14 @@ pub extern "C" fn maapetit_run_patrol_v3(
     Box::into_raw(Box::new(Session::continuous(Run::patrol(now, limits))))
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn maapetit_run_survey_v1(now: u64, seconds: u32) -> *mut Session {
+    let Some(task) = Run::survey(now, seconds) else {
+        return ptr::null_mut();
+    };
+    Box::into_raw(Box::new(Session::continuous(task)))
+}
+
 fn session(task: Run) -> *mut Session {
     Box::into_raw(Box::new(Session::new(task)))
 }
