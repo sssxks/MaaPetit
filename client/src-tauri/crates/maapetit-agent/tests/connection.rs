@@ -30,7 +30,7 @@ impl Screen {
             }
         }
         let images = resources().join("image");
-        for folder in ["dialogue", "exploration", "fishing"] {
+        for folder in ["dialogue", "exploration", "fishing", "cooking"] {
             let dest = dir.join("resource/image").join(folder);
             fs::create_dir_all(&dest)?;
             for item in fs::read_dir(images.join(folder))? {
@@ -241,15 +241,30 @@ fn runs_desktop_actions() -> Result<(), Box<dyn std::error::Error>> {
             "MaaPetit_Exploration":{"next":["MaaPetit_Daily_Message"]}
         }"#,
         )?;
-        check_stop(
-            &tasker,
-            "MaaPetit_Exploration",
-            r#"{
-            "MaaPetit_Assist_Dialogue":{"custom_action_param":{"value":false}},
-            "MaaPetit_Assist_AutoSprint":{"custom_action_param":{"value":true}},
-            "MaaPetit_Exploration":{"next":["MaaPetit_Daily_Message"]}
-        }"#,
-        )?;
+        // Exercise the actual task overrides, with no other enabled assist to
+        // mask a missing registration or a template that failed to load.
+        let manifest = fs::read(resources().parent().unwrap().join("tasks/Exploration.json"))?;
+        let options: serde_json::Value = serde_json::from_slice(&manifest)?;
+        let features: Vec<&str> = serde_json::from_str(include_str!("../assists.json"))?;
+        for selected in &features {
+            let mut pipeline =
+                serde_json::json!({"MaaPetit_Exploration":{"next":["MaaPetit_Daily_Message"]}});
+            for feature in &features {
+                let name = if feature == selected { "Yes" } else { "No" };
+                let overrides = options["option"][feature]["cases"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|case| case["name"] == name)
+                    .unwrap_or_else(|| panic!("{feature} lacks {name}"));
+                pipeline
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(overrides["pipeline_override"].as_object().unwrap().clone());
+            }
+            eprintln!("Testing {selected} alone");
+            check_stop(&tasker, "MaaPetit_Exploration", &pipeline.to_string())?;
+        }
     }
     client.disconnect()?;
     process.wait_until(|child| Ok(child.try_wait()?.is_some()))?;
