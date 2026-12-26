@@ -18,6 +18,7 @@ pub(super) struct Options {
     pub gold_priority: bool,
     pub sprint: bool,
     pub line_model: String,
+    pub knock_silence: Option<Duration>,
     pub avoid_competition: bool,
     pub patrol_only: bool,
     pub direct_first_move: bool,
@@ -86,6 +87,8 @@ struct Parameters {
     always_sprint: bool,
     enable_sprint: Option<bool>,
     line_model: Option<String>,
+    knock_sound_gate: bool,
+    knock_silence_seconds: Option<Number>,
     avoid_competition: Option<bool>,
     patrol_only: bool,
     patrol_profile: Option<String>,
@@ -146,6 +149,14 @@ impl Options {
             gold_priority: matches!(p.target_quality, Quality::GoldPriority),
             sprint,
             line_model: p.line_model.unwrap_or_else(|| "v7".into()),
+            knock_silence: if node == LAKE && !patrol_only && p.knock_sound_gate {
+                Some(
+                    Number::seconds(p.knock_silence_seconds, 8., 4., 20.)
+                        .unwrap_or(Duration::from_secs(8)),
+                )
+            } else {
+                None
+            },
             avoid_competition: node == BRIDGE && p.avoid_competition.unwrap_or(true),
             patrol_only,
             direct_first_move: !patrol_only
@@ -189,6 +200,30 @@ mod tests {
         Options::resolve(node, serde_json::from_value(params).unwrap())
     }
     #[test]
+    fn opt_out_disables_audio_and_only_the_lake_reads_its_threshold() {
+        for (value, seconds) in [
+            (json!("4"), 4),
+            (json!(3), 4),
+            (json!(25), 20),
+            (json!(""), 8),
+        ] {
+            let opts = json!({"knock_sound_gate":true,"knock_silence_seconds":value});
+            assert_eq!(
+                resolve(LAKE, opts.clone()).unwrap().knock_silence,
+                Some(Duration::from_secs(seconds))
+            );
+            for node in [BRIDGE, COAST, PATROL] {
+                assert_eq!(resolve(node, opts.clone()).unwrap().knock_silence, None);
+            }
+        }
+        assert_eq!(
+            resolve(LAKE, json!({"knock_sound_gate":false}))
+                .unwrap()
+                .knock_silence,
+            None
+        );
+    }
+    #[test]
     fn shipped_routes_follow_their_own_defaults() {
         let pipeline: Value = serde_json::from_str(include_str!(
             "../../../../../../../resource/pipeline/common.json"
@@ -204,6 +239,10 @@ mod tests {
             assert_eq!(p.timing.bite, Duration::from_secs(secs));
             assert_eq!(p.timing.reel, Duration::from_secs(45));
             assert_eq!(p.sprint, sprint);
+            assert_eq!(
+                p.knock_silence,
+                (node == LAKE).then_some(Duration::from_secs(8))
+            );
             assert_eq!(p.line_model, "v7");
             assert_eq!(p.avoid_competition, node == BRIDGE);
             assert_eq!(p.patrol_only, node == PATROL);

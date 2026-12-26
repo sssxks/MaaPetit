@@ -3214,6 +3214,7 @@ dependencies = [
  "maapetit-diagnostic-images",
  "maapetit-hdr",
  "ort",
+ "petit-audio",
  "petit-flower",
  "petit-game",
  "petit-hud",

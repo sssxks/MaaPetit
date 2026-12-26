@@ -4,6 +4,7 @@ mod alert;
 mod competition;
 mod equip;
 mod float;
+mod knock;
 mod options;
 mod vision;
 mod walk;
@@ -68,6 +69,9 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
     if !options.patrol_only {
         equip::ensure(session, &rod)?;
     }
+    let mut monitor = options
+        .knock_silence
+        .and_then(|silence| knock::Monitor::start(session, &window, node, silence));
     let mut exhausted = assist::exhaustion()?;
     let mut dialogue = LandingDialogue::new(session.context)?;
     let mut walker = walk::Walker::default();
@@ -113,6 +117,7 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
             let now = || start.elapsed().as_millis() as u64;
             let ready = || tab(&frame) && rod.matches(pixels, 1104, 108);
             let mut movement = [0, 0];
+            let mut release_time = None;
             let mut gold = false;
             let mut sample = CastObservation::default();
             let red_pauses = run.red_pauses().unwrap_or_default();
@@ -204,6 +209,7 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
                         }
                         aim::Step::Adjust(delta) => movement = delta,
                         aim::Step::Release => {
+                            release_time = Some(at);
                             if matches!(area, Area::Coast) {
                                 float = ring.map(|r| float::Float::new(at, [r.cx, r.cy]));
                             }
@@ -218,6 +224,11 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
                     sample.line_out = !idle && rod.matches(pixels, 1176, 90);
                     sample.bite =
                         sample.line_out && DesktopFishing::new(pixels).ok_or(INVALID)?.bite();
+                    if sample.line_out && !sample.bite {
+                        if let Some(released) = monitor.as_mut().and_then(knock::Monitor::missed) {
+                            run.missed_release(released);
+                        }
+                    }
                     if let Some(watch) = &mut float {
                         if watch.departed(observed_at, &sample, |drop| {
                             models.near_float(pixels, drop)
@@ -302,6 +313,9 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
                     if phase == Request::Aim {
                         aim.finish(true);
                         since_release = Instant::now();
+                        if let (Some(monitor), Some(released)) = (&mut monitor, release_time) {
+                            monitor.arm(released);
+                        }
                         journal.fishing(&frame, FishingEvent::Cast)?;
                         wait(session, 220)?;
                     } else {

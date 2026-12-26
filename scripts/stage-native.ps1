@@ -154,7 +154,7 @@ foreach ($file in $interface.import -like 'tasks/*') {
         foreach ($task in $group.task) {
             if ($task.entry -eq 'MaaPetit_BazaarBridgeFishing') { $task.label = '星空街市桥边定点钓鱼' }
             $task.option = @($task.option | Where-Object {
-                $_ -match '_(MaxCatches|CustomStop|NoCatchStop|TargetQuality|AutoEat|RecordHarvest|SprintMode|EnableSprint|LineModel|AvoidCompetition)$'
+                $_ -match '_(MaxCatches|CustomStop|NoCatchStop|TargetQuality|AutoEat|RecordHarvest|SprintMode|EnableSprint|LineModel|AvoidCompetition|KnockSound)$'
             })
             $task.description = switch ($task.entry) {
                 'MaaPetit_CoastalFishing' { '请在海岸边装备鱼竿。沿岸巡逻，发现可达鱼影后自动抛竿、收线。' }
