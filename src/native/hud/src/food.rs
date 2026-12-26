@@ -78,7 +78,7 @@ impl<'a> FoodView<'a> {
     }
 
     pub fn details(self) -> bool {
-        self.count([803, 322, 884, 348], |[r, g, b]| {
+        self.count([660, 320, 888, 361], |[r, g, b]| {
             r > 204 && (130..203).contains(&g) && b < 81
         }) > 750
             && self.count([634, 209, 644, 294], |[r, g, b]| {
