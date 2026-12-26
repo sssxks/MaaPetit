@@ -3164,6 +3164,7 @@ dependencies = [
  "imageproc",
  "maa-framework",
  "maapetit-account",
+ "maapetit-aggregator",
  "maapetit-diagnostic-images",
  "npyz",
  "ort",

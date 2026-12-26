@@ -6,7 +6,7 @@ publish = false
 
 [dependencies]
 maapetit-account.workspace = true
-tokio = { workspace = true, features = ["rt", "time"] }
+tokio = { workspace = true, features = ["rt", "time", "process", "io-util", "macros"] }
 maapetit-diagnostic-images.workspace = true
 chrono.workspace = true
 image = { version = "=0.25.9", default-features = false, features = ["png"] }
@@ -23,6 +23,7 @@ zip = { version = "7.2.0", default-features = false, features = ["deflate"] }
 imageproc = { version = "0.25", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
+maapetit-aggregator.workspace = true
 # Local verification must use the bundled onnxruntime_maa.dll (1.19).
 ort = { version = "=2.0.0-rc.12", default-features = false, features = ["load-dynamic", "api-19"] }
 unicode-normalization = "0.1"
