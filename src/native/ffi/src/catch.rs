@@ -5,6 +5,30 @@ use std::{
     ptr, slice, str,
 };
 
+/// Construct the recognizer with the compiled species catalog and a caller's
+/// UTF-8 OCR alphabet. Returns null on invalid input.
+///
+/// # Safety
+/// `keys` must remain readable for `keys_len` bytes during this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_catch_builtin_v1(
+    keys: *const u8,
+    keys_len: u32,
+) -> *mut CatchReader {
+    if keys.is_null() || keys_len as usize > isize::MAX as usize {
+        return ptr::null_mut();
+    }
+    // SAFETY: the caller supplies a readable alphabet with a bounded length.
+    let keys = unsafe { slice::from_raw_parts(keys, keys_len as usize) };
+    catch_unwind(|| {
+        let reader = petit_game::catch_reader(str::from_utf8(keys).ok()?)?;
+        Some(Box::into_raw(Box::new(reader)))
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(ptr::null_mut())
+}
+
 /// Copy UTF-8 fish names and OCR keys into a new reader. Null indicates failure.
 ///
 /// # Safety
@@ -71,7 +95,7 @@ pub unsafe extern "C" fn maapetit_catch_bounds_v1(
 /// Start a new sheet.
 ///
 /// # Safety
-/// Pass an exclusive live reader from maapetit_catch_new_v1.
+/// Pass an exclusive live reader from either constructor.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn maapetit_catch_reset_v1(reader: *mut CatchReader) {
     // SAFETY: exclusive access is required for the duration of this call.
@@ -155,6 +179,28 @@ pub unsafe extern "C" fn maapetit_catch_free_v1(reader: *mut CatchReader) {
 mod tests {
     use super::*;
     use std::ffi::CStr;
+
+    #[test]
+    fn embedded_catalog_votes_for_canonical_names_and_preserves_abstentions() {
+        let alphabet = "紅\n鮭";
+        let scores = [0., 1., 0., 0., 0., 0., 1., 0.];
+        // SAFETY: the alphabet and score buffers are valid for each call.
+        // The name is borrowed only before the next mutation.
+        unsafe {
+            let reader = maapetit_catch_builtin_v1(alphabet.as_ptr(), alphabet.len() as u32);
+            assert!(!reader.is_null());
+            let vote = || maapetit_catch_vote_v1(reader, scores.as_ptr(), 8, 4, 42);
+            assert_eq!(vote(), 0);
+            assert!(maapetit_catch_result_v1(reader).is_null());
+            assert_eq!(vote(), 0);
+            let result = maapetit_catch_result_v1(reader);
+            assert!(!result.is_null());
+            assert_eq!(CStr::from_ptr(result).to_str().unwrap(), "红鲑");
+            maapetit_catch_reset_v1(reader);
+            assert!(maapetit_catch_result_v1(reader).is_null());
+            maapetit_catch_free_v1(reader);
+        }
+    }
 
     #[test]
     fn malformed_frames_do_not_vote_and_names_outlive_assets() {

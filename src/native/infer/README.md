@@ -64,7 +64,7 @@ $work = '.build/ocr'
 cargo build --release --locked -p petit-agent --features infer --example catches
 & "$bin/examples/catches" export "$work/train" > "$work/train.lines"
 & "$bin/petitc" quantize-rec resource/model/ocr/rec.onnx "$work/train.lines" "$work/rec.petit"
-& "$bin/examples/catches" read "$work/test" "$work/rec.petit" android/build/generated/coastal/fish_names.txt resource/model/ocr/keys.txt
+& "$bin/examples/catches" read "$work/test" "$work/rec.petit" resource/model/ocr/keys.txt
 ```
 
 每行以小端 u32 写入缩放后的宽度 W，紧跟 3 × 48 × W 个小端 float32 数，按 BGR 分平面，范围为 [-1, 1]。只在收线后的渔获确认阶段读取鱼名。移动端回放一致不保证桌面长文本、数字和拜访码正确，切换桌面 OCR 前需单独验证。

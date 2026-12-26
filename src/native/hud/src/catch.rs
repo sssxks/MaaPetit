@@ -114,6 +114,21 @@ pub struct Reader {
 
 impl Reader {
     pub fn new(names: &str, keys: &str) -> Option<Self> {
+        let rows = lines(names).filter(|s| !s.is_empty()).map(|row| {
+            let mut fields = row.split('\t');
+            (fields.next().unwrap_or_default(), fields)
+        });
+        Self::with_species(rows, keys)
+    }
+
+    /// Canonical names and optional English labels share the same vote.
+    pub fn with_species<'a, I>(
+        names: impl IntoIterator<Item = (&'a str, I)>,
+        keys: &str,
+    ) -> Option<Self>
+    where
+        I: IntoIterator<Item = &'a str>,
+    {
         let mapping: HashMap<_, _> = TRADITIONAL.chars().zip(SIMPLIFIED.chars()).collect();
         let normalize = |s: &str| -> String {
             s.chars()
@@ -122,11 +137,7 @@ impl Reader {
         };
         let mut catalog = HashMap::new();
         let mut species = Vec::new();
-        // One canonical name per row, followed by optional tab-separated
-        // English aliases from the desktop catalog. All spellings vote together.
-        for row in lines(names).filter(|s| !s.is_empty()) {
-            let mut fields = row.split('\t');
-            let name = fields.next()?;
+        for (name, fields) in names {
             if name.is_empty() {
                 return None;
             }

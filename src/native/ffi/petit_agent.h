@@ -95,6 +95,7 @@ int32_t maapetit_reticle_decide_v1(int32_t state, int32_t label, double confiden
  * readable row using the OCR tensor and source crop width including padding.
  * The result is borrowed UTF-8 (or null) and must be copied before mutation. */
 typedef struct petit_catch_reader petit_catch_reader;
+petit_catch_reader *maapetit_catch_builtin_v1(const uint8_t *keys, uint32_t keys_len);
 petit_catch_reader *maapetit_catch_new_v1(const uint8_t *names, uint32_t names_len,
                                          const uint8_t *keys, uint32_t keys_len);
 int32_t maapetit_catch_bounds_v1(const uint32_t *band, uint32_t count, int32_t out[4]);

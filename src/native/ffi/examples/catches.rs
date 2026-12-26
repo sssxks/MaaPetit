@@ -81,9 +81,13 @@ fn export(files: &[PathBuf]) -> Result<()> {
     Ok(())
 }
 
-fn read(files: &[PathBuf], plan: &Path, names: &Path, keys: &Path) -> Result<()> {
-    let mut reader = CatchReader::new(&fs::read_to_string(names)?, &fs::read_to_string(keys)?)
-        .context("invalid catalog or keys")?;
+fn read(files: &[PathBuf], plan: &Path, names: Option<&Path>, keys: &Path) -> Result<()> {
+    let keys = fs::read_to_string(keys)?;
+    let mut reader = match names {
+        Some(path) => CatchReader::new(&fs::read_to_string(path)?, &keys),
+        None => petit_game::catch_reader(&keys),
+    }
+    .context("invalid catalog or keys")?;
     let model = Model::load(&fs::read(plan)?)?;
     ensure!(
         model.is_text_line() && model.output_shape().last() == Some(&reader.classes()),
@@ -127,7 +131,7 @@ fn read(files: &[PathBuf], plan: &Path, names: &Path, keys: &Path) -> Result<()>
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let [mode, folder, rest @ ..] = args.as_slice() else {
-        bail!("expected export DIR or read DIR PLAN NAMES KEYS")
+        bail!("expected export DIR or read DIR PLAN [NAMES] KEYS")
     };
     let mut files = fs::read_dir(folder)?
         .map(|p| p.map(|entry| entry.path()))
@@ -143,7 +147,8 @@ fn main() -> Result<()> {
     ensure!(!files.is_empty(), "no notification sheets");
     match (mode.to_str(), rest) {
         (Some("export"), []) => export(&files),
-        (Some("read"), [plan, names, keys]) => read(&files, plan, names, keys),
-        _ => bail!("expected export DIR or read DIR PLAN NAMES KEYS"),
+        (Some("read"), [plan, keys]) => read(&files, plan, None, keys),
+        (Some("read"), [plan, names, keys]) => read(&files, plan, Some(names), keys),
+        _ => bail!("expected export DIR or read DIR PLAN [NAMES] KEYS"),
     }
 }
