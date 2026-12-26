@@ -1,6 +1,6 @@
 mod actions;
 
-use maa_framework::agent_server::AgentServer;
+use maa_framework::{agent_server::AgentServer, custom::FnAction};
 use std::{
     env,
     error::Error,
@@ -31,9 +31,6 @@ fn load_server() -> Result<(), Box<dyn Error>> {
     maa_framework::load_library(&library)
         .map_err(|error| format!("Failed to load {}: {error}", library.display()))?;
 
-    let logs = data_dir().join("debug/agent");
-    fs::create_dir_all(&logs)?;
-    maa_framework::configure_logging(&logs.to_string_lossy())?;
     Ok(())
 }
 
@@ -42,9 +39,23 @@ fn main() -> Result<(), Box<dyn Error>> {
     let socket = args
         .next()
         .filter(|id| !id.is_empty() && args.next().is_none())
-        .ok_or("Usage: maapetit-agent <socket_id>")?;
+        .ok_or("Usage: maapetit-agent <socket_id> | --list-actions")?;
     load_server()?;
-    actions::register()?;
+    let list = socket == "--list-actions";
+    if !list {
+        let logs = data_dir().join("debug/agent");
+        fs::create_dir_all(&logs)?;
+        maa_framework::configure_logging(&logs.to_string_lossy())?;
+    }
+    for &(name, action) in actions::ACTIONS {
+        AgentServer::register_custom_action(name, Box::new(FnAction::new(action)))?;
+        if list {
+            println!("{name}");
+        }
+    }
+    if list {
+        return Ok(());
+    }
     AgentServer::start_up(&socket)?;
     if env::var_os("MAAPETIT_NOTIFY_READY").as_deref() == Some("1".as_ref()) {
         let mut stdout = io::stdout().lock();
