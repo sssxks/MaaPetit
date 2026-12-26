@@ -215,15 +215,6 @@ impl Catalog {
             .or_else(|| self.get(harvest_aliases().chinese.get(key)?))
     }
 
-    fn english(&self, key: &str) -> Option<Creature<'_>> {
-        let target = harvest_aliases().english.get(key).copied().or_else(|| {
-            FishSpecies::lookup(key)
-                .filter(|_| key.is_ascii())
-                .map(|f| f.name)
-        })?;
-        self.get(target)
-    }
-
     pub fn lookup(&self, raw: &str) -> Option<Creature<'_>> {
         let raw = raw.trim();
         if let Some(entry) = self.chinese(raw) {
@@ -236,14 +227,195 @@ impl Catalog {
             }
         }
         if !raw.chars().all(is_cjk) {
-            if let Some(entry) = self.english(&english(raw)) {
+            if let Some(entry) = english_target(&english(raw)).and_then(|n| self.get(n)) {
                 return Some(entry);
             }
         }
         self.get(FishSpecies::lookup(&simplified)?.name)
     }
+    /// After exact lookup and exclusion of known materials and dishes.
+    pub fn clipped(
+        &self,
+        raw: &str,
+        badge: Option<Rarity>,
+        allow: impl Fn(Kind) -> bool,
+    ) -> Option<Creature<'_>> {
+        let key = simplify(raw.trim());
+        let len = key.chars().count();
+        if len < 2 || key.ends_with(['的', '是']) || !key.chars().all(is_cjk) {
+            return None;
+        }
+        let agrees = |entry: &Creature<'_>| badge.is_none_or(|b| b == entry.rarity);
+        let mut fish = allow(Kind::Fish)
+            .then(|| FishSpecies::from_toast(&key, badge))
+            .flatten()
+            .and_then(|f| self.get(f.name))
+            .filter(agrees)
+            .filter(|e| len >= 3 || badge.is_some() || e.rarity == Rarity::Normal);
+
+        let mut suffix = None;
+        let mut prefix = None;
+        let mut ambiguous_prefix = false;
+        for entry in self
+            .entries()
+            .filter(|e| e.kind != Kind::Fish && allow(e.kind))
+            .filter(agrees)
+        {
+            let target = simplify(entry.name);
+            let left = target.ends_with(key.as_ref());
+            let right = target.starts_with(key.as_ref());
+            if !left && !right {
+                continue;
+            }
+            // Any matching non-fish edge vetoes the fish, even if the
+            // fragment would be too short to identify the other species.
+            fish = None;
+            if len < 3 {
+                return None;
+            }
+            let missing = target.chars().count() - len;
+            if left && (1..=3).contains(&missing) {
+                if suffix.is_some() {
+                    return None;
+                }
+                suffix = Some(entry);
+            }
+            if right && missing == 1 {
+                ambiguous_prefix |= prefix.is_some();
+                prefix = Some(entry);
+            }
+        }
+        fish.or(suffix)
+            .or(if ambiguous_prefix { None } else { prefix })
+    }
+
+    pub fn tail(&self, text: &str, allow: impl Fn(Kind) -> bool) -> Option<Creature<'_>> {
+        let body = text.trim_end_matches(|c| "。！？!…，,、 \t\r\n\"'”’」』】》）)".contains(c));
+        let start = body.char_indices().rev().nth(9).map_or(0, |(i, _)| i);
+        let tail = &body[start..];
+        tail.char_indices()
+            .take_while(|(i, c)| i + c.len_utf8() < tail.len())
+            .find_map(|(i, _)| self.lookup(&tail[i..]).filter(|e| allow(e.kind)))
+    }
+
+    pub fn in_text(
+        &self,
+        text: &str,
+        rightmost: bool,
+        allow: impl Fn(Kind) -> bool,
+    ) -> Option<Creature<'_>> {
+        if rightmost {
+            if let Some(entry) = self.tail(text, &allow) {
+                return Some(entry);
+            }
+        }
+        if let Some(entry) = self.lookup(text).filter(|e| allow(e.kind)) {
+            return Some(entry);
+        }
+        let mut best = None;
+        let simplified = simplify(text);
+        for body in std::iter::once(text).chain(match &simplified {
+            Cow::Owned(s) => Some(s.as_str()),
+            Cow::Borrowed(_) => None,
+        }) {
+            let names = self.entries().map(|e| (e.name, e));
+            let aliases = long_aliases()
+                .iter()
+                .filter_map(|&(k, n)| Some((k, self.get(n)?)));
+            for (key, entry) in names.chain(aliases).filter(|(_, e)| allow(e.kind)) {
+                let pos = if rightmost {
+                    body.rfind(key)
+                } else {
+                    body.find(key)
+                };
+                let Some(pos) = pos else { continue };
+                let pos = body[..pos].chars().count();
+                let len = key.chars().count();
+                let score = if rightmost {
+                    (pos + len, len)
+                } else {
+                    (len, usize::MAX - pos)
+                };
+                if best.is_none_or(|(old, _)| score > old) {
+                    best = Some((score, entry));
+                }
+            }
+        }
+        best.map(|(_, entry)| entry)
+    }
+
+    /// Match non-overlapping whole phrases, longest first at each start.
+    /// A filtered or unavailable phrase still consumes all of its words.
+    pub fn in_english(&self, text: &str, allow: impl Fn(Kind) -> bool) -> Option<Creature<'_>> {
+        let normalized = english(text);
+        let mut rest = normalized.as_str();
+        let mut best = None;
+        while !rest.is_empty() {
+            let mut matched = None;
+            for end in rest.match_indices(' ').map(|(i, _)| i).chain([rest.len()]) {
+                if end > max_phrase() {
+                    break;
+                }
+                let phrase = &rest[..end];
+                if let Some(target) = english_target(phrase) {
+                    matched = Some((end, target));
+                }
+            }
+            if let Some((end, target)) = matched {
+                if let Some(entry) = self.get(target).filter(|e| allow(e.kind)) {
+                    best = Some(entry);
+                }
+                rest = rest[end..].trim_start();
+            } else {
+                rest = rest.split_once(' ').map_or("", |(_, tail)| tail);
+            }
+        }
+        best
+    }
 }
 
+fn english_target(key: &str) -> Option<&'static str> {
+    if !key.is_ascii() {
+        return None;
+    }
+    harvest_aliases()
+        .english
+        .get(key)
+        .copied()
+        .or_else(|| FishSpecies::lookup(key).map(|f| f.name))
+}
+
+fn max_phrase() -> usize {
+    static MAX: LazyLock<usize> = LazyLock::new(|| {
+        harvest_aliases()
+            .english
+            .keys()
+            .map(String::len)
+            .chain(
+                FishSpecies::all()
+                    .iter()
+                    .flat_map(|f| f.aliases())
+                    .map(str::len),
+            )
+            .max()
+            .unwrap()
+    });
+    *MAX
+}
+
+fn long_aliases() -> &'static [(&'static str, &'static str)] {
+    static LONG: LazyLock<Vec<(&str, &str)>> = LazyLock::new(|| {
+        let harvest = &harvest_aliases().chinese;
+        FishSpecies::all()
+            .iter()
+            .flat_map(|f| f.aliases().map(move |a| (a, f.name)))
+            .filter(|(a, _)| !a.is_ascii() && !harvest.contains_key(*a))
+            .chain(harvest.iter().map(|(key, target)| (key.as_str(), *target)))
+            .filter(|(key, _)| key.chars().count() >= 3)
+            .collect()
+    });
+    &LONG
+}
 fn is_cjk(c: char) -> bool {
     ('一'..='鿿').contains(&c)
 }
@@ -268,5 +440,46 @@ mod tests {
             "草莓蟹"
         );
         assert_eq!(book.lookup("云果的草魚").unwrap().name, "云果的草鱼");
+    }
+
+    #[test]
+    fn clipping_checks_competing_edges_before_accepting_fish() {
+        let catalog = Catalog::materials([("进口鱼".into(), "coastal".into(), 2)]);
+        assert!(catalog.clipped("口鱼", None, |_| true).is_none());
+        assert_eq!(
+            catalog
+                .clipped("口鱼", None, |k| k == Kind::Fish)
+                .unwrap()
+                .name,
+            "马口鱼"
+        );
+        assert_eq!(
+            catalog
+                .clipped("口鱼", Some(Rarity::Normal), |_| true)
+                .unwrap()
+                .name,
+            "马口鱼"
+        );
+        let book = Catalog::desktop();
+        assert_eq!(
+            book.clipped("畫海扇蛤", None, |_| true).unwrap().name,
+            "油画海扇蛤"
+        );
+    }
+
+    #[test]
+    fn english_phrases_consume_filtered_words_and_keep_boundaries() {
+        let book = Catalog::desktop();
+        assert!(
+            book.in_english("mantis shrimp", |k| k == Kind::Insect)
+                .is_none()
+        );
+        assert!(book.in_english("decoding", |_| true).is_none());
+        assert_eq!(
+            book.in_english("Strawberry Crab, then Cod!", |_| true)
+                .unwrap()
+                .name,
+            book.lookup("cod").unwrap().name
+        );
     }
 }
