@@ -1,0 +1,254 @@
+# /// script
+# requires-python = ">=3.12,<3.13"
+# dependencies = ["onnx==1.18.0", "onnxruntime==1.22.0", "pillow", "numpy"]
+# ///
+"""Run uv run --no-project tools/quantize_fish.py from the repo root.
+
+Build the desktop decoder first with cargo build --manifest-path src/native/Cargo.toml -p petit-agent.
+Supply disjoint sets of full game screenshots for calibration and validation.
+"""
+
+import argparse
+import ctypes
+import json
+from collections import Counter
+from pathlib import Path
+from time import perf_counter_ns
+
+import numpy as np
+import onnx
+import onnxruntime as ort
+from onnxruntime.quantization import (
+    CalibrationDataReader,
+    QuantFormat,
+    QuantType,
+    quantize_static,
+)
+from onnxruntime.quantization.shape_inference import quant_pre_process
+from PIL import Image, ImageOps
+
+SOURCE = Path("resource/model/fish/fish_det.onnx")
+FRAMES = Path(".build/riir-android")
+OUT = FRAMES / "q8" / "mixed"
+CANDIDATE = OUT / SOURCE.name
+
+
+def tensor(path: Path):
+    with Image.open(path) as image:
+        if image.width < 1280 or image.height < 576:
+            raise ValueError(f"Expected a full game screenshot: {path}")
+        view = ImageOps.fit(
+            image.convert("RGB"), (1280, 720), Image.Resampling.BILINEAR
+        )
+    pixels = np.asarray(view).reshape(360, 2, 640, 2, 3)
+    rgb = (pixels.sum(axis=(1, 3), dtype=np.uint16) + 2) // 4
+    data = np.full((1, 3, 384, 640), 114, dtype=np.float32)
+    data[0, :, 12:-12] = rgb.transpose(2, 0, 1)
+    return {"images": data * np.float32(1 / 255)}
+
+
+class Screenshots(CalibrationDataReader):
+    def __init__(self, paths):
+        self.frames = map(tensor, paths)
+
+    def get_next(self):
+        return next(self.frames, None)
+
+
+def replace_resize(model):
+    """Avoid ORT's slow NHWC nearest resize by repeating rows and columns."""
+    removed = set()
+    graph = model.graph
+    scales = {t.name: t for t in graph.initializer}
+    shapes = {
+        v.name: [d.dim_value for d in v.type.tensor_type.shape.dim]
+        for v in graph.value_info
+    }
+    nodes = []
+    for node in graph.node:
+        if node.op_type != "Resize":
+            nodes.append(node)
+            continue
+        attrs = {a.name: onnx.helper.get_attribute_value(a) for a in node.attribute}
+        if (
+            attrs.get("mode") != b"nearest"
+            or attrs.get("nearest_mode") != b"floor"
+            or attrs.get("coordinate_transformation_mode") != b"asymmetric"
+            or not np.array_equal(
+                onnx.numpy_helper.to_array(scales[node.input[2]]), [1, 1, 2, 2]
+            )
+        ):
+            raise ValueError(f"Unsupported resize: {node.name}")
+        removed.add(node.input[2])
+        source = node.input[0]
+        for axis in (2, 3):
+            name = f"{node.name}/repeat{axis}"
+            indices = np.arange(shapes[node.output[0]][axis], dtype=np.int64) // 2
+            graph.initializer.append(onnx.numpy_helper.from_array(indices, name))
+            target = name + "_out" if axis == 2 else node.output[0]
+            nodes.append(
+                onnx.helper.make_node(
+                    "Gather", [source, name], [target], axis=axis, name=name
+                )
+            )
+            source = target
+    del graph.node[:]
+    graph.node.extend(nodes)
+    used = {name for node in nodes for name in node.input}
+    for name in removed - used:
+        graph.initializer.remove(scales[name])
+
+
+def quantize(paths):
+    OUT.mkdir(parents=True, exist_ok=True)
+    # Fold the fp16 storage casts into float initializers before QDQ insertion.
+    folded = OUT / "folded.onnx"
+    quant_pre_process(str(SOURCE), str(folded), skip_symbolic_shape=True)
+    plain = OUT / "plain.onnx"
+    # The final concat joins pixel coordinates with class probabilities.
+    # Sharing a quantization scale across those ranges erased all detections.
+    excluded = [
+        n.name
+        for n in onnx.load(folded).graph.node
+        if "/model.22/" in n.name and n.op_type != "Conv"
+    ]
+    if not excluded:
+        raise ValueError("Unknown fish detection head. Review quantization boundaries.")
+    quantize_static(
+        str(folded),
+        str(plain),
+        Screenshots(paths),
+        quant_format=QuantFormat.QDQ,
+        activation_type=QuantType.QUInt8,
+        weight_type=QuantType.QInt8,
+        per_channel=True,
+        op_types_to_quantize=[
+            "Conv",
+            "Sigmoid",
+            "Mul",
+            "Add",
+            "Concat",
+            "Split",
+            "MaxPool",
+            "Resize",
+        ],
+        nodes_to_exclude=excluded,
+    )
+    model = onnx.load(plain)
+    replace_resize(model)
+    onnx.checker.check_model(model)
+    onnx.save(model, CANDIDATE)
+    print(Counter(n.op_type for n in model.graph.node))
+
+
+def session(model, threads, profile=False):
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = threads
+    options.inter_op_num_threads = 1
+    options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+    options.enable_profiling = profile
+    options.profile_file_prefix = str(
+        OUT / ("int8" if model == CANDIDATE else "original")
+    )
+    return ort.InferenceSession(str(model), options, providers=["CPUExecutionProvider"])
+
+
+def profile_ops(model, threads, frames):
+    runtime = session(model, threads, True)
+    for frame in frames:
+        runtime.run(None, frame)
+    trace = Path(runtime.end_profiling())
+    duration = Counter()
+    counts = Counter()
+    for event in json.loads(trace.read_bytes()):
+        if event["cat"] == "Node" and event["name"].endswith("_kernel_time"):
+            op = event["args"]["op_name"]
+            duration[op] += event["dur"]
+            counts[op] += 1
+    print(trace)
+    for op, us in duration.most_common():
+        print(
+            f"{op:24} {counts[op] / len(frames):4.0f}/frame {us / len(frames):7.1f} us {us / duration.total():6.2%}"
+        )
+
+
+def benchmark(threads, frames):
+    models = (SOURCE, CANDIDATE)
+    runtimes = [session(m, threads) for m in models]
+    samples = [[], []]
+    for i in range(12):
+        for j, frame in enumerate(frames):
+            for k in (0, 1) if (i + j) % 2 else (1, 0):
+                start = perf_counter_ns()
+                runtimes[k].run(None, frame)
+                elapsed = perf_counter_ns() - start
+                if i >= 2:
+                    samples[k].append(elapsed / 1e6)
+    for model, times in zip(models, samples):
+        print(
+            model,
+            model.stat().st_size,
+            "bytes",
+            len(times),
+            "runs p50/p95 ms",
+            np.percentile(times, [50, 95]),
+        )
+        profile_ops(model, threads, frames)
+
+
+def decisions(dll, threads, calibration, validation):
+    # Use the same NMS, score gates and nearest-first order as CoastalModels.
+    decode = ctypes.CDLL(str(dll.resolve())).maapetit_fish_boxes_v1
+    array = np.ctypeslib.ndpointer(dtype=np.float32, flags="C_CONTIGUOUS")
+    decode.argtypes = [array, ctypes.c_uint32, array, ctypes.c_uint32]
+    decode.restype = ctypes.c_int32
+    boxes = np.empty((5040, 6), np.float32)
+    runtimes = [session(m, threads) for m in (SOURCE, CANDIDATE)]
+    report = {}
+    for split, images in (("validation", validation), ("calibration", calibration)):
+        for path, frame in images.items():
+            rows = []
+            for runtime in runtimes:
+                output = runtime.run(None, frame)[0]
+                if output.shape != (1, 6, 5040) or not np.isfinite(output).all():
+                    raise ValueError(f"Invalid fish output on {path}")
+                count = decode(output, output.size, boxes, len(boxes))
+                if not 0 <= count <= len(boxes):
+                    raise ValueError(f"Decode failed on {path}")
+                rows.append(boxes[:count].tolist())
+            report[str(path)] = {"split": split, "original": rows[0], "int8": rows[1]}
+            print(split, path.name, *[np.round(row, 3).tolist() for row in rows])
+    (OUT / "decisions.json").write_text(json.dumps(report, indent=2), encoding="utf8")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--calibration", type=Path, nargs="+", required=True)
+    parser.add_argument("--validation", type=Path, nargs="+", required=True)
+    parser.add_argument(
+        "--dll", type=Path, default=Path("src/native/target/debug/petit_agent.dll")
+    )
+    parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument(
+        "--reuse", action="store_true", help="Evaluate the existing candidate"
+    )
+    args = parser.parse_args()
+    if {p.resolve() for p in args.calibration} & {p.resolve() for p in args.validation}:
+        parser.error("Calibration and validation paths overlap")
+    if not args.reuse:
+        quantize(args.calibration)
+    validation = {p: tensor(p) for p in args.validation}
+    calibration = {p: tensor(p) for p in args.calibration}
+    if not args.reuse:
+        plain = session(OUT / "plain.onnx", args.threads)
+        optimized = session(CANDIDATE, args.threads)
+        for frame in (calibration | validation).values():
+            np.testing.assert_array_equal(
+                plain.run(None, frame)[0], optimized.run(None, frame)[0]
+            )
+    decisions(args.dll, args.threads, calibration, validation)
+    benchmark(args.threads, list(validation.values()))
+
+
+if __name__ == "__main__":
+    main()
