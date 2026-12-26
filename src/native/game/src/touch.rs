@@ -4,7 +4,7 @@ mod approach;
 mod camera;
 
 use approach::{Approach, Step};
-use petit_hud::{Gesture, STICK_RADIUS, Terrain};
+use petit_hud::{Gesture, STICK, STICK_RADIUS, Terrain};
 use petit_task::{CastObservation, Command, Gear, PierEdge, Request, Run, Scan, Shore};
 
 pub struct Session {
@@ -55,6 +55,17 @@ impl Session {
     }
 
     pub fn input(&mut self, command: Command) -> Input {
+        // Only a stationary approach starts a new contact. Let the game
+        // register the thumb before moving it on the next fresh observation.
+        if matches!(command, Command::Face(_)) && self.approach.is_some() {
+            self.stick = Some(STICK);
+            return Input::Move {
+                from: STICK,
+                to: STICK,
+                lease_ms: 900,
+                tracking: true,
+            };
+        }
         if self.continuous
             && let Command::Walk(dir, false) = command
         {
@@ -211,6 +222,10 @@ impl Session {
             Command::Face(point) if self.continuous => {
                 self.walk_start = None;
                 self.approach = Some(Approach::new(now, point));
+                if self.stick.is_none() {
+                    // Start the facing interval on the first real deflection.
+                    return Some(command);
+                }
                 return self.position(now, gear, shore.filter(|_| pier.is_none()), mask, fish);
             }
             Command::Settle
@@ -219,7 +234,7 @@ impl Session {
                 // Renew the current pointer for one full-resolution verification
                 // instead of braking on a single low-resolution observation.
                 if let Some([x, y]) = self.stick {
-                    Command::Walk([(x - 440) as f32, (y - 780) as f32], false)
+                    Command::Walk([(x - STICK[0]) as f32, (y - STICK[1]) as f32], false)
                 } else {
                     Command::Wait
                 }
@@ -551,6 +566,27 @@ mod tests {
         assert!(matches!(scan(&mut s,0,true,&mask),Command::Walk([x,y],false) if x<0. && y>0.));
         assert_eq!(scan(&mut s, 60, true, &[]), Command::Settle);
         assert_eq!(scan(&mut s, 400, false, &mask), Command::Stop);
+    }
+
+    #[test]
+    fn stationary_contact_gets_a_full_turn_before_pressing_the_rod() {
+        let mut s = Session::continuous(Run::island());
+        let pixels = vec![0; 1280 * 576 * 4];
+        let mut mask = vec![0; 320 * 192];
+        mask[..320 * 84].fill(1);
+        let scan = |s: &mut Session, now| {
+            let cmd = s.scan(now, true, &pixels, &mask, &[[663., 240.]]).unwrap();
+            s.input(cmd)
+        };
+        assert!(matches!(scan(&mut s, 0), Input::Delay(_)));
+        assert!(
+            matches!(scan(&mut s, 60), Input::Move { from, to, tracking:true, .. } if from==to)
+        );
+        for now in [106, 175, 233] {
+            assert!(matches!(scan(&mut s, now), Input::Move { from, to, .. } if to[1]<from[1]));
+        }
+        assert!(matches!(scan(&mut s, 286), Input::Delay(_)));
+        assert_eq!(s.request(), Request::Aim);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Mobile navigation calibrated for the 2400×1080 landscape HUD.
 
-const STICK: [i32; 2] = [440, 780];
+pub const STICK: [i32; 2] = [440, 780];
 /// Full deflection without touching the keyboard button. A down-left drag
 /// ending at (314, 966) opened chat when the game sampled a new pointer.
 pub const STICK_RADIUS: i32 = 155;
