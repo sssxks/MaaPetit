@@ -39,8 +39,6 @@ KNOCK_IGNORE_AFTER_RELEASE_S: Final = 0.9
 
 #: Loopback RMS above which the system audio counts as audible.
 _SIGNAL_RMS_MIN: Final = 1e-5
-#: Grace on top of landing delay + silence window for audio-activity checks.
-_SIGNAL_GRACE_S: Final = 1.0
 
 
 class KnockGateProtocol(Protocol):
@@ -218,10 +216,6 @@ class KnockMonitor:
 class KnockGate:
     """Per-cast rhythm gate over a running `KnockMonitor`."""
 
-    #: A gap between two gate checks longer than this (e.g. a focus-lost pause)
-    #: restarts the cast window instead of counting paused time as silence.
-    _CHECK_GAP_S: Final = 1.5
-
     def __init__(
         self,
         monitor: KnockMonitor,
@@ -234,45 +228,16 @@ class KnockGate:
         #: The splash/cast sound plays during this landing window; the silence
         #: timer and knock recording start after it (the cast has landed).
         self.landing_delay = max(0.0, landing_delay)
-        self._armed_at: float | None = None
-        self._silence_anchor: float | None = None
-        self._last_check_at: float | None = None
+        self._timer: _native.KnockTimer | None = None
 
     def arm(self, released_at: float | None = None) -> None:
         """Start a fresh cast window at mouse-release time."""
         now = time.perf_counter() if released_at is None else released_at
-        self._armed_at = now
-        self._silence_anchor = now + self.landing_delay
-        # No check has happened yet for this cast: the first one usually comes
-        # after cast confirmation, which is not a pause.
-        self._last_check_at = None
-
-    def _touch(self) -> None:
-        now = time.perf_counter()
-        armed_at = self._armed_at
-        if armed_at is None:
-            return
-        previous = self._last_check_at
-        if previous is None:
-            # First check of a cast: the wait loop starts after cast
-            # confirmation, so allow the landing delay plus up to one silence
-            # window.  Anything longer means we could not observe the window.
-            baseline = armed_at + self.landing_delay
-            limit = self.silence_seconds
-        else:
-            # The wait loop polls every few dozen ms; a longer gap means it was
-            # paused (focus lost) or stalled, so restart the silence anchor
-            # instead of counting paused time as silence.  The landing floor is
-            # kept so knocks right after the pause are still counted.
-            baseline = previous
-            limit = self._CHECK_GAP_S
-        if now - baseline > limit:
-            self._silence_anchor = now
-        self._last_check_at = now
+        self._timer = _native.KnockTimer(now, self.landing_delay)
 
     @property
     def available(self) -> bool:
-        if self._armed_at is None:
+        if self._timer is None:
             return False
         monitor = self._monitor
         if not monitor.running:
@@ -280,13 +245,12 @@ class KnockGate:
         age = monitor.signal_age()
         if age is None:
             return False
-        return age <= self.landing_delay + self.silence_seconds + _SIGNAL_GRACE_S
+        return self._timer.signal_recent(age, self.landing_delay, self.silence_seconds)
 
     def _knock_times(self) -> list[float]:
-        armed_at = self._armed_at
-        if armed_at is None:
+        if self._timer is None:
             return []
-        floor = armed_at + self.landing_delay
+        floor = self._timer.landed_at(self.landing_delay)
         return [t for t in self._monitor.events() if t >= floor]
 
     def knocks(self) -> int:
@@ -297,10 +261,10 @@ class KnockGate:
         return knocks[-1] if knocks else None
 
     def silent_seconds(self) -> float:
-        self._touch()
-        anchor = self._silence_anchor
-        if anchor is None:
+        now = time.perf_counter()
+        timer = self._timer
+        if timer is None:
             return 0.0
+        timer.touch(now, self.landing_delay, self.silence_seconds)
         last = self.last_knock_at()
-        since = last if last is not None and last > anchor else anchor
-        return max(0.0, time.perf_counter() - since)
+        return timer.silent_seconds(time.perf_counter(), last)

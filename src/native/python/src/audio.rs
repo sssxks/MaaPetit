@@ -47,3 +47,31 @@ impl KnockDetector {
         }))
     }
 }
+
+#[pyclass(module = "maapetit._native")]
+pub(crate) struct KnockTimer(petit_audio::KnockTimer);
+
+#[pymethods]
+impl KnockTimer {
+    #[new]
+    fn new(released_at: f64, landing_delay: f64) -> Self {
+        Self(petit_audio::KnockTimer::new(released_at, landing_delay))
+    }
+
+    fn landed_at(&self, landing_delay: f64) -> f64 {
+        self.0.landed_at(landing_delay)
+    }
+
+    #[staticmethod]
+    fn signal_recent(age: f64, landing_delay: f64, silence_seconds: f64) -> bool {
+        petit_audio::KnockTimer::signal_recent(age, landing_delay, silence_seconds)
+    }
+
+    fn touch(&mut self, now: f64, landing_delay: f64, silence_seconds: f64) {
+        self.0.touch(now, landing_delay, silence_seconds);
+    }
+
+    fn silent_seconds(&self, now: f64, last_knock: Option<f64>) -> f64 {
+        self.0.silent_seconds(now, last_knock)
+    }
+}

@@ -75,6 +75,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     desktop_cast::register(m)?;
     dishes::register(m)?;
     m.add_class::<audio::KnockDetector>()?;
+    m.add_class::<audio::KnockTimer>()?;
     m.add_class::<inference::CompiledModel>()?;
     m.add_class::<fishing::BiteWait>()?;
     m.add_class::<fishing::FishingReel>()?;
