@@ -422,3 +422,179 @@ impl FlickTrial {
         }))
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlickChange {
+    Cold,
+    Stable,
+    Suspect,
+    Candidate,
+    Confirmed,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct FlickReport {
+    pub change: FlickChange,
+    pub weight: f64,
+    /// Effective count before the update, after any promotion.
+    pub effective: f64,
+    pub updated: bool,
+}
+
+type Evidence = (f64, f64, i64);
+const HISTORY: usize = 6;
+
+/// Independent casts before robust weighting: log response ratio, height,
+/// signed command. A candidate is provisional until a later success.
+#[derive(Clone, Default, Debug)]
+pub struct FlickChangeDetector {
+    history: [Evidence; HISTORY],
+    len: usize,
+    pub candidate: Option<FlickAxis>,
+}
+
+impl FlickChangeDetector {
+    pub fn evidence(&self) -> &[Evidence] {
+        &self.history[..self.len]
+    }
+    pub fn from_evidence(evidence: &[Evidence], candidate: Option<FlickAxis>) -> Self {
+        let tail = &evidence[evidence.len().saturating_sub(HISTORY)..];
+        let mut detector = Self {
+            candidate,
+            len: tail.len(),
+            ..Self::default()
+        };
+        detector.history[..tail.len()].copy_from_slice(tail);
+        detector
+    }
+
+    fn median(&self) -> f64 {
+        let mut ratios = self.history.map(|e| e.0);
+        ratios[..self.len].sort_unstable_by(f64::total_cmp);
+        let mid = self.len / 2;
+        if self.len % 2 == 1 {
+            ratios[mid]
+        } else {
+            (ratios[mid - 1] + ratios[mid]) / 2.
+        }
+    }
+
+    pub fn observe(
+        &mut self,
+        axis: &FlickAxis,
+        s: &FlickSample,
+        z: f64,
+        success: bool,
+    ) -> FlickChange {
+        use FlickChange::*;
+        if axis.effective() < 2. {
+            return Cold;
+        }
+        let (pred, err) = axis.predict(z);
+        let measured = (s.d - axis.coupling() * s.perspective) / s.u as f64;
+        if measured <= 0. {
+            return Suspect;
+        }
+        let q = (measured / pred).ln();
+        let tolerance = 3.
+            * (s.sigma / (s.u as f64).abs())
+                .hypot(err)
+                .hypot(axis.residual_scale)
+            / pred;
+        if let Some(candidate) = self.candidate {
+            let proposed = candidate.predict(z).0;
+            if (measured / proposed).ln().abs() <= tolerance {
+                if !success {
+                    return Candidate;
+                }
+                if q.abs() > tolerance {
+                    return Confirmed;
+                }
+            }
+            self.candidate = None;
+        }
+        if q.abs() <= tolerance {
+            self.len = 0;
+            return Stable;
+        }
+        if self.len > 0 && (q - self.median()).abs() > tolerance {
+            self.len = 0;
+        }
+        if self.len == HISTORY {
+            self.history.copy_within(1.., 0);
+            self.len -= 1;
+        }
+        self.history[self.len] = (q, s.z, s.u);
+        self.len += 1;
+        // Both directions at one height can still be a local bias.
+        if self.len >= 3 {
+            let mut low = s.z;
+            let mut high = s.z;
+            let mut reversed = false;
+            for &(_, height, u) in self.evidence() {
+                low = low.min(height);
+                high = high.max(height);
+                reversed |= (u > 0) != (s.u > 0);
+            }
+            if reversed && high - low >= 0.1 {
+                self.candidate = Some(axis.rescaled(self.median().exp()));
+                self.len = 0;
+                return Candidate;
+            }
+        }
+        Suspect
+    }
+}
+
+#[derive(Clone, Default, Debug)]
+pub struct FlickModel {
+    pub axes: [FlickAxis; 2],
+    pub detectors: [FlickChangeDetector; 2],
+}
+
+impl FlickModel {
+    pub fn snapshot(&self) -> FlickTrial {
+        FlickTrial {
+            frozen: std::array::from_fn(|i| self.detectors[i].candidate.unwrap_or(self.axes[i])),
+            uncertain: self
+                .detectors
+                .each_ref()
+                .map(|d| d.candidate.is_some() || !d.evidence().is_empty()),
+            best: [None; 2],
+        }
+    }
+
+    /// Failed casts can establish a candidate but never update the fit.
+    /// Commit once per cast, even when several motions settled successfully.
+    pub fn commit(&mut self, trial: &FlickTrial, success: bool) -> [Option<FlickReport>; 2] {
+        FlickDirection::BOTH.map(|direction| {
+            let i = direction as usize;
+            let sample = trial.best[i]?;
+            let z = direction.height(sample.z);
+            let axis = &mut self.axes[i];
+            let detector = &mut self.detectors[i];
+            let change = detector.observe(axis, &sample, z, success);
+            if change == FlickChange::Confirmed
+                && let Some(candidate) = detector.candidate.take()
+            {
+                *axis = candidate;
+            }
+            let mut report = FlickReport {
+                change,
+                weight: 0.,
+                effective: axis.effective(),
+                updated: false,
+            };
+            if success && change != FlickChange::Candidate {
+                let mut updated = *axis;
+                let weight = updated.update(&sample, z, direction);
+                if updated.predict(z).0 > 0. {
+                    *axis = updated;
+                    report.weight = weight;
+                    report.updated = true;
+                }
+            }
+            Some(report)
+        })
+    }
+}
