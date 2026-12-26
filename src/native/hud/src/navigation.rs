@@ -99,6 +99,33 @@ pub fn face([x, y]: [f32; 2]) -> Gesture {
     }
 }
 
+/// A fully pushed mobile joystick has a light, opaque thumb outside the
+/// resting knob. Probe its travel ring on a 4 px grid in the 1280×576 HUD.
+/// Count enough pixels to tolerate surf, changes in angle and the translucent rim.
+pub fn joystick_active(bgra: &[u8]) -> bool {
+    if bgra.len() != 1280 * 576 * 4 {
+        return false;
+    }
+    let pixels = bgra.as_chunks::<4>().0;
+    let mut light = 0;
+    for y in (316_i32..=516).step_by(4) {
+        for x in (112_i32..=312).step_by(4) {
+            let radius = (x - 212).pow(2) + (y - 416).pow(2);
+            if !(48 * 48..=102 * 102).contains(&radius) {
+                continue;
+            }
+            let [b, g, r, _] = pixels[(y * 1280 + x) as usize];
+            if r >= 180 && g >= 165 && b >= 128 {
+                light += 1;
+                if light >= 32 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 #[derive(Default)]
 pub struct Terrain {
     last: Option<[u8; 16 * 8]>,

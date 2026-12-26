@@ -12,6 +12,7 @@ pub struct Session {
     terrain: Terrain,
     walk_start: Option<(u64, Option<f32>)>,
     stick: Option<[i32; 2]>,
+    missing_stick: bool,
     press: Option<u64>,
     aim: aim::Aim,
     approach: Option<Approach>,
@@ -28,6 +29,7 @@ impl Session {
             terrain: Terrain::default(),
             walk_start: None,
             stick: None,
+            missing_stick: false,
             press: None,
             aim: aim::Aim::default(),
             approach: None,
@@ -80,6 +82,7 @@ impl Session {
             };
         }
         self.stick = None;
+        self.missing_stick = false;
         match command {
             // Start looking as the hold animation opens. Ignore frames
             // before the first reticle instead of spending aim corrections.
@@ -213,6 +216,23 @@ impl Session {
             Command::Walk(dir, true) if self.continuous && !stalled => Command::Walk(dir, false),
             other => other,
         };
+        // A press during landing can be ignored for the entire drag.
+        // Only re-arm a stick missing for two separate observation windows.
+        // Keep the existing collision and lost-coast handling authoritative.
+        if sample
+            && self.stick.is_some()
+            && baseline.is_some()
+            && matches!(command, Command::Walk(_, false))
+            && !self.task.confirming_target()
+        {
+            let missing = !petit_hud::joystick_active(pixels);
+            if missing && self.missing_stick {
+                self.walk_start = None;
+                self.camera.follow(now, None);
+                return Some(Command::Wait);
+            }
+            self.missing_stick = missing;
+        }
         self.walk_start = match command {
             Command::Walk(..) if sample => Some((now, distance)),
             Command::Walk(..) => baseline,
@@ -361,6 +381,31 @@ mod tests {
         // Small waves must not hide a stationary avatar.
         assert!(matches!(step(2800, 44), Command::Walk(_, true)));
         assert_eq!(step(3700, 46), Command::Stop);
+    }
+
+    #[test]
+    fn keep_a_visible_thumb_across_long_walks_and_rearm_an_ignored_drag() {
+        let mut s = Session::continuous(Run::island());
+        let mut pixels = vec![0; 1280 * 576 * 4];
+        let mut mask = vec![0; 320 * 192];
+        mask[..320 * 81].fill(1);
+        let mut tick = |i: u64, visible| {
+            // Water can change even when an ignored touch leaves the avatar in place.
+            pixels.fill((i % 2 * 50) as u8);
+            if visible {
+                for y in 398..434 {
+                    pixels[(y * 1280 + 122) * 4..(y * 1280 + 158) * 4].fill(230);
+                }
+            }
+            let cmd = s.scan(i * 910, true, &pixels, &mask, &[]).unwrap();
+            s.input(cmd)
+        };
+        for i in 0..14 {
+            assert!(matches!(tick(i, i != 6), Input::Move { .. }));
+        }
+        assert!(matches!(tick(14, false), Input::Move { .. }));
+        assert!(matches!(tick(15, false), Input::Delay(_)));
+        assert!(matches!(tick(16, false), Input::Move { .. }));
     }
 
     #[test]
