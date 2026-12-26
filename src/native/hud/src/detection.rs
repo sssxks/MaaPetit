@@ -33,13 +33,28 @@ fn overlaps([x, y, w, h]: [f32; 4], [ox, oy, ow, oh]: [f32; 4]) -> bool {
 }
 
 /// Decode [1, 6, 5040] planes and return survivors nearest first.
-pub fn fish([xs, ys, widths, heights, normals, golds]: &FishOutput) -> Vec<Fish> {
+pub fn fish(output: &FishOutput) -> Vec<Fish> {
+    decode(output, 0.28, 0.35, 595.)
+}
+
+/// The desktop coastal detector keeps faint, near-shore fish even when
+/// they are outside the region used to steer a held cast.
+pub fn coastal_shadows(output: &FishOutput) -> Vec<Fish> {
+    decode(output, 0.20, 0.26, 665.)
+}
+
+fn decode(
+    [xs, ys, widths, heights, normals, golds]: &FishOutput,
+    minimum: f32,
+    gold_minimum: f64,
+    bottom: f64,
+) -> Vec<Fish> {
     let mut boxes = Vec::new();
     for i in 0..ANCHORS {
         let (normal, gold) = (normals[i], golds[i]);
         // Java Math.max propagates either NaN.
         let score = normal.max(gold);
-        if normal.is_nan() || gold.is_nan() || score <= 0.28 {
+        if normal.is_nan() || gold.is_nan() || score <= minimum {
             continue;
         }
         let cx = 2. * xs[i];
@@ -74,7 +89,7 @@ pub fn fish([xs, ys, widths, heights, normals, golds]: &FishOutput) -> Vec<Fish>
     // Even a rejected box can suppress a lower-scoring box across classes.
     // Java's gold cutoff is a double literal (0.35f is slightly below it).
     boxes.retain(|b| {
-        (!b.gold || f64::from(b.score) >= 0.35) && (65.0..=595.0).contains(&b.center()[1])
+        (!b.gold || f64::from(b.score) >= gold_minimum) && (65.0..=bottom).contains(&b.center()[1])
     });
     boxes.sort_by(|a, b| a.distance_squared().total_cmp(&b.distance_squared()));
     boxes
@@ -113,14 +128,35 @@ pub fn reticle(state: State, label: Label, confidence: f64) -> Option<State> {
 mod tests {
     use super::*;
 
-    fn detect(rows: &[[f32; 6]]) -> Vec<Fish> {
+    fn planes(rows: &[[f32; 6]]) -> FishOutput {
         let mut output = [[0.; ANCHORS]; 6];
         for (i, row) in rows.iter().enumerate() {
             for (plane, value) in row.iter().enumerate() {
                 output[plane][i] = *value;
             }
         }
-        fish(&output)
+        output
+    }
+
+    fn detect(rows: &[[f32; 6]]) -> Vec<Fish> {
+        fish(&planes(rows))
+    }
+
+    #[test]
+    fn desktop_coast_preserves_faint_lower_shadows_for_the_float() {
+        let output = planes(&[
+            [320., 342.0, 8., 6., 0.21, 0.],
+            [340., 344.5, 8., 6., 0., 0.27],
+            [360., 345.0, 8., 6., 0.97, 0.],
+            [380., 300.0, 8., 6., 0.20, 0.],
+            [400., 300.0, 8., 6., 0., 0.25],
+        ]);
+        assert!(fish(&output).is_empty());
+        let kept = coastal_shadows(&output);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].center(), [640., 660.]);
+        assert_eq!(kept[1].center(), [680., 665.]);
+        assert!(kept[1].gold);
     }
 
     #[test]

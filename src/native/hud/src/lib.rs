@@ -23,7 +23,9 @@ pub use catch::{
     BAND_LEN, Reader as CatchReader, TOAST_WIDTH, WIDE_BAND_LEN, bounds as catch_bounds,
     line_input as catch_input,
 };
-pub use detection::{Fish, FishOutput, Label, fish as detect_fish, reticle as classify_reticle};
+pub use detection::{
+    Fish, FishOutput, Label, coastal_shadows, fish as detect_fish, reticle as classify_reticle,
+};
 pub use fishing::{
     DesktopFishing, Observation as FishingObservation, exhausted, observe as observe_fishing,
 };
