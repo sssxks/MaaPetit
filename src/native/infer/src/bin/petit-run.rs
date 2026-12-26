@@ -16,8 +16,9 @@ fn main() -> Result<()> {
     } else {
         petit_infer::Cpu::detect()
     };
-    eprintln!("kernel: {}", cpu.name());
-    let mut session = Session::with_cpu(Model::load(&std::fs::read(&args[0])?)?, cpu);
+    let threads = std::env::var("PETIT_THREADS").map_or(Ok(1), |s| s.parse::<usize>())?;
+    eprintln!("kernel: {}, threads: {threads}", cpu.name());
+    let mut session = Session::parallel(Model::load(&std::fs::read(&args[0])?)?, cpu, threads)?;
     let mut stdin = io::stdin().lock();
     let mut stdout = io::stdout().lock();
     let mut count = 0;

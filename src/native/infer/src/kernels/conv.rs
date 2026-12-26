@@ -136,15 +136,20 @@ impl Cpu {
         depth * self.tile
     }
 
+    pub(crate) fn tile(self) -> usize {
+        self.tile
+    }
+
     pub(crate) fn convolve(
         self,
         c: &Conv,
         x: &[u8],
         dims: &[usize],
+        origin: usize,
         dst: &mut [u8],
         scratch: &mut [u8],
     ) {
-        let mut start = 0;
+        let mut start = origin;
         if let Some(kernel) = self.run {
             let depth = c.depth();
             let tile = self.tile;
@@ -179,7 +184,7 @@ impl Cpu {
             x,
             dims,
             start,
-            &mut dst[start * c.outputs..],
+            &mut dst[(start - origin) * c.outputs..],
             scratch,
         );
     }
@@ -216,6 +221,7 @@ mod tests {
                     &c,
                     &x,
                     &[1, 7, 11, channels],
+                    0,
                     &mut out,
                     &mut vec![0; cpu.scratch(c.depth())],
                 );
