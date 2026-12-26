@@ -7,27 +7,83 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering::*};
 use std::thread::{self, JoinHandle};
 
 const IDLE: usize = 0;
+// High bits identify the layer. Low bits admit at most 31 helpers.
+// A preempted helper which never joined this layer cannot stall the caller.
+const COUNT: usize = 63;
+const OPEN: usize = 64;
+const NEXT: usize = 128;
 const STOP: usize = usize::MAX;
 
 #[derive(Default)]
 struct Signal {
-    epoch: AtomicUsize,
+    state: AtomicUsize,
     job: AtomicPtr<()>,
     failed: AtomicBool,
 }
 
-#[repr(align(64))]
-#[derive(Default)]
-struct Done(AtomicUsize);
+impl Signal {
+    fn worker(&self, id: usize, scratch: &mut [u8]) {
+        let mut seen = IDLE;
+        let mut spins = 0;
+        loop {
+            let state = self.state.load(Relaxed);
+            let epoch = state & !(COUNT | OPEN);
+            match state {
+                STOP => break,
+                IDLE => thread::park(),
+                _ if epoch == seen || state & OPEN == 0 => relax(&mut spins),
+                _ => {
+                    // Win a reference to the current callback or retry from the
+                    // new state. A stale observer must never read the job pointer.
+                    if self
+                        .state
+                        .compare_exchange_weak(state, state + 1, Acquire, Relaxed)
+                        .is_err()
+                    {
+                        continue;
+                    }
+                    let result = catch_unwind(AssertUnwindSafe(|| {
+                        // SAFETY: this successful Acquire joins the Release sequence
+                        // publishing a Sync job. The owner closes admission and waits
+                        // for all acquired references before releasing its stack frame.
+                        let job = unsafe { &*self.job.load(Relaxed).cast::<Job<'_>>() };
+                        job.0(id, scratch);
+                    }));
+                    if result.is_err() {
+                        self.failed.store(true, Relaxed);
+                    }
+                    seen = epoch;
+                    spins = 0;
+                    self.state.fetch_sub(1, Release);
+                }
+            }
+        }
+    }
 
-struct Worker {
-    done: Arc<Done>,
-    thread: JoinHandle<()>,
+    fn close(&self) {
+        let old = self.state.fetch_and(!OPEN, AcqRel);
+        if old & COUNT != 0 {
+            let mut spins = 0;
+            while self.state.load(Acquire) & COUNT != 0 {
+                relax(&mut spins);
+            }
+        }
+    }
+}
+
+fn relax(spins: &mut u32) {
+    *spins += 1;
+    if *spins == 512 {
+        thread::yield_now();
+        *spins = 0;
+    } else {
+        std::hint::spin_loop();
+    }
 }
 
 pub(crate) struct Team {
     signal: Arc<Signal>,
-    workers: Vec<Worker>,
+    workers: Vec<JoinHandle<()>>,
     epoch: usize,
     local: Vec<u8>,
 }
@@ -46,38 +102,11 @@ impl Team {
         };
         for id in 1..threads {
             let signal = team.signal.clone();
-            let done = Arc::<Done>::default();
-            let ack = done.clone();
             let mut buffer = vec![0; scratch];
             let thread = thread::Builder::new()
                 .name(format!("petit-{id}"))
-                .spawn(move || {
-                    let mut seen = IDLE;
-                    loop {
-                        let epoch = signal.epoch.load(Acquire);
-                        match epoch {
-                            STOP => break,
-                            IDLE => thread::park(),
-                            e if e == seen => std::hint::spin_loop(),
-                            _ => {
-                                // SAFETY: the Release publication of this epoch makes the borrowed,
-                                // Sync callback visible. Its owner cannot return from dispatch or
-                                // publish a replacement until every worker acknowledges this epoch.
-                                let result = catch_unwind(AssertUnwindSafe(|| {
-                                    let job =
-                                        unsafe { &*signal.job.load(Relaxed).cast::<Job<'_>>() };
-                                    job.0(id, &mut buffer);
-                                }));
-                                if result.is_err() {
-                                    signal.failed.store(true, Relaxed);
-                                }
-                                seen = epoch;
-                                ack.0.store(epoch, Release);
-                            }
-                        }
-                    }
-                })?;
-            team.workers.push(Worker { done, thread });
+                .spawn(move || signal.worker(id, &mut buffer))?;
+            team.workers.push(thread);
         }
         Ok(team)
     }
@@ -122,26 +151,17 @@ impl Frame<'_> {
     fn dispatch(&mut self, f: impl Fn(usize, &mut [u8]) + Sync) {
         let team = &mut self.0;
         let job = Job(&f);
-        let epoch = if team.epoch == STOP - 1 {
-            1
-        } else {
-            team.epoch + 1
-        };
-        team.epoch = epoch;
+        team.epoch = team.epoch.wrapping_add(NEXT).max(NEXT);
         team.signal
             .job
             .store(std::ptr::from_ref(&job).cast_mut().cast(), Relaxed);
-        if team.signal.epoch.swap(epoch, Release) == IDLE {
+        if team.signal.state.swap(team.epoch | OPEN, Release) == IDLE {
             for worker in &team.workers {
-                worker.thread.thread().unpark();
+                worker.thread().unpark();
             }
         }
         let result = catch_unwind(AssertUnwindSafe(|| f(0, &mut team.local)));
-        for worker in &team.workers {
-            while worker.done.0.load(Acquire) != epoch {
-                std::hint::spin_loop();
-            }
-        }
+        team.signal.close();
         team.signal.job.store(std::ptr::null_mut(), Relaxed);
         let failed = team.signal.failed.swap(false, Relaxed);
         if let Err(payload) = result {
@@ -153,16 +173,16 @@ impl Frame<'_> {
 
 impl Drop for Frame<'_> {
     fn drop(&mut self) {
-        self.0.signal.epoch.store(IDLE, Release);
+        self.0.signal.state.store(IDLE, Release);
     }
 }
 
 impl Drop for Team {
     fn drop(&mut self) {
-        self.signal.epoch.store(STOP, Release);
+        self.signal.state.store(STOP, Release);
         for worker in self.workers.drain(..) {
-            worker.thread.thread().unpark();
-            let _ = worker.thread.join();
+            worker.thread().unpark();
+            let _ = worker.join();
         }
     }
 }
@@ -170,6 +190,23 @@ impl Drop for Team {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn participant_panics_release_the_job_before_returning_to_the_caller() {
+        let mut team = Team::new(2, 0).unwrap();
+        let gate = std::sync::Barrier::new(2);
+        let mut frame = team.frame();
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            frame.dispatch(|id, _| {
+                gate.wait();
+                assert_eq!(id, 0);
+            })
+        }));
+        assert!(result.is_err());
+        frame.dispatch(|_, _| {
+            gate.wait();
+        });
+    }
+
     #[test]
     fn epochs_survive_idle_frames_and_a_panicking_caller() {
         let mut team = Team::new(3, 8).unwrap();
@@ -186,14 +223,16 @@ mod tests {
                     .is_err()
                 );
             }
-            let count = AtomicUsize::new(0);
+            let mut counts = [0; 311];
             for _ in 0..8 {
-                frame.dispatch(|id, buf| {
-                    buf[0] = id as u8;
-                    count.fetch_add(1, Relaxed);
+                frame.chunks(&mut counts, 9, |_, chunk, scratch| {
+                    scratch[0] = 1;
+                    for count in chunk {
+                        *count += scratch[0];
+                    }
                 });
             }
-            assert_eq!(count.load(Relaxed), 24);
+            assert_eq!(counts, [8; 311]);
         }
     }
 }
