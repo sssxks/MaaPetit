@@ -67,6 +67,7 @@ adb shell am instrument -w -e mode patrol $runner
 - `with_shadows` 统计检测到鱼影的帧数。一条鱼可能占多帧。`patrol` 在可用鱼竿、尚未进入靠近阶段的帧上区分检测到鱼影和可达鱼影，另计实际开始靠近、就位、丢失和重按摇杆次数。
 - 有鱼影但没有选定目标时，每帧只计最近鱼影的首个原因。`above`、`below` 对应可抛区域上方和下方，`distant` 表示超出距离，`land` 和 `pier` 分别表示陆地和码头，`invalid` 和 `unselected` 表示数据无效和未选择可达目标。
 - 靠近失败时，`lost_gear`、`lost_shore`、`lost_shadow`、`lost_range`、`lost_match` 分别记录工具不可用、缺少可用岸线、看不到鱼影、全在范围外和没有匹配上原目标。`lost_while_facing` 是其中已经开始转身朝向鱼影的次数。
+- `lost_shadow` 中最后一次定位距角色不到 90 像素的次数记为 `lost_near_player`。丢失后首次重新选中目标，若位置仍符合跟踪条件，就按距最后可见帧的时间计入 `returned_by_200_ms`、`returned_by_350_ms`、`returned_by_600_ms`。这是累计计数，同一次 180 毫秒的重现会同时计入三档。位置接近不能证明是同一条鱼。
 - `edge` 和 `tail` 分别统计偏边缘、落在鱼后方时额外纠偏的竿数和时间。`from_px`、`to_px` 累加前后都只有一个可见鱼影的中心距离，分母为 `paired`。缺少相邻快照的竿归到 `unclassified`。
 - `release` 按松手时的画面分组。仅有一条鱼影时，准星中心比鱼影中心高或低至少 10 个模型像素就记入 `above` 或 `below`，其余记入 `level`。有准星但没识别到鱼影记入 `obscured`，多条记入 `school`，没有准星记入 `no_ring`。这些分组与落水后的 `splash.vertical` 时间点不同。
 - `press_to_wait_end_ms` 从按下抛竿算到咬钩或等待结束，包含空竿，排除仍在等待的竿。与 `press_to_dip_ms` 一起看，避免漏掉无可见浮漂或超时的代价。

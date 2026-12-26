@@ -1,6 +1,6 @@
 //! Attribute intervals between decisions to the last issued command.
 //! These are wall-clock exposures, not CPU times or distances travelled.
-use super::Session;
+use super::{Session, approach::Sighting};
 use petit_hud::OutOfReach;
 use petit_task::{Command, Gear};
 use serde::Serialize;
@@ -40,6 +40,10 @@ struct Patrol {
     lost_range: u64,
     lost_match: u64,
     lost_while_facing: u64,
+    lost_near_player: u64,
+    returned_by_200_ms: u64,
+    returned_by_350_ms: u64,
+    returned_by_600_ms: u64,
     movement_checks: u64,
     stalled: u64,
     rearmed: u64,
@@ -64,6 +68,8 @@ pub(super) struct Search {
     tail: Corrections,
     #[serde(skip)]
     active: Option<(u64, Phase)>,
+    #[serde(skip)]
+    missing: Option<Sighting>,
 }
 
 #[derive(Default, Serialize)]
@@ -79,17 +85,33 @@ struct Corrections {
 impl Search {
     pub(super) fn patrol_frame(
         &mut self,
+        now: u64,
         fish: &[[f32; 2]],
         mask: &[u8],
-        reachable: bool,
+        target: Option<[f32; 2]>,
         command: Command,
     ) {
         let p = &mut self.patrol;
+        // Keep a single pending loss. A compatible detection is an
+        // opportunity to continue tracking, not proof of fish identity.
+        if let Some(last) = self.missing {
+            let gap = now.saturating_sub(last.at);
+            if gap > 600 {
+                self.missing = None;
+            } else if let Some(point) = target {
+                if last.matches(point) {
+                    p.returned_by_200_ms += u64::from(gap <= 200);
+                    p.returned_by_350_ms += u64::from(gap <= 350);
+                    p.returned_by_600_ms += 1;
+                }
+                self.missing = None;
+            }
+        }
         p.available_frames += 1;
         p.approaches += u64::from(matches!(command, Command::Face(_)));
         let Some(&nearest) = fish.first() else { return };
         p.detected_frames += 1;
-        if reachable {
+        if target.is_some() {
             p.reachable_frames += 1;
             return;
         }
@@ -115,6 +137,7 @@ impl Search {
         gear: Gear,
         shore: bool,
         facing: bool,
+        last: Sighting,
         fish: &[[f32; 2]],
         mask: &[u8],
     ) {
@@ -127,6 +150,9 @@ impl Search {
             p.lost_shore += 1;
         } else if fish.is_empty() {
             p.lost_shadow += 1;
+            let [x, y] = last.point;
+            p.lost_near_player += u64::from((x * 1280. - 640.).hypot(y * 720. - 420.) < 90.);
+            self.missing = Some(last);
         } else if petit_hud::reachable_fish(mask, fish).next().is_none() {
             p.lost_range += 1;
         } else {
@@ -252,6 +278,53 @@ mod tests {
     }
 
     #[test]
+    fn time_the_first_compatible_sighting_from_the_last_visible_frame() {
+        let mask = vec![1; 320 * 192];
+        let mut stats = Search::default();
+        let last = Sighting {
+            at: 250,
+            point: [0.5, 0.4],
+        };
+        let again = [0.55, 0.37];
+        for (gap, point) in [
+            (200, again),
+            (240, again),
+            (600, again),
+            (601, again),
+            (170, [0.8, 0.3]),
+        ] {
+            stats.lost(Gear::Ready, true, false, last, &[], &mask);
+            stats.patrol_frame(390, &[], &mask, None, Command::Wait);
+            stats.patrol_frame(
+                250 + gap,
+                &[[1280. * point[0], 720. * point[1]]],
+                &mask,
+                Some(point),
+                Command::Settle,
+            );
+            // Do not attribute a second frame, or pick a new target after a rank change.
+            stats.patrol_frame(
+                270 + gap,
+                &[[704., 266.]],
+                &mask,
+                Some(again),
+                Command::Face(again),
+            );
+        }
+        let p = &stats.patrol;
+        assert_eq!(p.lost_shadow, 5);
+        assert_eq!(p.lost_near_player, 0);
+        assert_eq!(
+            [
+                p.returned_by_200_ms,
+                p.returned_by_350_ms,
+                p.returned_by_600_ms
+            ],
+            [1, 2, 3]
+        );
+    }
+
+    #[test]
     fn count_each_frame_once_even_when_the_nearest_shadow_is_unreachable() {
         let mut stats = Search::default();
         let mut mask = vec![1; 320 * 192];
@@ -259,12 +332,22 @@ mod tests {
         let near = [640., 240.];
         let far = [150., 260.];
         let open = [700., 240.];
-        stats.patrol_frame(&[near, far], &mask, false, Command::Wait);
-        stats.patrol_frame(&[near, open], &mask, true, Command::Face([0.5, 0.3]));
-        stats.lost(Gear::Ready, true, false, &[far], &mask);
-        stats.lost(Gear::Ready, true, true, &[far, open], &mask);
-        stats.lost(Gear::Ready, false, true, &[open], &mask);
-        stats.lost(Gear::Unavailable, false, false, &[], &[]);
+        stats.patrol_frame(1, &[near, far], &mask, None, Command::Wait);
+        let last = Sighting {
+            at: 2,
+            point: [0.5, 0.3],
+        };
+        stats.patrol_frame(
+            2,
+            &[near, open],
+            &mask,
+            Some(last.point),
+            Command::Face(last.point),
+        );
+        stats.lost(Gear::Ready, true, false, last, &[far], &mask);
+        stats.lost(Gear::Ready, true, true, last, &[far, open], &mask);
+        stats.lost(Gear::Ready, false, true, last, &[open], &mask);
+        stats.lost(Gear::Unavailable, false, false, last, &[], &[]);
         let p = &stats.patrol;
         assert_eq!(p.detected_frames, 2);
         assert_eq!(p.reachable_frames, 1);

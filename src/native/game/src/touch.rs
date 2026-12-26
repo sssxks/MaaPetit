@@ -280,7 +280,7 @@ impl Session {
         )?;
         if let Some(stats) = &mut self.profile {
             if gear == Gear::Ready {
-                stats.patrol_frame(fish, mask, target.is_some(), command);
+                stats.patrol_frame(now, fish, mask, target, command);
             }
             if sample && baseline.is_some() {
                 stats.movement_check(stalled);
@@ -401,7 +401,14 @@ impl Session {
             if matches!(step, Step::Ready) {
                 stats.positioned();
             } else {
-                stats.lost(gear, shore.is_some(), approach.facing(), fish, mask);
+                stats.lost(
+                    gear,
+                    shore.is_some(),
+                    approach.facing(),
+                    approach.last,
+                    fish,
+                    mask,
+                );
             }
         }
         if matches!(step, Step::Ready) {

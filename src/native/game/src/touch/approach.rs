@@ -2,11 +2,26 @@
 //! observations are converted to the same reference view as the rod.
 use petit_task::Shore;
 
+#[derive(Clone, Copy)]
+pub(super) struct Sighting {
+    pub at: u64,
+    pub point: [f32; 2],
+}
+
+impl Sighting {
+    fn distance(self, [x, y]: [f32; 2]) -> f32 {
+        (x - self.point[0]).hypot(y - self.point[1])
+    }
+
+    pub fn matches(self, point: [f32; 2]) -> bool {
+        self.distance(point) < 0.12
+    }
+}
+
 pub(super) struct Approach {
     start: u64,
-    last_seen: u64,
+    pub last: Sighting,
     progress: (u64, f32),
-    target: [f32; 2],
     face_since: Option<u64>,
     side: f32,
 }
@@ -21,9 +36,11 @@ impl Approach {
     pub(super) fn new(now: u64, target: [f32; 2]) -> Self {
         Self {
             start: now,
-            last_seen: now,
+            last: Sighting {
+                at: now,
+                point: target,
+            },
             progress: (now, f32::INFINITY),
-            target,
             face_since: None,
             side: 0.,
         }
@@ -40,20 +57,18 @@ impl Approach {
         candidates: impl Iterator<Item = [f32; 2]>,
     ) -> Step {
         // Keep the same shadow when two nearby detections swap rank.
-        let distance = |p: &[f32; 2]| (p[0] - self.target[0]).hypot(p[1] - self.target[1]);
         let target = candidates
-            .filter(|p| distance(p) < 0.12)
-            .min_by(|a, b| distance(a).total_cmp(&distance(b)));
-        if let Some(p) = target {
-            self.target = p;
-            self.last_seen = now;
-        } else if now.saturating_sub(self.last_seen) >= 110 {
+            .filter(|&p| self.last.matches(p))
+            .min_by(|&a, &b| self.last.distance(a).total_cmp(&self.last.distance(b)));
+        if let Some(point) = target {
+            self.last = Sighting { at: now, point };
+        } else if now.saturating_sub(self.last.at) >= 110 {
             return Step::Lost;
         }
 
         let [x, y] = shore.normal;
-        let dx = self.target[0] * 1280. - 640.;
-        let dy = self.target[1] * 720. - 420.;
+        let dx = self.last.point[0] * 1280. - 640.;
+        let dy = self.last.point[1] * 720. - 420.;
         // Approach the closest point on the local tangent. Only spend the
         // available strip of dry beach on moving directly toward the water.
         let along = dx * y - dy * x;
