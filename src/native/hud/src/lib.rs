@@ -27,7 +27,7 @@ pub use flower::{
     drag_limits, occlusion, over_load_meter, pickup, reachable as can_reach_tile,
 };
 pub use inventory::{Card, DOCK_TOP, boxes as inventory_boxes, card};
-pub use navigation::{Gesture, Terrain, eat, face, joystick_active, turn, walk};
+pub use navigation::{Gesture, STICK_RADIUS, Terrain, eat, face, joystick_active, turn, walk};
 pub use reticle::{
     Candidate as ReticleCandidate, Detector as ReticleDetector, State as ReticleState,
 };

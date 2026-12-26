@@ -4,7 +4,7 @@ mod approach;
 mod camera;
 
 use approach::{Approach, Step};
-use petit_hud::{Gesture, Terrain};
+use petit_hud::{Gesture, STICK_RADIUS, Terrain};
 use petit_task::{CastObservation, Command, Gear, PierEdge, Request, Run, Scan, Shore};
 
 pub struct Session {
@@ -305,17 +305,19 @@ impl Session {
 
 /// A pier edge can jump forty degrees and back in a single frame.
 /// Limit large ordinary steering changes, but honor a deliberate reversal.
-/// On the 225 px stick, 8 px absorbs jitter and 66 px turns about 17°.
+/// Ignore jitter up to 2° and turn about 17° at a time.
 fn steer(point: [i32; 2], gesture: Gesture) -> [i32; 2] {
     let [x, y] = point;
     let dx = gesture.to[0] - x;
     let dy = gesture.to[1] - y;
     let squared = dx * dx + dy * dy;
-    if squared <= 8 * 8 {
+    const JITTER: i32 = STICK_RADIUS * 36 / 1000;
+    const TURN: i32 = STICK_RADIUS * 295 / 1000;
+    if squared <= JITTER * JITTER {
         return point;
     }
-    if (66 * 66..2 * 225 * 225).contains(&squared) {
-        let scale = 66. / (squared as f32).sqrt();
+    if (TURN * TURN..2 * STICK_RADIUS * STICK_RADIUS).contains(&squared) {
+        let scale = TURN as f32 / (squared as f32).sqrt();
         return petit_hud::walk(
             [
                 (x - gesture.from[0]) as f32 + scale * dx as f32,
@@ -483,12 +485,12 @@ mod tests {
 
     #[test]
     fn ignore_a_one_frame_pier_spike_but_follow_a_sustained_bend() {
-        let start = [292, 950];
+        let start = petit_hud::walk([-148., 170.], false).to;
         let turn = petit_hud::walk([-2., 224.], false);
         let partial = steer(start, turn);
-        assert!(partial[0] > start[0] && partial[0] < start[0] + 67);
-        let back = steer(partial, petit_hud::walk([-132., 182.], false));
-        assert_eq!(back, [307, 962]);
+        assert!(partial[0] > start[0] && partial[0] < start[0] + 46);
+        let back = petit_hud::walk([-132., 182.], false);
+        assert_eq!(steer(partial, back), back.to);
         assert_eq!(steer(steer(partial, turn), turn), turn.to);
     }
 

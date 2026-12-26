@@ -1,6 +1,9 @@
 //! Mobile navigation calibrated for the 2400×1080 landscape HUD.
 
 const STICK: [i32; 2] = [440, 780];
+/// Full deflection without touching the keyboard button. A down-left drag
+/// ending at (314, 966) opened chat when the game sampled a new pointer.
+pub const STICK_RADIUS: i32 = 155;
 
 /// Physical touch coordinates and timings in milliseconds.
 /// Skip dispatch when duration is zero (invalid input).
@@ -45,16 +48,19 @@ pub fn walk([x, y]: [f32; 2], short: bool) -> Gesture {
     }
     // The original controller multiplies in float before dividing by the double length.
     let offset = |v: f32| {
-        let scaled = 225. * v;
+        let scaled = STICK_RADIUS as f32 * v;
         if scaled.is_finite() {
             f64::from(scaled) / length
         } else {
-            225. * f64::from(v) / length
+            f64::from(STICK_RADIUS) * f64::from(v) / length
         }
     };
     Gesture {
         from: STICK,
-        to: [(440. + offset(x)) as i32, (780. + offset(y)) as i32],
+        to: [
+            (f64::from(STICK[0]) + offset(x)) as i32,
+            (f64::from(STICK[1]) + offset(y)) as i32,
+        ],
         duration: 180,
         hold: if short { 650 } else { 1430 },
         settle: 360,
@@ -207,15 +213,25 @@ mod tests {
             walk([-1., 1.], true),
             Gesture {
                 from: [440, 780],
-                to: [280, 939],
+                to: [330, 889],
                 duration: 180,
                 hold: 650,
                 settle: 360,
             }
         );
-        assert_eq!(walk([3., -4.], false).to, [575, 600]);
+        assert_eq!(walk([3., -4.], false).to, [533, 656]);
         assert_eq!(walk([0., 1.], false).hold, 1430);
-        assert_eq!(walk([f32::MAX, 0.], false).to, [665, 780]);
+        assert_eq!(walk([f32::MAX, 0.], false).to, [595, 780]);
+    }
+
+    #[test]
+    fn down_left_at_the_pier_clears_chat_in_both_hud_layouts() {
+        for direction in [[-126., 186.], [-115., 193.], [-167., 195.]] {
+            let [x, y] = walk(direction, false).to;
+            for key in [273, 317] {
+                assert!((key - x).pow(2) + (975 - y).pow(2) > 60 * 60);
+            }
+        }
     }
 
     #[test]
