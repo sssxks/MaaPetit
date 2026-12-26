@@ -22,6 +22,7 @@ final class PatrolTrace implements AutoCloseable {
     private static final int WIDTH = 320, HEIGHT = 144, FRAMES = 24;
     private static final int INTERVAL_MS = 250, SLOTS = 8, LIMIT = 2 * 1024 * 1024;
     private final File directory;
+    private final long started = System.currentTimeMillis();
     private final long scanInterval;
     private Ring active = new Ring(), spare = new Ring();
     private Thread writer;
@@ -60,6 +61,14 @@ final class PatrolTrace implements AutoCloseable {
     private static final class Ring {
         final Frame[] frames = new Frame[FRAMES];
         int cursor, size;
+        // Keep inter-frame corrections even after a long wait has displaced
+        // their screenshots. Never grow the history on an endless patrol.
+        final java.util.ArrayDeque<String> aim = new java.util.ArrayDeque<>(64);
+
+        void record(String step) {
+            if (aim.size() == 64) aim.removeFirst();
+            aim.addLast(step);
+        }
 
         Ring() { Arrays.setAll(frames, i -> new Frame()); }
 
@@ -87,6 +96,10 @@ final class PatrolTrace implements AutoCloseable {
                 }
                 zip.putNextEntry(new ZipEntry("frames.txt"));
                 zip.write(index.toString().getBytes(StandardCharsets.UTF_8));
+                if (!aim.isEmpty()) {
+                    zip.putNextEntry(new ZipEntry("aim.txt"));
+                    for (String step : aim) zip.write((step + "\n").getBytes(StandardCharsets.UTF_8));
+                }
             } finally {
                 image.recycle();
             }
@@ -94,7 +107,12 @@ final class PatrolTrace implements AutoCloseable {
     }
 
     void sample(long ms, NativeRun.Request request, NativeRun.Input input, int flags, NativeRun task,
-                int[] pixels, byte[] mask, CoastalModels.Detection scene) throws org.json.JSONException {
+                int[] pixels, byte[] mask, String detections, long held, long age) {
+        if (request == NativeRun.Request.AIM) {
+            if (input == NativeRun.Input.AIM) active.aim.clear();
+            active.record(ms + " " + request + " " + input + " flags=" + flags + task.motion(input)
+                    + " heldMs=" + held + " ageMs=" + age + detections);
+        }
         // Preserve the actual corrections and the bobber just after release.
         // Decimate the long wait so it cannot displace a normal cast.
         if (phase == request && ms < next && input != NativeRun.Input.STOP
@@ -110,7 +128,7 @@ final class PatrolTrace implements AutoCloseable {
             default -> INTERVAL_MS;
         };
         active.take().set(pixels, mask, ms + " " + request + " " + input + " flags=" + flags
-                + task.motion(input) + (scene == null ? "" : " " + scene.json()));
+                + task.motion(input) + detections);
         long elapsed = SystemClock.elapsedRealtimeNanos() - start;
         peakNs = Math.max(peakNs, elapsed);
         copyNs += elapsed;
@@ -139,6 +157,7 @@ final class PatrolTrace implements AutoCloseable {
         var full = active;
         active = spare;
         active.cursor = active.size = 0;
+        active.aim.clear();
         spare = full;
         writer = new Thread(() -> {
             Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
@@ -172,6 +191,8 @@ final class PatrolTrace implements AutoCloseable {
                  var zip = new ZipOutputStream(new BufferedOutputStream(new Limited(stream)))) {
                 zip.setLevel(1);
                 ring.encode(zip);
+                zip.putNextEntry(new ZipEntry("started.txt"));
+                zip.write(Long.toString(started).getBytes(StandardCharsets.UTF_8));
                 zip.putNextEntry(new ZipEntry("outcome.txt"));
                 zip.write(reason.getBytes(StandardCharsets.UTF_8));
                 if (toast != null) {
@@ -209,7 +230,7 @@ final class PatrolTrace implements AutoCloseable {
     }
 
     String stats() {
-        return "traceSamples=" + count + " copyUs=" + copyNs / 1000 + " peakUs=" + peakNs / 1000
+        return "traceSamples=" + count + " started=" + started + " copyUs=" + copyNs / 1000 + " peakUs=" + peakNs / 1000
                 + " saved=" + saved + " skipped=" + skipped + " failed=" + failed + " bytes=" + bytes
                 + " writeMs=" + writeNs / 1_000_000 + " cpuMs=" + cpuNs / 1_000_000;
     }

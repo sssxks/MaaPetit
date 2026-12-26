@@ -301,6 +301,7 @@ public final class CoastalRun extends Instrumentation {
         int lastFlags = -1;
         boolean timings = "yes".equals(args.getString("timings"));
         boolean traceShore = "yes".equals(args.getString("traceShore"));
+        boolean verbose = !"launcher".equals(args.getString("source"));
         long nextMask = 0;
         int samples = 0;
         while (true) {
@@ -368,18 +369,20 @@ public final class CoastalRun extends Instrumentation {
                             " tracking=" + task.tracking() + task.motion(input));
                 }
             }
+            long now = game.now();
+            long held = game.held() ? now - game.changedAt() : 0;
             if (timings && request == NativeRun.Request.AIM) {
                 report("aimUs=" + (SystemClock.elapsedRealtimeNanos() - begin) / 1000
-                        + " heldMs=" + (game.held() ? game.now() - game.changedAt() : 0) + models.aimTimings()
-                        + " ageMs=" + age + task.motion(input));
+                        + " heldMs=" + held + models.aimTimings() + " ageMs=" + age + task.motion(input));
             }
-            if (trace != null) {
-                trace.sample(game.now() - start, request, input, flags, task,
-                        (scan == null ? core : scan.core()).pixels(), map, scene);
-            }
-            if (input != previous || request != lastRequest || flags != lastFlags || scene != null) {
-                report((game.now()-start) + "ms " + request + " " + input + " flags=" + flags +
-                        (scene == null ? "" : " " + scene.json()));
+            // The launcher discards the shell stream. Don't serialize every
+            // scene or send 30 Binder reports per second to a closed consumer.
+            boolean log = verbose && (input != previous || request != lastRequest || flags != lastFlags || scene != null);
+            if (trace != null || log) {
+                String detections = scene == null ? "" : " " + scene.json();
+                if (trace != null) trace.sample(now - start, request, input, flags, task,
+                        (scan == null ? core : scan.core()).pixels(), map, detections, held, age);
+                if (log) report((now - start) + "ms " + request + " " + input + " flags=" + flags + detections);
             }
             previous = input;
             lastRequest = request;
