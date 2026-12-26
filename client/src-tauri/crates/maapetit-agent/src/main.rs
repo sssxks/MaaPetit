@@ -1,3 +1,5 @@
+mod actions;
+
 use maa_framework::agent_server::AgentServer;
 use std::{
     env,
@@ -42,6 +44,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .filter(|id| !id.is_empty() && args.next().is_none())
         .ok_or("Usage: maapetit-agent <socket_id>")?;
     load_server()?;
+    actions::register()?;
     AgentServer::start_up(&socket)?;
     if env::var_os("MAAPETIT_NOTIFY_READY").as_deref() == Some("1".as_ref()) {
         let mut stdout = io::stdout().lock();
