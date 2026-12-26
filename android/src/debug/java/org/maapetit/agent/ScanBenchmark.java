@@ -26,7 +26,7 @@ final class ScanBenchmark {
                     for (long ns : new long[]{t.checked()-t.start(), t.acquired()-t.checked(),
                             t.scaled()-t.acquired(), t.readable()-t.scaled(), frame.read()-t.readable(),
                             hud-begin, shore-hud, end-shore, end-previous, end-t.start(),
-                            end-t.acquired(), begin-frame.read()}) {
+                            end-t.delivered(), begin-frame.read()}) {
                         rows.append(' ').append(ns / 1000);
                     }
                     rows.append(' ').append(cpuEnd-cpu).append('\n');

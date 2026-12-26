@@ -46,8 +46,15 @@ final class TouchGame extends CastSession {
         }
     }
 
-    record Capture(long start, long checked, long acquired, long scaled, long readable) {}
+    record Capture(long start, long checked, long acquired, long scaled, long readable, long delivered) {}
     private Capture timing;
+    private MirrorCapture mirror;
+
+    @androidx.annotation.RequiresApi(29)
+    void mirror(android.content.Context context) {
+        requireGame();
+        mirror = new MirrorCapture(context, ui);
+    }
 
     Capture timing() { return timing; }
 
@@ -55,6 +62,15 @@ final class TouchGame extends CastSession {
         long start = SystemClock.elapsedRealtimeNanos();
         requireGame();
         long checked = SystemClock.elapsedRealtimeNanos();
+        if (android.os.Build.VERSION.SDK_INT >= 29 && mirror != null) {
+            try (var frame = mirror.take()) {
+                long acquired = SystemClock.elapsedRealtimeNanos();
+                Bitmap bitmap = MirrorCapture.bitmap(frame.image());
+                timing = new Capture(start, checked, acquired, acquired,
+                        SystemClock.elapsedRealtimeNanos(), frame.delivered());
+                return bitmap;
+            }
+        }
         Bitmap image = ui.takeScreenshot();
         long acquired = SystemClock.elapsedRealtimeNanos();
         if (image == null) throw new IllegalStateException("截图失败");
@@ -72,7 +88,7 @@ final class TouchGame extends CastSession {
                     hardware.recycle();
                 }
             }
-            timing = new Capture(start, checked, acquired, scaled, SystemClock.elapsedRealtimeNanos());
+            timing = new Capture(start, checked, acquired, scaled, SystemClock.elapsedRealtimeNanos(), acquired);
             return small;
         } finally {
             image.recycle();
@@ -141,7 +157,11 @@ final class TouchGame extends CastSession {
             finishStick(MotionEvent.ACTION_CANCEL);
         } finally {
             timer.shutdownNow();
-            super.close();
+            try {
+                super.close();
+            } finally {
+                if (android.os.Build.VERSION.SDK_INT >= 29 && mirror != null) mirror.close();
+            }
         }
     }
 

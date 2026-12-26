@@ -168,6 +168,13 @@ public final class CoastalRun extends Instrumentation {
                 game.requireGame();
                 SystemClock.sleep(1200);
             }
+            if ("mirror".equals(args.getString("capture"))) {
+                if (!"benchmark".equals(mode) && !"probe".equals(mode))
+                    throw new IllegalArgumentException("Mirror capture is read-only");
+                if (android.os.Build.VERSION.SDK_INT < 29)
+                    throw new IllegalStateException("镜像需要 Android 10 或更新版本");
+                game.mirror(getTargetContext());
+            }
             if ("benchmark".equals(mode)) {
                 try (var mask = new CoastMask(getTargetContext())) {
                     return benchmark(game, core, models, mask);
