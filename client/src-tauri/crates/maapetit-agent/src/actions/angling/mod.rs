@@ -21,6 +21,7 @@ use super::{
 use maa_framework::{context::Context, custom::ActionArgs};
 use maapetit_account::FishingEvent;
 use options::Options;
+use petit_game::{reticle_chunks, ReticleControl};
 use petit_hud::DesktopFishing;
 use petit_task::{CastAction, CastObservation, Command, End, Gear, Request, Run, Scan};
 use std::time::{Duration, Instant};
@@ -69,7 +70,7 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
     let mut exhausted = assist::exhaustion()?;
     let mut dialogue = LandingDialogue::new(session.context)?;
     let mut walker = walk::Walker::default();
-    let mut aim = aim::Aim::default();
+    let mut aim = aim::Aim::new(options.direct_first_move);
     let mut run = if options.patrol_only {
         Run::survey(0, 720).ok_or(INVALID)?
     } else if matches!(area, Area::Bridge) {
@@ -171,14 +172,28 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
                         }
                         return Ok("此处已有其他玩家抛竿，已停止街市定点钓鱼。".into());
                     }
-                    if let Some(ring) = ring {
-                        (sample.hit, movement) = aim.guide(ring, sample.fish);
-                    }
                     let at = now();
+                    let step = if let Some(ring) = ring {
+                        aim.guide(ring, sample.fish, at, pixels)
+                    } else if mouse.held() && aim.opening(at) {
+                        aim::Step::Observe(30)
+                    } else {
+                        aim::Step::Adjust([0; 2])
+                    };
+                    sample.hit = step == aim::Step::Release;
                     if !sample.hit && run.withdraw_miss(at) {
+                        aim.finish(false);
                         retreat(session, &window, &mut models, &mut mouse)?;
                         wait(session, 300)?;
                         continue;
+                    }
+                    match step {
+                        aim::Step::Observe(ms) => {
+                            wait(session, ms)?;
+                            continue;
+                        }
+                        aim::Step::Adjust(delta) => movement = delta,
+                        aim::Step::Release => {}
                     }
                     mouse.advance(&mut run, at, sample)
                 }
@@ -240,18 +255,29 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
                     landing = Landing::default();
                     timed_out = false;
                     mouse.hold()?;
-                    wait(session, 400)?;
+                    wait(session, aim.pressed(now()))?;
                 }
                 Command::Adjust => {
-                    let [dx, dy] = movement;
-                    if (dx != 0 || dy != 0) && !session.turn(dx, dy) {
-                        return Err("移动准星失败。");
+                    if movement == [0; 2] {
+                        wait(session, 65)?;
+                        continue;
                     }
-                    wait(session, 65)?;
+                    for (i, [dx, dy]) in reticle_chunks(movement, ReticleControl::CHUNK).enumerate()
+                    {
+                        if i > 0 {
+                            wait(session, 12)?;
+                            mouse.check(session, &window)?;
+                        }
+                        if !session.turn(dx, dy) {
+                            return Err("移动准星失败。");
+                        }
+                    }
+                    wait(session, aim.sent(now()))?;
                 }
                 Command::Release => {
                     mouse.release()?;
                     if phase == Request::Aim {
+                        aim.finish(true);
                         since_release = Instant::now();
                         journal.fishing(&frame, FishingEvent::Cast)?;
                         wait(session, 220)?;

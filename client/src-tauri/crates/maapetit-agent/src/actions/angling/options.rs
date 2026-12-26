@@ -20,6 +20,7 @@ pub(super) struct Options {
     pub line_model: String,
     pub avoid_competition: bool,
     pub patrol_only: bool,
+    pub direct_first_move: bool,
     target: u32,
     minutes: u32,
     idle_minutes: u32,
@@ -81,6 +82,7 @@ struct Parameters {
     auto_eat: Option<bool>,
     record_harvest: Option<bool>,
     target_quality: Quality,
+    cast_strategy: Option<String>,
     always_sprint: bool,
     enable_sprint: Option<bool>,
     line_model: Option<String>,
@@ -146,6 +148,12 @@ impl Options {
             line_model: p.line_model.unwrap_or_else(|| "v7".into()),
             avoid_competition: node == BRIDGE && p.avoid_competition.unwrap_or(true),
             patrol_only,
+            direct_first_move: !patrol_only
+                && node != BRIDGE
+                && !matches!(
+                    p.cast_strategy.as_deref().map(str::trim),
+                    Some("center_recheck")
+                ),
             target,
             minutes,
             idle_minutes,
@@ -199,6 +207,7 @@ mod tests {
             assert_eq!(p.line_model, "v7");
             assert_eq!(p.avoid_competition, node == BRIDGE);
             assert_eq!(p.patrol_only, node == PATROL);
+            assert_eq!(p.direct_first_move, matches!(node, COAST | LAKE));
             assert_eq!(p.auto_eat, node != PATROL);
             assert_eq!(p.record, node != PATROL);
             assert_eq!(

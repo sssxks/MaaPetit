@@ -7,6 +7,8 @@ use petit_task::Nearest;
 pub(super) struct Track {
     pub(super) point: [f64; 2],
     pub(super) large: bool,
+    pub(super) unique: bool,
+    pub(super) epoch: i64,
     gold: bool,
     seen: Option<f64>,
     missed: u8,
@@ -54,6 +56,7 @@ impl Track {
         gold_only: bool,
         [dx, dy]: [f64; 2],
     ) -> bool {
+        self.unique = false;
         if dx.hypot(dy) >= 2. {
             self.point[0] += dx;
             self.point[1] += dy;
@@ -103,6 +106,10 @@ impl Track {
             .take(2)
             .count()
             == 1;
+        self.unique = unique && (self.gold == fish.gold || !self.confirmed());
+        if !self.unique || !self.confirmed() || dt > 0.6 {
+            self.epoch += 1;
+        }
         let same = self.confirmed() && self.gold == fish.gold && unique;
         self.swim = self
             .motion
