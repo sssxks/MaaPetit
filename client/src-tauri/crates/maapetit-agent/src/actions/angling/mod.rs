@@ -85,9 +85,7 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
         let mut last_catch = start;
         let mut hook = start;
         let mut landing = Landing::default();
-        let mut red_pauses = 0;
         let mut timed_out = false;
-        let mut previous_red = false;
         let mut since_release = start;
         loop {
             let phase = run.request();
@@ -112,6 +110,7 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
             let ready = || tab(&frame) && rod.matches(pixels, 1104, 108);
             let mut movement = [0, 0];
             let mut sample = CastObservation::default();
+            let red_pauses = run.red_pauses().unwrap_or_default();
             let command = match phase {
                 Request::Scan => {
                     journal.between_casts(&frame);
@@ -168,7 +167,13 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
                     if let Some(ring) = ring {
                         (sample.hit, movement) = aim.guide(ring, sample.fish);
                     }
-                    mouse.advance(&mut run, now(), sample)
+                    let at = now();
+                    if !sample.hit && run.withdraw_miss(at) {
+                        retreat(session, &window, &mut models, &mut mouse)?;
+                        wait(session, 300)?;
+                        continue;
+                    }
+                    mouse.advance(&mut run, at, sample)
                 }
                 Request::Bite => {
                     journal.between_casts(&frame);
@@ -185,10 +190,6 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
                     sample.red = elapsed >= 1100
                         && sample.reel
                         && DesktopFishing::new(pixels).ok_or(INVALID)?.red_line();
-                    if sample.red && !previous_red {
-                        red_pauses += 1;
-                    }
-                    previous_red = sample.red;
                     mouse.advance(&mut run, now(), sample)
                 }
                 Request::Evidence => {
@@ -252,14 +253,12 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
                         for _ in 0..red_pauses {
                             journal.fishing(&frame, FishingEvent::RedPause)?;
                         }
-                        red_pauses = 0;
                     }
                 }
                 Command::Hold => {
                     mouse.hold()?;
                     if phase == Request::Bite {
                         hook = Instant::now();
-                        previous_red = false;
                     }
                     wait(session, 20)?;
                 }

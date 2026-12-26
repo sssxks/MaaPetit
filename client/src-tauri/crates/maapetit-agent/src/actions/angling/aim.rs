@@ -77,7 +77,7 @@ impl Aim {
             return (false, [0; 2]);
         }
         if distance <= 5. {
-            return (ring.state != ReticleState::Red, [0; 2]);
+            return (false, [0; 2]);
         }
         let (scale, horizontal, vertical) = if distance > 150. {
             (0.78, 320, 210)
@@ -113,6 +113,7 @@ mod tests {
         assert_eq!(aim.guide(ring(400, 600, Hit), true), (false, [320, -210]));
         assert_eq!(aim.guide(ring(520, 460, Miss), false), (false, [0, 0]));
         assert_eq!(aim.guide(ring(640, 360, Red), true), (false, [0, 0]));
+        assert_eq!(aim.guide(ring(640, 360, Miss), true), (false, [0, 0]));
         assert_eq!(aim.guide(ring(637, 361, Hit), false), (true, [0, 0]));
     }
     #[test]

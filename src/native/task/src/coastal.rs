@@ -65,6 +65,10 @@ pub enum Cast {
 }
 
 impl Cast {
+    pub(crate) fn aim_expired(&self, now: u64) -> bool {
+        matches!(self,Self::Aiming{start,attempts} if *attempts>=9 || now.saturating_sub(*start)>=7000)
+    }
+
     fn stop(&mut self, result: Action) -> Action {
         *self = Self::Stopped(result);
         result
@@ -84,6 +88,7 @@ impl Cast {
         since_input: u64,
         timing: CastTiming,
     ) -> Action {
+        let expired = self.aim_expired(now);
         match self {
             Self::Idle => {
                 if !obs.ready {
@@ -98,8 +103,8 @@ impl Cast {
                 };
                 Action::Aim
             }
-            Self::Aiming { start, attempts } => {
-                if obs.hit || *attempts >= 9 || now.saturating_sub(*start) >= 7000 {
+            Self::Aiming { attempts, .. } => {
+                if obs.hit || expired {
                     *self = Self::Waiting {
                         start: now,
                         wait: BiteWait::new(timing.bite.as_secs_f64()),

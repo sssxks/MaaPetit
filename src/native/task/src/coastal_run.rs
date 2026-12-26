@@ -193,6 +193,27 @@ impl Run {
         &self.report
     }
 
+    /// A mouse cast can be withdrawn onto dry land. Hosts with this control
+    /// call this before submitting an unconfirmed aim frame, then verify
+    /// cancellation and wait for the rod selector to reappear.
+    pub fn withdraw_miss(&mut self, now: u64) -> bool {
+        if self.mode != Mode::Patrol
+            || !matches!(&self.phase,Phase::Fishing(cast) if cast.aim_expired(now))
+        {
+            return false;
+        }
+        self.phase = Phase::AfterLanding { since: now };
+        true
+    }
+
+    pub fn red_pauses(&self) -> Option<u32> {
+        if let Phase::Fishing(Cast::Reeling { reel, .. }) = &self.phase {
+            Some(reel.tension().events())
+        } else {
+            None
+        }
+    }
+
     /// At a fixed fishing spot (e.g. a bridge), the water mask can establish
     /// reachability without establishing a safe direction to walk.
     pub fn stationary(timing: CastTiming, allow_food: bool) -> Self {
@@ -690,6 +711,49 @@ mod tests {
             Some(Command::Release)
         );
         assert_eq!(run.request(), Request::Evidence);
+    }
+
+    #[test]
+    fn missed_aim_can_be_withdrawn_without_recording_a_bite_or_a_landing() {
+        let mut run = Run::continuous(CastTiming::default(), false);
+        face(&mut run, 0);
+        assert_eq!(
+            run.frame(
+                20,
+                Observation {
+                    fish: true,
+                    ready: true,
+                    ..Default::default()
+                },
+                false,
+                0
+            ),
+            Some(Command::Aim)
+        );
+        for n in 1..=9 {
+            assert!(!run.withdraw_miss(n * 100));
+            assert_eq!(
+                run.frame(n * 100, Observation::default(), true, n * 100),
+                Some(Command::Adjust)
+            );
+        }
+        assert!(run.withdraw_miss(1000));
+        assert_eq!(run.request(), Request::Scan);
+        assert_eq!(
+            run.scan(
+                1300,
+                Scan {
+                    gear: Gear::Unavailable,
+                    target: None,
+                    shore: None,
+                    stalled: false
+                }
+            ),
+            Some(Command::Settle)
+        );
+        assert_eq!(run.report().bites, 0);
+        assert!(run.report().catches.is_empty());
+        assert!(matches!(scan(&mut run, 1800), Command::Walk(..)));
     }
 
     #[test]
