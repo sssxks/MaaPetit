@@ -171,7 +171,6 @@ public final class CoastalRun extends Instrumentation {
                     var result = scene.json();
                     result.put("hudUs", (hud - start) / 1000);
                     if (scan != null) {
-                        result.put("hudUs", (hud - start) / 1000);
                         result.put("viewUs", (scan.viewAtNs() - hud) / 1000);
                         result.put("submitUs", (scan.submittedAtNs() - scan.viewAtNs()) / 1000);
                         result.put("shoreUs", (coast - hud) / 1000);
@@ -283,11 +282,12 @@ public final class CoastalRun extends Instrumentation {
         NativeRun.Request lastRequest = null;
         int lastFlags = -1;
         boolean timings = "yes".equals(args.getString("timings"));
+        int samples = 0;
         while (true) {
             var request = task.request();
             if (request == NativeRun.Request.DONE) return task.result(mask != null);
             if (request == NativeRun.Request.EVIDENCE) {
-                String name = readResult(game, sheet);
+                String name = readResult(game, sheet, ++samples, timings);
                 sheet.reset();
                 report((game.now()-start) + "ms EVIDENCE " + name);
                 task.dispatch(task.evidence(game.now(), name), game, core, null);
@@ -298,11 +298,13 @@ public final class CoastalRun extends Instrumentation {
             int flags;
             CoastalModels.Detection scene;
             byte[] map = null;
+            boolean fast = false;
             long begin = SystemClock.elapsedRealtimeNanos();
             if (scan != null) {
                 flags = scan.core().hud();
                 var observation = models.scan(scan.core(), mask, previous == NativeRun.Input.MOVE);
                 map = observation.mask();
+                fast = observation.fast();
                 scene = observation.detection();
             } else {
                 Bitmap frame = game.frame();
@@ -323,7 +325,7 @@ public final class CoastalRun extends Instrumentation {
                             " resultMs=" + (end-t.start())/1_000_000 +
                             " deliveredMs=" + (end-t.delivered())/1_000_000 +
                             " queuedMs=" + (begin-scan.read())/1_000_000 +
-                            " prefetched=" + scan.prefetched() + task.motion(input));
+                            " prefetched=" + scan.prefetched() + " fast=" + fast + task.motion(input));
                 }
             }
             if (input != previous || request != lastRequest || flags != lastFlags || scene != null) {
@@ -342,19 +344,32 @@ public final class CoastalRun extends Instrumentation {
         }
     }
 
-    private String readResult(CastSession game, CatchSheet sheet) throws Exception {
+    private String readResult(CastSession game, CatchSheet sheet, int sample, boolean timings) throws Exception {
+        long start = SystemClock.elapsedRealtimeNanos();
         for (int i = 0; i < 10; i++) {
             game.delay(200);
             Bitmap frame = game.frame();
             game.requireGame();
             sheet.add(frame);
         }
-        if ("yes".equals(args.getString("evidence"))) {
-            sheet.save(new File(getTargetContext().getCacheDir(), "coastal.png"));
-            report("cache/coastal.png");
+        long sampled = SystemClock.elapsedRealtimeNanos();
+        String evidence = args.getString("evidence", "no");
+        // Only retain local crops on explicit request. Bound even a continuous run.
+        if ("yes".equals(evidence) || ("series".equals(evidence) && sample <= 12)) {
+            String file = "series".equals(evidence) ? "coastal-" + sample + ".png" : "coastal.png";
+            sheet.save(new File(getTargetContext().getCacheDir(), file));
+            report("cache/" + file);
         }
+        long saved = SystemClock.elapsedRealtimeNanos();
         try (CatchReader reader = new CatchReader(getTargetContext().getAssets())) {
-            return sheet.read(reader);
+            long ready = SystemClock.elapsedRealtimeNanos();
+            String name = sheet.read(reader);
+            if (timings) {
+                long end = SystemClock.elapsedRealtimeNanos();
+                report("sampleUs=" + (sampled - start) / 1000 + " saveUs=" + (saved - sampled) / 1000
+                        + " readerUs=" + (ready - saved) / 1000 + " ocrUs=" + (end - ready) / 1000);
+            }
+            return name;
         }
     }
 

@@ -48,7 +48,7 @@ adb shell am instrument -w -e mode patrol $runner
 
 要单独测试路线，可运行 `adb shell am instrument -w -e mode survey -e seconds 30 $runner`。这会实际移动角色和转动镜头，需要装备鱼竿，允许零体力，沿用巡逻的受阻处理。必须指定 1 到 720 秒，不接受 `casts` 和 `meals`，不会抛竿或补给，不覆盖上次钓鱼报告。
 
-单竿或巡逻命令加 `-e evidence yes` 会在核对渔获时保存获得提示的局部拼图。每次保存会覆盖上一张。输出出现 `cache/coastal.png` 后，可以用 `adb exec-out run-as org.maapetit.flower.preview cat cache/coastal.png > result.png` 取回，Windows 使用 PowerShell 7.4 或更高版本以保留二进制数据。旧缓存可能在下次成功写入前保留。
+单竿或巡逻命令加 `-e evidence yes` 会在核对渔获时保存获得提示的局部拼图。每次保存会覆盖上一张。输出出现 `cache/coastal.png` 后，可以用 `adb exec-out run-as org.maapetit.flower.preview cat cache/coastal.png > result.png` 取回，Windows 使用 PowerShell 7.4 或更高版本以保留二进制数据。旧缓存可能在下次成功写入前保留。用 `-e evidence series` 可以将这一轮前 12 次的提示分别保存到 `cache/coastal-1.png` 至 `cache/coastal-12.png`。只取本轮日志中实际出现的文件。默认不存图。
 
 ### 离线回放
 
@@ -137,7 +137,7 @@ adb shell am instrument -w -e mode replay -e scan yes -e threads 2 -e operators 
 
 第一轮的 hudUs、shoreUs、detectUs 分别覆盖 HUD、共享视口转换及海岸分割、鱼影检测。第二轮会输出 fishProfile 和 shoreProfile 路径。用 adb exec-out run-as org.maapetit.flower.preview cat 加上对应路径取回 JSON。按 Node 类别下以 _kernel_time 结尾的事件聚合 args.op_name 和 dur，单位为微秒。算子跟踪有额外开销，单独记录。并行模式下模型耗时存在重叠。回放加 `-e scan yes -e masks yes` 可以将分割结果写入应用私有的 `cache/coast-masks.bin`。每个文件名对应 320×192 个行优先字节，顺序与日志一致，0、1、2 分别表示陆地、海水和码头。
 
-实机巡逻加 `-e timings yes` 记录取帧、处理、请求至决策、画面交付至决策、排队时间，以及预取状态和输入位移。计时单位为毫秒。实际抛竿会消耗体力。
+实机巡逻加 `-e timings yes` 记录取帧、处理、请求至决策、画面交付至决策、排队时间，以及预取状态和输入位移。巡逻行中的时间以毫秒为单位，`fast` 表示本帧使用搜索模型。收竿后另记一行以微秒为单位的采样、可选存图、OCR 会话初始化和识别耗时。实际抛竿会消耗体力。
 
 ### 试验性 INT8 模型
 
