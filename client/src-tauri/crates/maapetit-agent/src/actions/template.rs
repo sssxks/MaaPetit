@@ -61,7 +61,7 @@ impl Filter {
 
 // OpenCV represents hue in half degrees and uses 12 fractional bits in its
 // 8-bit conversion tables.
-fn hsv(r: i32, g: i32, b: i32) -> [u8; 3] {
+pub(super) fn hsv(r: i32, g: i32, b: i32) -> [u8; 3] {
     let v = r.max(g).max(b);
     let d = v - r.min(g).min(b);
     if d == 0 {
