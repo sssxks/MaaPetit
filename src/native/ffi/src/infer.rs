@@ -26,6 +26,14 @@ struct Args {
 }
 
 impl ImageModel {
+    pub(super) fn line(&mut self, line: petit_hud::TextLine<'_>) -> Option<&[f32]> {
+        self.session.set_text_width(line.model_width()).ok()?;
+        if !line.write(self.session.input_mut()) {
+            return None;
+        }
+        Some(self.run())
+    }
+
     fn run(&mut self) -> &[f32] {
         if let Some(costs) = &mut self.profile {
             let mut i = 0;

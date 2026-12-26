@@ -1,6 +1,7 @@
 mod catch;
 mod coastal;
 mod detection;
+mod food;
 #[cfg(feature = "infer")]
 mod infer;
 mod patrol;
