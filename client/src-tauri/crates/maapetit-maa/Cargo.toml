@@ -8,6 +8,7 @@ publish = false
 island-replay = []
 
 [dependencies]
+petit-game = { path = "../../../../src/native/game" }
 maapetit-config.workspace = true
 maapetit-hdr.workspace = true
 maapetit-platform.workspace = true
