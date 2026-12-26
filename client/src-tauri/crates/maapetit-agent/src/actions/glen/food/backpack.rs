@@ -26,10 +26,11 @@ impl View<'_> {
 struct Page {
     slots: Vec<Slot>,
     icons: Vec<Vec<u8>>,
+    areas: Vec<Vec<u8>>,
     image: Vec<u8>,
 }
 fn icon(p: &Pixels, s: Slot) -> Vec<u8> {
-    grid::fingerprint(p, [s.x - 16, s.y - 16, 32, 32])
+    patch(p, [s.x - 16, s.y - 16, 32, 32]).flatten().collect()
 }
 impl Page {
     fn read(frame: &View<'_>) -> Result<Self> {
@@ -49,35 +50,98 @@ impl Page {
         }
         let slots: Vec<_> = rows.into_iter().flatten().collect();
         let icons = slots.iter().map(|&s| icon(pixels, s)).collect();
+        let areas = slots
+            .iter()
+            .map(|s| {
+                patch(pixels, [s.x - 28, s.y - 28, 56, 56])
+                    .flatten()
+                    .collect()
+            })
+            .collect();
         Ok(Self {
+            areas,
             slots,
             icons,
             image: grid::fingerprint(pixels, [884, 55, 292, 570]),
         })
     }
     fn overlap(&self, next: &Self) -> Result<usize> {
-        let mut matches = (0..self.slots.len()).step_by(4).filter_map(|i| {
-            let len = self.slots.len() - i;
-            if len > next.slots.len() {
-                return None;
+        let mut candidates = Vec::new();
+        for i in (0..self.slots.len()).step_by(4) {
+            let n = self.slots.len() - i;
+            if n > next.slots.len() || (n % 4 != 0 && n != next.slots.len()) {
+                continue;
             }
-            let shift = self.slots[i].y.checked_sub(next.slots[0].y)?;
-            if !(1..=365).contains(&shift) {
-                return None;
+            let mut shifts = Vec::new();
+            let mut errors = Vec::new();
+            for start in (0..n).step_by(4) {
+                let mut deltas = Vec::new();
+                let mut error = 0.;
+                for j in start..(start + 4).min(n) {
+                    let dy = self.slots[i + j].y as f32 - next.slots[j].y as f32;
+                    let (score, offset) = match_icon(&self.icons[i + j], &next.areas[j]);
+                    deltas.push(dy - offset);
+                    error += score;
+                }
+                errors.push(error / deltas.len() as f32);
+                shifts.push(median(&mut deltas));
+                if errors.last().is_some_and(|&e| e >= 30.) {
+                    break;
+                }
             }
-            (0..len)
-                .all(|j| {
-                    self.slots[i + j].y.abs_diff(next.slots[j].y + shift) <= 9
-                        && grid::similar(&self.icons[i + j], &next.icons[j], 25.)
-                })
-                .then_some(len)
-        });
-        let n = matches.next().ok_or("背包翻页无法对齐")?;
-        if matches.next().is_some() {
+            if errors.iter().any(|&e| e >= 30.) {
+                continue;
+            }
+            let shift = median(&mut shifts);
+            if shift > 0. && shift <= 356. && shifts.iter().all(|v| (v - shift).abs() <= 6.) {
+                candidates.push((errors.iter().sum::<f32>() / errors.len() as f32, n));
+            }
+        }
+        candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let &(score, n) = candidates.first().ok_or("背包翻页无法对齐")?;
+        if candidates
+            .get(1)
+            .is_some_and(|(next, _)| next - score <= 1.)
+        {
             return Err("翻页位置不唯一");
         }
         Ok(n)
     }
+}
+
+fn median(values: &mut [f32]) -> f32 {
+    values.sort_by(f32::total_cmp);
+    (values[(values.len() - 1) / 2] + values[values.len() / 2]) * 0.5
+}
+
+// glenn_food.match_icon: search ±12 px within one curved grid tile.
+// Compare all BGR channels and correct the vertical center for raised badges.
+fn match_icon(icon: &[u8], area: &[u8]) -> (f32, f32) {
+    let mut best = u32::MAX;
+    let mut offset = 0.;
+    for y in 0..=24 {
+        for x in 0..=24 {
+            let mut error = 0;
+            for (i, line) in icon.chunks_exact(96).enumerate() {
+                let start = ((i + y) * 56 + x) * 3;
+                for (&a, &b) in line.iter().zip(&area[start..start + 96]) {
+                    let d = a as i32 - b as i32;
+                    error += (d * d) as u32;
+                }
+                if error >= best {
+                    break;
+                }
+            }
+            if error < best {
+                best = error;
+                offset = y as f32 - 12.;
+            }
+        }
+    }
+    if icon.iter().all(|v| *v == icon[0]) {
+        offset = 0.;
+    }
+    ((best as f32 / icon.len() as f32).sqrt(), offset)
 }
 
 impl Shop<'_> {
@@ -196,8 +260,31 @@ pub(super) struct Backpack<'a, 's> {
     pages: usize,
     cursor: ScanCursor<'a>,
     picker_closed: bool,
+    bottom: bool,
 }
 impl<'a, 's> Backpack<'a, 's> {
+    fn wait_for_hover(&mut self, fresh: &View<'_>, slot: Slot) -> Result {
+        if std::mem::take(&mut self.picker_closed) {
+            // The modal disappears before inventory hit testing resumes.
+            // Measure enlargement only after checking the unhovered icon.
+            let region = [slot.x - 25, slot.y - 25, 50, 50];
+            let before = grid::fingerprint(fresh.pixels(), region);
+            self.shop.hover(slot.x as i32, slot.y as i32)?;
+            let start = Instant::now();
+            self.shop.until(
+                |v| {
+                    !v.picker()
+                        && v.consumables()
+                        && !v.menu()
+                        && !v.marked(slot)
+                        && (start.elapsed() >= Duration::from_millis(300)
+                            || !grid::similar(&before, &grid::fingerprint(v.pixels(), region), 1.5))
+                },
+                "未返回背包",
+            )?;
+        }
+        Ok(())
+    }
     fn clear_previous(&mut self) -> Result {
         self.cursor.ready = None;
         if let Some(s) = self.cursor.previous {
@@ -229,6 +316,7 @@ impl<'a, 's> Backpack<'a, 's> {
             pages: 1,
             cursor: ScanCursor::default(),
             picker_closed: false,
+            bottom: false,
         })
     }
 }
@@ -238,18 +326,54 @@ impl DishInventory for Backpack<'_, '_> {
     type Error = &'static str;
     fn next_slot(&mut self) -> Result<Option<(usize, Slot)>> {
         while self.pos == self.page.slots.len() {
-            self.clear_previous()?;
-            self.picker_closed = false;
             if self.pages >= 30 {
                 return Err("背包翻页次数超限");
             }
-            if self.plan.is_none() && !self.shop.capture()?.empty() {
-                return Err("翻页前待售列表未清空");
+            let before = self.shop.capture()?;
+            if self.picker_closed {
+                let witness = self
+                    .page
+                    .slots
+                    .iter()
+                    .copied()
+                    .find(|s| !before.marked(*s))
+                    .ok_or("无法确认背包已恢复")?;
+                self.wait_for_hover(&before, witness)?;
             }
-            let (next, _) = self.shop.scroll_food(&self.page.image, -5)?;
-            if grid::similar(&self.page.image, &next.image, 3.) {
+            // glenn_food.grid: a full tile at y>=460 remains visible
+            // after five ticks. Remap by verified overlap, never by delta.
+            let carry = self.cursor.previous.filter(|s| !self.bottom && s.y >= 460);
+            self.cursor.ready = None;
+            if let Some(s) = carry {
+                if !before.marked(s) {
+                    return Err("翻页前勾选状态已变化");
+                }
+            } else {
+                self.clear_previous()?;
+                if self.plan.is_none() {
+                    self.shop.until(|v| v.empty(), "翻页前待售列表未清空")?;
+                }
+            }
+            if self.bottom {
                 return Ok(None);
             }
+            let snapshot = self.shop.capture()?;
+            let initial = grid::fingerprint(snapshot.pixels(), [884, 55, 292, 570]);
+            self.page.icons = self
+                .page
+                .slots
+                .iter()
+                .map(|&s| icon(snapshot.pixels(), s))
+                .collect();
+            let (next, bottom) = self.shop.scroll_food(&initial, -5)?;
+            if grid::similar(&initial, &next.image, 3.) {
+                self.clear_previous()?;
+                if self.plan.is_none() {
+                    self.shop.until(|v| v.empty(), "待售列表未清空")?;
+                }
+                return Ok(None);
+            }
+            self.bottom = bottom;
             let mut page = next;
             // Scroll easing can briefly deliver identical frames. Recheck
             // without scrolling again or accepting a weaker icon match.
@@ -263,6 +387,19 @@ impl DishInventory for Backpack<'_, '_> {
                 pos = self.page.overlap(&page);
             }
             self.pos = pos?;
+            if let Some(old) = carry {
+                let offset = self.page.slots.len() - self.pos;
+                let moved = self.page.slots[offset..]
+                    .iter()
+                    .zip(&page.slots)
+                    .find(|(s, _)| s.x == old.x && s.y == old.y)
+                    .map(|(_, s)| *s)
+                    .ok_or("翻页后未找到原勾选物品")?;
+                if !self.shop.capture()?.marked(moved) {
+                    return Err("翻页后勾选状态已变化");
+                }
+                self.cursor.previous = Some(moved);
+            }
             self.page = page;
             self.pages += 1;
         }
@@ -297,25 +434,7 @@ impl DishInventory for Backpack<'_, '_> {
         {
             return Err("背包内容已变化");
         }
-        if std::mem::take(&mut self.picker_closed) {
-            // The modal disappears before inventory hit testing resumes.
-            // Measure enlargement only after checking the unhovered icon.
-            let region = [slot.x - 25, slot.y - 25, 50, 50];
-            let before = grid::fingerprint(fresh.pixels(), region);
-            self.shop.hover(slot.x as i32, slot.y as i32)?;
-            let start = Instant::now();
-            self.shop.until(
-                |v| {
-                    !v.picker()
-                        && v.consumables()
-                        && !v.menu()
-                        && !v.marked(*slot)
-                        && (start.elapsed() >= Duration::from_millis(300)
-                            || !grid::similar(&before, &grid::fingerprint(v.pixels(), region), 1.5))
-                },
-                "未返回背包",
-            )?;
-        }
+        self.wait_for_hover(&fresh, *slot)?;
         let dish =
             self.shop
                 .inspect_food(index, *slot, &fresh, self.names, target, &mut self.cursor)?;
@@ -346,9 +465,13 @@ mod tests {
             .collect();
         let icons = values
             .iter()
-            .flat_map(|&value| vec![vec![value]; 4])
+            .flat_map(|&value| vec![vec![value; 32 * 32 * 3]; 4])
             .collect();
         Page {
+            areas: values
+                .iter()
+                .flat_map(|&v| vec![vec![v; 56 * 56 * 3]; 4])
+                .collect(),
             slots,
             icons,
             image: vec![],
