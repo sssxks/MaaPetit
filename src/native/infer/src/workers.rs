@@ -95,7 +95,31 @@ impl Frame<'_> {
         &mut self.0.local
     }
 
-    pub fn dispatch(&mut self, f: impl Fn(usize, &mut [u8]) + Sync) {
+    /// Acquire disjoint chunks on demand. Workers that finish early can
+    /// claim more work without sharing input packing buffers.
+    pub fn chunks<T: Send>(
+        &mut self,
+        out: &mut [T],
+        chunk: usize,
+        apply: impl Fn(usize, &mut [T], &mut [u8]) + Sync,
+    ) {
+        if self.threads() == 1 || out.len() <= chunk {
+            apply(0, out, self.scratch());
+            return;
+        }
+        let queue = std::sync::Mutex::new(out.chunks_mut(chunk).enumerate());
+        self.dispatch(|_, scratch| {
+            loop {
+                let next = queue.lock().unwrap().next();
+                let Some((i, dst)) = next else {
+                    break;
+                };
+                apply(i * chunk, dst, scratch);
+            }
+        });
+    }
+
+    fn dispatch(&mut self, f: impl Fn(usize, &mut [u8]) + Sync) {
         let team = &mut self.0;
         let job = Job(&f);
         let epoch = if team.epoch == STOP - 1 {

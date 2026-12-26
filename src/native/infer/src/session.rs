@@ -155,15 +155,8 @@ fn conv(
         return;
     }
     let rows = pixels.div_ceil(threads * 4).next_multiple_of(cpu.tile());
-    let queue = std::sync::Mutex::new(out.chunks_mut(rows * c.outputs).enumerate());
-    frame.dispatch(|_, scratch| {
-        loop {
-            let next = queue.lock().unwrap().next();
-            let Some((i, dst)) = next else {
-                break;
-            };
-            cpu.convolve(c, x, dims, i * rows, dst, scratch);
-        }
+    frame.chunks(out, rows * c.outputs, |offset, dst, scratch| {
+        cpu.convolve(c, x, dims, offset / c.outputs, dst, scratch);
     });
 }
 
@@ -189,7 +182,14 @@ fn dispatch(
         Op::Input(_) | Op::Reshape(_) => unreachable!(),
         Op::Constant { data, .. } => out.copy_from_slice(data),
         Op::Quantize(q) => {
-            kernels::quantize(x.words(0), *q, &mut bytemuck::cast_slice_mut(out)[..n])
+            let grain = 65536.max(n.div_ceil(frame.threads() * 4));
+            frame.chunks(
+                &mut bytemuck::cast_slice_mut(out)[..n],
+                grain,
+                |i, out, _| {
+                    kernels::quantize(&x.words(0)[i..i + out.len()], *q, out);
+                },
+            );
         }
         Op::Dequantize(q) => kernels::dequantize(x.bytes(0), *q, out),
         Op::Conv(c) => conv(
@@ -203,12 +203,16 @@ fn dispatch(
         Op::Lookup(table) => {
             kernels::lookup(x.bytes(0), table, &mut bytemuck::cast_slice_mut(out)[..n])
         }
-        Op::QuantAdd(q) => kernels::add(
-            x.bytes(0),
-            x.bytes(1),
-            *q,
-            &mut bytemuck::cast_slice_mut(out)[..n],
-        ),
+        Op::QuantAdd(q) => {
+            frame.chunks(
+                &mut bytemuck::cast_slice_mut(out)[..n],
+                32768,
+                |i, out, _| {
+                    let range = i..i + out.len();
+                    kernels::add(&x.bytes(0)[range.clone()], &x.bytes(1)[range], *q, out);
+                },
+            );
+        }
         Op::Concat { axis, tables } => {
             let data = bytemuck::cast_slice_mut(out);
             let len = if shape.kind == Kind::Byte { n } else { n * 4 };
