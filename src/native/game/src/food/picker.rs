@@ -1,10 +1,8 @@
 use super::{FoodShop, Result, ShopScreen, Target, view};
 use petit_hud::{LineReader, Serving, TextCrop};
 use petit_task::{Paging, ServingPage, ServingPicker, scan_servings};
-use std::{
-    collections::BTreeSet,
-    sync::mpsc::{Receiver, Sender, channel},
-};
+use petit_task::{PriceQueue, PriceRead, with_price_queue};
+use std::collections::BTreeSet;
 
 type Rows = Vec<Vec<Serving>>;
 
@@ -87,11 +85,6 @@ impl ShopScreen<'_> {
     }
 }
 
-struct Batch {
-    crops: Vec<TextCrop>,
-    reply: Sender<Result<Vec<u32>>>,
-}
-
 fn prices(reader: &mut dyn LineReader, crops: &[TextCrop]) -> Result<Vec<u32>> {
     crops
         .iter()
@@ -102,12 +95,12 @@ fn prices(reader: &mut dyn LineReader, crops: &[TextCrop]) -> Result<Vec<u32>> {
 struct TouchPicker<'s, 'd> {
     screen: &'s mut ShopScreen<'d>,
     rows: Rows,
-    jobs: Sender<Batch>,
+    jobs: &'s PriceQueue<TextCrop, String>,
     closed: bool,
 }
 
 impl ServingPicker for TouchPicker<'_, '_> {
-    type Reading = Receiver<Result<Vec<u32>>>;
+    type Reading = PriceRead<String>;
     type Error = String;
 
     fn queue(&mut self, page: ServingPage) -> Result<Self::Reading> {
@@ -120,11 +113,7 @@ impl ServingPicker for TouchPicker<'_, '_> {
             .take(page.read)
             .map(|cell| cell.price(frame).map(|p| p.freeze()).ok_or("单价裁图失败"))
             .collect::<std::result::Result<Vec<_>, _>>()?;
-        let (reply, result) = channel();
-        self.jobs
-            .send(Batch { crops, reply })
-            .map_err(|_| "单价读取已中断")?;
-        Ok(result)
+        self.jobs.submit(crops)
     }
 
     fn marks(&mut self, expected: &[bool], wanted: &[bool]) -> Result<()> {
@@ -151,7 +140,7 @@ impl ServingPicker for TouchPicker<'_, '_> {
     }
 
     fn collect(&mut self, reading: Self::Reading) -> Result<Vec<u32>> {
-        reading.recv().map_err(|_| "单价读取已中断")?
+        reading.finish()
     }
 
     fn invalid(reason: &'static str) -> String {
@@ -170,33 +159,28 @@ impl FoodShop<'_> {
         let keep_none = BTreeSet::new();
         let keep = target.map_or(&keep_none, |t| &t.keep);
         let expected = target.map(|t| t.dish.prices.as_slice());
-        // The worker only sees immutable price crops. At most 99 crops
-        // are queued across a picker and the scope drains on all exits.
         let reader = &mut *self.reader;
-        std::thread::scope(|scope| {
-            let (jobs, requests) = channel::<Batch>();
-            scope.spawn(move || {
-                for request in requests {
-                    let result = prices(reader, &request.crops);
-                    let _ = request.reply.send(result);
+        with_price_queue(
+            |crops| prices(reader, crops),
+            |jobs| {
+                let mut picker = TouchPicker {
+                    screen: &mut self.screen,
+                    jobs,
+                    rows: vec![],
+                    closed: false,
+                };
+                let result =
+                    scan_servings(&mut picker, Paging::Overlap, count, total, keep, expected);
+                if !picker.closed {
+                    // A partial plan may confirm only after the ordered read
+                    // and total both match. Any error cancels the picker.
+                    picker.screen.capture(0)?;
+                    picker
+                        .screen
+                        .close_picker(result.is_ok() && !keep.is_empty())?;
                 }
-            });
-            let mut picker = TouchPicker {
-                screen: &mut self.screen,
-                jobs,
-                rows: vec![],
-                closed: false,
-            };
-            let result = scan_servings(&mut picker, Paging::Overlap, count, total, keep, expected);
-            if !picker.closed {
-                // A partial plan may confirm only after the ordered read
-                // and total both match. Any error cancels the picker.
-                picker.screen.capture(0)?;
-                picker
-                    .screen
-                    .close_picker(result.is_ok() && !keep.is_empty())?;
-            }
-            result
-        })
+                result
+            },
+        )
     }
 }

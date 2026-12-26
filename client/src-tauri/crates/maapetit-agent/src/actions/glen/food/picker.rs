@@ -1,7 +1,9 @@
 use super::*;
 use crate::actions::claim::local_ocr::crop;
 use image::GrayImage;
-use petit_task::{scan_servings, Paging, ServingPage, ServingPicker};
+use petit_task::{
+    scan_servings, with_price_queue, Paging, PriceQueue, PriceRead, ServingPage, ServingPicker,
+};
 
 struct Cell {
     x: usize,
@@ -111,6 +113,7 @@ impl View<'_> {
 
 struct Picker<'a, 's> {
     shop: &'a Shop<'s>,
+    jobs: &'a PriceQueue<GrayImage, &'static str>,
     cells: Vec<Cell>,
     closed: bool,
 }
@@ -128,7 +131,7 @@ impl Picker<'_, '_> {
     }
 }
 impl ServingPicker for Picker<'_, '_> {
-    type Reading = Vec<GrayImage>;
+    type Reading = PriceRead<&'static str>;
     type Error = &'static str;
     fn queue(&mut self, page: ServingPage) -> Result<Self::Reading> {
         let mut next = None;
@@ -160,11 +163,12 @@ impl ServingPicker for Picker<'_, '_> {
             "逐份列表未对齐",
         )?;
         self.cells = next.ok_or("未找到价格行")?;
-        Ok(self
-            .cells
-            .iter_mut()
-            .map(|c| std::mem::take(&mut c.price))
-            .collect())
+        self.jobs.submit(
+            self.cells
+                .iter_mut()
+                .map(|c| std::mem::take(&mut c.price))
+                .collect(),
+        )
     }
     fn marks(&mut self, _: &[bool], wanted: &[bool]) -> Result {
         let mut frame = self.shop.capture()?;
@@ -196,16 +200,7 @@ impl ServingPicker for Picker<'_, '_> {
         self.close(false)
     }
     fn collect(&mut self, prices: Self::Reading) -> Result<Vec<u32>> {
-        let mut reader = self.shop.reader.borrow_mut();
-        prices
-            .iter()
-            .map(|patch| {
-                reader
-                    .line(patch)
-                    .and_then(|s| detail::number(&s))
-                    .ok_or("未能识别单价")
-            })
-            .collect()
+        prices.finish()
     }
     fn invalid(reason: &'static str) -> Self::Error {
         reason
@@ -220,18 +215,36 @@ impl Shop<'_> {
     ) -> Result<Vec<u32>> {
         self.click(829, 531)?;
         self.pause(310)?;
-        let mut picker = Picker {
-            shop: self,
-            cells: vec![],
-            closed: false,
-        };
-        let none = BTreeSet::new();
-        let keep = target.map_or(&none, |t| &t.keep);
-        let old = target.map(|t| t.dish.prices.as_slice());
-        let result = scan_servings(&mut picker, Paging::Whole, count, total, keep, old);
-        if !picker.closed && self.capture()?.picker() {
-            picker.close(result.is_ok() && !keep.is_empty())?
-        }
-        result
+        let mut reader = self.reader.borrow_mut();
+        let reader = &mut *reader;
+        with_price_queue(
+            |prices: &[GrayImage]| {
+                prices
+                    .iter()
+                    .map(|patch| {
+                        reader
+                            .line(patch)
+                            .and_then(|s| detail::number(&s))
+                            .ok_or("未能识别单价")
+                    })
+                    .collect()
+            },
+            |jobs| {
+                let mut picker = Picker {
+                    shop: self,
+                    jobs,
+                    cells: vec![],
+                    closed: false,
+                };
+                let none = BTreeSet::new();
+                let keep = target.map_or(&none, |t| &t.keep);
+                let old = target.map(|t| t.dish.prices.as_slice());
+                let result = scan_servings(&mut picker, Paging::Whole, count, total, keep, old);
+                if !picker.closed && self.capture()?.picker() {
+                    picker.close(result.is_ok() && !keep.is_empty())?;
+                }
+                result
+            },
+        )
     }
 }

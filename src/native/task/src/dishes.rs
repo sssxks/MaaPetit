@@ -1,5 +1,7 @@
 //! Which physical stacks must be visited to verify a serving plan.
 //! The same price can occur at several positions in the picker.
+mod prices;
+pub use prices::{PriceQueue, PriceRead, with_price_queue};
 mod inventory;
 pub use inventory::{DishInventory, DishScan, scan_inventory};
 mod picker;
