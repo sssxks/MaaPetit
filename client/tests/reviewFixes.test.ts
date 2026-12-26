@@ -61,6 +61,22 @@ describe('devProjectFiles path whitelist & security boundaries', () => {
     expect(doc?.contentType).toBe('text/markdown; charset=utf-8');
   });
 
+  it('uses the staged manifest and options without exposing omitted tasks or private files', async () => {
+    const stage = path.join(tmpRoot, 'native');
+    mkdirSync(path.join(stage, 'options'), { recursive: true });
+    mkdirSync(path.join(stage, 'tasks'));
+    writeFileSync(path.join(stage, 'interface.json'), '{}');
+    writeFileSync(path.join(stage, 'options', 'GameKeys.json'), '{}');
+    writeFileSync(path.join(stage, 'config.json'), '{}');
+    const resolve = (url: string) => resolveDevProjectFile(tmpRoot, url, stage);
+    expect((await resolve('/interface.json'))?.filePath).toBe(realpathSync(path.join(stage, 'interface.json')));
+    expect((await resolve('/%6Fptions/GameKeys.json'))?.filePath).toBe(realpathSync(path.join(stage, 'options', 'GameKeys.json')));
+    expect(await resolve('/tasks/Routine.json')).toBeNull();
+    expect(await resolve('/config.json')).toBeNull();
+    expect(await resolve('/options/%2e%2e/config.json')).toBeNull();
+    expect((await resolve('/resource/logo.png'))?.filePath).toBe(realpathSync(path.join(tmpRoot, 'resource', 'logo.png')));
+  });
+
   it('rejects prefix collisions, encoded traversal, symlinks escaping roots, disallowed extensions, and malformed URIs', async () => {
     expect(await resolveDevProjectFile(tmpRoot, '/interface.json.bak')).toBeNull();
     expect(await resolveDevProjectFile(tmpRoot, '/tasks/%2e%2e/secret/config.json')).toBeNull();

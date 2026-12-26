@@ -37,6 +37,7 @@ export interface ResolvedDevProjectFile {
 export async function resolveDevProjectFile(
   repoRoot: string,
   rawPathname: string,
+  manifestRoot = repoRoot,
 ): Promise<ResolvedDevProjectFile | null> {
   let pathname: string;
   try {
@@ -56,7 +57,8 @@ export async function resolveDevProjectFile(
 
   let realRepoRoot: string;
   try {
-    realRepoRoot = await realpath(repoRoot);
+    const generated = pathname === "/interface.json" || pathname.startsWith("/tasks/") || pathname.startsWith("/options/");
+    realRepoRoot = await realpath(generated ? manifestRoot : repoRoot);
   } catch {
     return null;
   }
@@ -116,7 +118,7 @@ export async function resolveDevProjectFile(
   return { filePath: realCandidate, contentType };
 }
 
-export function devProjectFiles(repoRoot: string): Plugin {
+export function devProjectFiles(repoRoot: string, manifestRoot = repoRoot): Plugin {
   return {
     name: "dev-project-files",
     apply: "serve",
@@ -129,7 +131,7 @@ export function devProjectFiles(repoRoot: string): Plugin {
         } catch {
           return next();
         }
-        const resolved = await resolveDevProjectFile(repoRoot, rawPathname);
+        const resolved = await resolveDevProjectFile(repoRoot, rawPathname, manifestRoot);
         if (!resolved) return next();
         try {
           const bytes = await readFile(resolved.filePath);

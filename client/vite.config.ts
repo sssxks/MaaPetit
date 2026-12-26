@@ -8,7 +8,8 @@ import type { Plugin } from "vite";
 import { devProjectFiles } from "./devProjectFiles";
 
 // @ts-expect-error process is a nodejs global
-const host = process.env.TAURI_DEV_HOST;
+const { TAURI_DEV_HOST: host, VITE_MAAPETIT_NATIVE, MAAPETIT_DEV_HOME } = process.env;
+const manifestRoot = VITE_MAAPETIT_NATIVE === "1" ? MAAPETIT_DEV_HOME : undefined;
 
 const pkg = JSON.parse(
   readFileSync(new URL("./package.json", import.meta.url), "utf-8")
@@ -58,7 +59,7 @@ function checkNativeIslands(): Plugin {
 }
 
 export default defineConfig(async () => ({
-  plugins: [checkNativeIslands(), devProjectFiles(path.resolve(__dirname, "..")), aggregatorLocalIcons(), react(), tailwindcss()],
+  plugins: [checkNativeIslands(), devProjectFiles(path.resolve(__dirname, ".."), manifestRoot), aggregatorLocalIcons(), react(), tailwindcss()],
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),
