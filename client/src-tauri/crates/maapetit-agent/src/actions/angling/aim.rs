@@ -1,10 +1,14 @@
 //! Keep the cast tied to the confirmed fish as the camera changes on press.
-use super::vision;
+mod track;
+
+use petit_game::AimCamera;
 use petit_hud::{Fish, ReticleCandidate, ReticleState};
+use track::Track;
 
 #[derive(Default)]
 pub(super) struct Aim {
-    target: [f32; 2],
+    target: Track,
+    camera: AimCamera,
     axes: [Axis; 2],
     calibrated: bool,
 }
@@ -51,36 +55,36 @@ impl Axis {
 }
 
 impl Aim {
-    pub fn lock(&mut self, [x, y]: [f32; 2]) {
-        self.target = [x * 1280., y * 720.];
+    pub fn lock(&mut self, [x, y]: [f32; 2], gold: bool) {
+        self.camera.reset();
+        self.target
+            .lock([f64::from(x) * 1280., f64::from(y) * 720.], gold);
         for axis in &mut self.axes {
             axis.previous = None;
         }
     }
 
-    pub fn follow(&mut self, shadows: &[Fish], gold_only: bool) -> bool {
-        let [x, y] = self.target;
-        let nearest = shadows
-            .iter()
-            .filter(|fish| !gold_only || fish.gold)
-            .map(vision::point)
-            .map(|[u, v, _]| ((u - x).hypot(v - y), [u, v]))
-            .filter(|(distance, _)| *distance <= 145.)
-            .min_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some((_, point)) = nearest {
-            self.target = point;
-            true
-        } else {
-            false
-        }
+    pub fn follow(
+        &mut self,
+        now: f64,
+        shadows: &[Fish],
+        gold_only: bool,
+        held_view: Option<&[u8]>,
+    ) -> bool {
+        let Some(pixels) = held_view else {
+            return self.target.ready(shadows);
+        };
+        self.camera.observe(pixels);
+        self.target
+            .follow(now, shadows, gold_only, self.camera.consume_fish_shift())
     }
 
     /// No movement is requested without a current ring. A red (invalid)
     /// ring must not be interpreted as a successful cast even at zero error.
     pub fn guide(&mut self, ring: ReticleCandidate, visible: bool) -> (bool, [i32; 2]) {
-        let [x, y] = self.target;
+        let [x, y] = self.target.point;
         let (u, v) = (f64::from(ring.cx), f64::from(ring.cy));
-        let (dx, dy) = (f64::from(x) - u, f64::from(y) - v);
+        let (dx, dy) = (x - u, y - v);
         let distance = dx.hypot(dy);
         if ring.state == ReticleState::Hit && distance <= 90. {
             return (true, [0; 2]);
@@ -122,7 +126,7 @@ mod tests {
     #[test]
     fn follow_ring_with_bounded_steps_and_reject_unrelated_hits() {
         let mut aim = Aim::default();
-        aim.lock([0.5, 0.5]);
+        aim.lock([0.5, 0.5], false);
         let ring = |cx, cy, state| ReticleCandidate {
             cx,
             cy,
@@ -162,7 +166,7 @@ mod tests {
                 calibrated,
                 ..Aim::default()
             };
-            aim.lock([0.5, 0.5]);
+            aim.lock([0.5, 0.5], false);
             let ring = ReticleCandidate {
                 cx: 640 - dx,
                 cy: 360,
@@ -176,7 +180,7 @@ mod tests {
     #[test]
     fn dry_land_recovery_uses_both_axes_and_keeps_small_corrections() {
         let mut aim = Aim::default();
-        aim.lock([0.5, 0.5]);
+        aim.lock([0.5, 0.5], false);
         let red = |cx, cy| ReticleCandidate {
             cx,
             cy,
@@ -186,7 +190,7 @@ mod tests {
         assert_eq!(aim.guide(red(342, 170), true), (false, [360, 250]));
         assert_eq!(aim.guide(red(454, 248), true), (false, [460, 250]));
         let mut fine = Aim::default();
-        fine.lock([0.5, 0.5]);
+        fine.lock([0.5, 0.5], false);
         assert_eq!(fine.guide(red(636, 360), true), (false, [10, 0]));
     }
 }

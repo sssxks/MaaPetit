@@ -101,6 +101,7 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
             if (frame.width(), frame.height()) != (1280, 720) {
                 return Err("钓鱼需要 1280×720 的识别画面。");
             }
+            let observed_at = start.elapsed().as_secs_f64();
             let pixels = frame.bgr();
             if matches!(phase, Request::Scan | Request::Evidence) && Instant::now() >= next_alert {
                 alert::check(&frame)?;
@@ -109,6 +110,7 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
             let now = || start.elapsed().as_millis() as u64;
             let ready = || tab(&frame) && rod.matches(pixels, 1104, 108);
             let mut movement = [0, 0];
+            let mut gold = false;
             let mut sample = CastObservation::default();
             let red_pauses = run.red_pauses().unwrap_or_default();
             let command = match phase {
@@ -137,8 +139,12 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
                         (scan.shore, pier) = view.boundaries();
                         scan.stalled = walker.stalled(&frame);
                         if !options.patrol_only {
-                            scan.target =
-                                target(&run, &view, options.gold_only, options.gold_priority);
+                            if let Some((point, grade)) =
+                                target(&run, &view, options.gold_only, options.gold_priority)
+                            {
+                                scan.target = Some(point);
+                                gold = grade;
+                            }
                         }
                     }
                     run.scan_with_pier(now(), scan, pier)
@@ -146,7 +152,12 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
                 Request::Aim => {
                     sample.ready = mouse.held() || ready();
                     let (shadows, ring) = models.aim(&frame, mouse.held())?;
-                    sample.fish = aim.follow(&shadows, options.gold_only);
+                    sample.fish = aim.follow(
+                        observed_at,
+                        &shadows,
+                        options.gold_only,
+                        mouse.held().then_some(pixels),
+                    );
                     if options.avoid_competition
                         && competition::occupied(
                             session,
@@ -222,7 +233,7 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
                 }
                 Command::Turn(angle) => walker.turn(session, angle)?,
                 Command::Face(point) => {
-                    aim.lock(point);
+                    aim.lock(point, gold);
                     wait(session, 100)?;
                 }
                 Command::Aim => {
@@ -300,7 +311,12 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
     })
 }
 
-fn target(run: &Run, view: &vision::Scan, gold_only: bool, priority: bool) -> Option<[f32; 2]> {
+fn target(
+    run: &Run,
+    view: &vision::Scan,
+    gold_only: bool,
+    priority: bool,
+) -> Option<([f32; 2], bool)> {
     let mut candidates: Vec<_> = view
         .fish
         .iter()
@@ -312,11 +328,11 @@ fn target(run: &Run, view: &vision::Scan, gold_only: bool, priority: bool) -> Op
             .cmp(&(priority && a.gold))
             .then_with(|| left[2].total_cmp(&right[2]))
     });
-    run.select_target(
-        candidates
-            .into_iter()
-            .map(|(_, [x, y, _])| [x / 1280., y / 720.]),
-    )
+    run.sightings()?
+        .select(candidates.into_iter().map(|(fish, [x, y, _])| {
+            let point = [x / 1280., y / 720.];
+            ((point, fish.gold), point)
+        }))
 }
 
 /// Bring the ring back over dry land before letting go. An uncertain

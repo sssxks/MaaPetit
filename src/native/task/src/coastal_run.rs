@@ -313,7 +313,8 @@ impl Run {
         }
     }
 
-    fn sightings(&self) -> Option<&TargetLock> {
+    /// Select with adapter metadata (for example, a gold border) intact.
+    pub fn sightings(&self) -> Option<&TargetLock> {
         match &self.phase {
             Phase::Reacquire { lock, .. } => Some(lock),
             Phase::Searching | Phase::AfterLanding { .. } => {

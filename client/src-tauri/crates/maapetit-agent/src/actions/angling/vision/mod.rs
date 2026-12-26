@@ -28,8 +28,7 @@ pub(in crate::actions::angling) struct Scan {
 }
 
 pub(in crate::actions::angling) fn point(fish: &Fish) -> [f32; 3] {
-    let [x, y, w, h] = fish.bounds.map(f32::round_ties_even);
-    let (x, y) = (x + w.max(1.) / 2., y + h.max(1.) / 2.);
+    let [x, y] = fish.center().map(|v| v as f32);
     [x, y, (x - 640.).hypot(y - 420.)]
 }
 

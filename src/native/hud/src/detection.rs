@@ -12,7 +12,8 @@ pub struct Fish {
 }
 
 impl Fish {
-    fn center(self) -> [f64; 2] {
+    /// The detector rounds the four bounds before computing the center.
+    pub fn center(self) -> [f64; 2] {
         let [x, y, w, h] = self.bounds.map(|v| f64::from(v).round_ties_even());
         [x + w.max(1.) / 2., y + h.max(1.) / 2.]
     }
