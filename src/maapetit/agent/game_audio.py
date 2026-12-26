@@ -2,7 +2,7 @@
 
 `GameAudioCapture` records what the game plays through WASAPI loopback and hands out
 mono 48 kHz blocks of 20 ms. The agent ships no audio package, so WASAPI is called
-through `ctypes`; the only dependency is NumPy.
+through `ctypes`; petit-audio converts the packets and tracks the stream clock.
 
 Sources
 -------
@@ -82,6 +82,8 @@ from typing import Literal, NamedTuple
 import numpy as np
 from numpy.typing import NDArray
 
+from maapetit import _native
+
 _LOG = logging.getLogger(__name__)
 
 SAMPLE_RATE = 48_000
@@ -106,27 +108,6 @@ _ACTIVATE_TIMEOUT = 2.0
 _POLL_SEC = 0.05
 # How long `stop()` waits for the thread to release the device.
 _STOP_TIMEOUT = 2.0
-# A packet waits at most the 200 ms buffer before it is read. Further than this from the
-# read time a stamp is not believed on its own, and a packet without a stamp must follow
-# a pause. Stamps may also lie ahead of the read time: where they sit differs by 10 ms
-# and more between endpoints. (Chromium's WASAPI capture allows the same 500 ms.)
-_READ_LIMIT = 0.5
-# Clock fit: a QPC observation within _JITTER_LIMIT of the running clock refines it by
-# _SMOOTHING of its error. A packet more than _IDLE_GAP late starts a new run (the
-# source delivered nothing in between). Smaller errors may be jitter. They count as a
-# lasting step once _STEP_RUN stamps in a row agree within _STEP_SPREAD or, with noisy
-# stamps, _OUTLIER_RUN of them agree within _JITTER_LIMIT: see `_Timeline._follow`.
-_JITTER_LIMIT = 0.002
-_SMOOTHING = 0.05
-_IDLE_GAP = 0.03
-_STEP_RUN = 3
-_STEP_SPREAD = 0.0002
-_OUTLIER_RUN = 25
-# The usual read delay is a running minimum that rises by at most this much per packet.
-_DELAY_RISE = 0.0001
-# Anti-alias low-pass in front of the decimating resampler (device rates above 48 kHz).
-_LOWPASS_HZ = 20_000.0
-_LOWPASS_TRANSITION_HZ = 8_000.0
 
 # ------------------------------------------------------------------ public types
 
@@ -166,266 +147,38 @@ class _Packet(NamedTuple):
 
 
 def _to_mono(raw: bytes, frames: int, fmt: MixFormat) -> Samples:
-    """Interleaved PCM or float frames -> mono float64 in [-1, 1] (channel mean)."""
-    ch = max(1, fmt.channels)
-    count = frames * ch
-    if fmt.is_float and fmt.bits == 32:
-        data = np.frombuffer(raw, dtype=np.float32, count=count).astype(np.float64)
-    elif fmt.is_float and fmt.bits == 64:
-        data = np.frombuffer(raw, dtype=np.float64, count=count).astype(np.float64)
-    elif fmt.is_float:
-        raise OSError(f"unsupported float sample size {fmt.bits}")
-    elif fmt.bits == 16:
-        data = np.frombuffer(raw, dtype=np.int16, count=count).astype(np.float64) / 32768.0
-    elif fmt.bits == 24:
-        b = np.frombuffer(raw, dtype=np.uint8, count=count * 3).reshape(-1, 3).astype(np.int32)
-        v = b[:, 0] | (b[:, 1] << 8) | (b[:, 2] << 16)
-        v = np.where(v >= 1 << 23, v - (1 << 24), v)
-        data = v.astype(np.float64) / float(1 << 23)
-    elif fmt.bits == 32:
-        data = np.frombuffer(raw, dtype=np.int32, count=count).astype(np.float64) / 2147483648.0
-    else:
-        raise OSError(f"unsupported PCM sample size {fmt.bits}")
-    if ch == 1:
-        return data
-    return np.asarray(data.reshape(frames, ch).mean(axis=1), dtype=np.float64)
-
-
-@cache
-def _lowpass_taps(rate: int) -> Samples:
-    """Blackman windowed-sinc low-pass at 20 kHz (about 8 kHz wide) for ``rate``."""
-    cutoff = _LOWPASS_HZ / rate
-    n = int(math.ceil(5.5 * rate / _LOWPASS_TRANSITION_HZ)) | 1
-    m = np.arange(n, dtype=np.float64) - (n - 1) / 2.0
-    taps = 2.0 * cutoff * np.sinc(2.0 * cutoff * m) * np.blackman(n)
-    taps = np.asarray(taps / taps.sum(), dtype=np.float64)
-    taps.setflags(write=False)
-    return taps
+    data = _native.audio_mono(raw, frames, max(1, fmt.channels), fmt.bits, fmt.is_float)
+    return np.frombuffer(data, dtype=np.float64)
 
 
 class _Resampler:
-    """Stream mono audio from the device rate to `SAMPLE_RATE`.
-
-    48 kHz passes through untouched. Other rates use linear interpolation with a phase
-    that stays continuous across packets; above 48 kHz a low-pass runs first. Output
-    sample ``j`` since the last `reset` sits at input position ``j * step - delay``
-    frames after the first input frame.
-    """
-
     def __init__(self, rate: int) -> None:
-        if rate <= 0:
-            raise ValueError(f"invalid sample rate {rate}")
+        self._inner = _native.AudioResampler(rate)
         self.rate = rate
-        self.step = rate / SAMPLE_RATE
-        self._taps = _lowpass_taps(rate) if rate > SAMPLE_RATE else None
-        self.delay = (len(self._taps) - 1) / 2.0 if self._taps is not None else 0.0
-        self._history: Samples = np.empty(0, dtype=np.float64)
-        self._last = 0.0
-        self._phase = 0.0
-        self.reset()
+        self.step = self._inner.step
+        self.delay = self._inner.delay
 
     def reset(self) -> None:
-        if self._taps is not None:
-            self._history = np.zeros(len(self._taps) - 1, dtype=np.float64)
-        self._last = 0.0
-        # Position of the next output sample relative to the next packet's first
-        # (filtered) frame; negative values fall between the previous packet's last
-        # frame and it. Zero at a reset: the first output is the first input frame.
-        self._phase = 0.0
+        self._inner.reset()
 
     def process(self, x: Samples) -> Samples:
         if self.rate == SAMPLE_RATE or x.size == 0:
             return x
-        y = x
-        if self._taps is not None:
-            ext = np.concatenate((self._history, x))
-            y = np.asarray(np.convolve(ext, self._taps, mode="valid"), dtype=np.float64)
-            self._history = ext[len(ext) - (len(self._taps) - 1):]
-        n = len(y)
-        phase = self._phase
-        if phase > n - 1:
-            self._phase = phase - n
-            self._last = float(y[-1])
-            return np.empty(0, dtype=np.float64)
-        count = int(math.floor((n - 1 - phase) / self.step)) + 1
-        pos = phase + np.arange(count, dtype=np.float64) * self.step
-        # cat[i] holds input position i - 1: the previous packet's last frame first.
-        cat = np.concatenate(([self._last], y))
-        u = pos + 1.0
-        idx = np.clip(np.floor(u).astype(np.int64), 0, n - 1)
-        frac = u - idx
-        out = cat[idx] * (1.0 - frac) + cat[idx + 1] * frac
-        self._phase = float(pos[-1] + self.step - n)
-        self._last = float(y[-1])
-        return np.asarray(out, dtype=np.float64)
-
-
-# ------------------------------------------------------------------ timeline
+        return np.frombuffer(self._inner.process(x), dtype=np.float64)
 
 
 class _Timeline:
-    """Cut the converted stream into blocks and give each block its time and position.
-
-    Packet QPC positions refer to input frames, so the clock runs on the input side:
-    ``_base`` is the smoothed `perf_counter` time of the current run's first input
-    frame and input frame ``k`` of the run plays at ``_base + k / rate``. Output sample
-    ``j`` of the run maps to input position ``j * step - delay``, which makes a block's
-    time ``_base + (j - delay / step) / SAMPLE_RATE``.
-
-    A run whose first packet has no stamp starts on that packet's read time
-    (``_trusted`` is False) until a stamp replaces the guess. Whenever the clock is moved
-    like this, positions already given out stay as they are; ``_ahead`` remembers how far
-    they lead the corrected clock, and the next gap makes up for it, so such errors never
-    add up.
-    """
-
     def __init__(self) -> None:
-        self._resampler: _Resampler | None = None
-        self._pending: Samples = np.empty(0, dtype=np.float64)
-        self._base = 0.0
-        self._trusted = False
-        self._delay = 0.0  # how long after its time on the clock a packet is usually read
-        self._frames = 0
-        self._emitted = 0
-        self._run_position = 0
-        self._ahead = 0.0  # seconds
-        self._restart = True
-        self._mark_gap = True
-        self._outliers: list[float] = []
-        self._last_t: float | None = None  # time of the last emitted block
-        self._end_position = 0  # stream position right after the last emitted block
-        self._end_t = 0.0  # the time that position stands for
+        self._inner = _native.AudioTimeline()
 
     def begin_stream(self, rate: int) -> None:
-        """A (re)opened source: its first packet starts a new run."""
-        if self._resampler is None or self._resampler.rate != rate:
-            self._resampler = _Resampler(rate)
-        self._restart = True
+        self._inner.begin_stream(rate)
 
     def push(self, mono: Samples, qpc: float | None, discontinuity: bool,
              received: float) -> list[tuple[float, int, Samples, bool]]:
-        """Add one packet; returns the completed ``(t, position, samples, gap)`` blocks."""
-        rs = self._resampler
-        if rs is None:
-            raise RuntimeError("begin_stream() must come first")
-        expected = self._base + self._frames / rs.rate  # when this packet's first frame is due
-        late = received - expected
-        if qpc is not None and abs(received - qpc) > _READ_LIMIT and not (
-                self._trusted and abs(qpc - expected) <= _IDLE_GAP):
-            # Far from the read time, and not the backlog of a stalled reader either.
-            qpc = None
-        start = self._restart
-        if discontinuity and not start and not (
-                self._trusted and qpc is not None and abs(qpc - expected) <= _JITTER_LIMIT):
-            # The flag is only a hint (some drivers set it on every packet): a stamp that
-            # is on time proves that nothing is missing. Otherwise a new run starts, or,
-            # while no block of this run is out yet, the run moves to fit this packet.
-            start = self._emitted > 0
-            self._trusted = False
-        if start:
-            pass
-        elif qpc is None:
-            start = late > _READ_LIMIT
-        elif self._trusted:
-            start = self._follow(qpc - expected, late)
-        else:
-            # The guess is late by the read delay, or early if stamps lead the read time.
-            # Only a pause makes both the stamp and the read time late.
-            start = min(qpc - expected, late) > _IDLE_GAP
-            if not start:
-                self._move_clock(qpc - expected)
-        if start:
-            self._start_run(qpc, received)
-        self._frames += mono.size
-        self._pending = np.concatenate((self._pending, rs.process(mono)))
-        return self._drain()
-
-    def _follow(self, err: float, late: float) -> bool:
-        """Follow a stamp that is ``err`` s late, on a packet read ``late`` s after it was due.
-
-        ``True`` means that audio is missing before this packet.
-        """
-        if err > _IDLE_GAP:
-            return True
-        if abs(err) <= _JITTER_LIMIT:
-            self._base += _SMOOTHING * err
-            self._delay = min(late, self._delay + _DELAY_RISE)
-            self._outliers.clear()
-            return False
-        self._outliers.append(err)
-        if max(self._outliers) - min(self._outliers) > 2.0 * _JITTER_LIMIT:
-            self._outliers = [err]
-        step = self._outliers[-_STEP_RUN:]
-        if len(step) < _STEP_RUN or max(step) - min(step) > _STEP_SPREAD:
-            if len(self._outliers) < _OUTLIER_RUN:
-                return False  # this may still be jitter
-            step = self._outliers
-        # A lasting step. If the packets come later as well, the source paused for a
-        # moment (process loopback does when the target's first stream starts or its last
-        # one ends). Otherwise only the stamps have changed and nothing is missing.
-        if late - self._delay > err / 2.0 > 0.0:
-            return True
-        self._move_clock(sum(step) / len(step))
-        return False
-
-    def _move_clock(self, by: float) -> None:
-        """Move the run by ``by`` s: onto its first real stamp, or after a lasting step."""
-        self._base += by
-        self._delay -= by
-        self._trusted = True
-        self._outliers.clear()
-        if self._emitted:
-            self._ahead -= by
-        else:
-            self._place_run()
-
-    def _start_run(self, qpc: float | None, received: float) -> None:
-        rs = self._resampler
-        assert rs is not None
-        rs.reset()
-        self._base = qpc if qpc is not None else received
-        self._trusted = qpc is not None
-        self._delay = received - self._base
-        self._frames = 0
-        self._emitted = 0
-        self._pending = np.empty(0, dtype=np.float64)  # a partial block of the old run is dropped
-        self._outliers.clear()
-        self._restart = False
-        self._mark_gap = True
-        self._place_run()
-
-    def _place_run(self) -> None:
-        """Place the run's first block: the position moves on by the missing time, never back."""
-        rs = self._resampler
-        assert rs is not None
-        if self._last_t is None:
-            return  # the first block is at position 0
-        # The first output sample sits delay / rate before the run's first input frame.
-        missing = self._base - rs.delay / rs.rate - self._end_t
-        self._run_position = self._end_position + max(0, int(round(missing * SAMPLE_RATE)))
-        self._ahead = max(0.0, -missing)
-
-    def _drain(self) -> list[tuple[float, int, Samples, bool]]:
-        rs = self._resampler
-        assert rs is not None
-        lead = rs.delay / rs.rate
-        out: list[tuple[float, int, Samples, bool]] = []
-        while self._pending.size >= BLOCK_SAMPLES:
-            samples = np.array(self._pending[:BLOCK_SAMPLES], dtype=np.float64)
-            self._pending = self._pending[BLOCK_SAMPLES:]
-            t = self._base + self._emitted / SAMPLE_RATE - lead
-            position = self._run_position + self._emitted
-            self._emitted += BLOCK_SAMPLES
-            self._end_position = position + BLOCK_SAMPLES
-            self._end_t = t + BLOCK_SEC + self._ahead
-            if self._last_t is not None and t <= self._last_t:
-                # Block times never go backwards. A clock correction larger than a
-                # block holds the times just above the last one until it catches up.
-                t = math.nextafter(self._last_t, math.inf)
-            self._last_t = t
-            out.append((t, position, samples, self._mark_gap))
-            self._mark_gap = False
-        return out
+        blocks = self._inner.push(mono, qpc, discontinuity, received)
+        return [(t, position, np.frombuffer(data, dtype=np.float64), gap)
+                for t, position, data, gap in blocks]
 
 
 # ------------------------------------------------------------------ COM plumbing
