@@ -75,7 +75,7 @@ impl Session<'_> {
                 };
                 let Some(press) = HeldMouse::down(button) else {
                     return false;
-                }
+                };
                 let held = wait(pulse, running);
                 return press.release() && held;
             }
@@ -209,8 +209,12 @@ impl HeldMouse {
     }
 
     pub(super) fn release(mut self) -> bool {
-        let Some(button) = self.0 else { return true; };
-        if !mouse(button, false) { return false; }
+        let Some(button) = self.0 else {
+            return true;
+        };
+        if !mouse(button, false) {
+            return false;
+        }
         self.0 = None;
         true
     }
