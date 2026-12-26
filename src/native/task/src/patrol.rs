@@ -84,6 +84,7 @@ impl TargetLock {
 
 #[derive(Default)]
 pub struct Patrol {
+    circle: bool,
     reverse: bool,
     recovering: bool,
     misses: u8,
@@ -93,6 +94,13 @@ pub struct Patrol {
 }
 
 impl Patrol {
+    pub fn island() -> Self {
+        Self {
+            circle: true,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn sightings(&self) -> &TargetLock {
         &self.target
     }
@@ -156,11 +164,13 @@ impl Patrol {
         let pier_ahead = shore
             .pier_offset
             .is_some_and(|offset| offset.abs() < 0.05 || (offset > 0.) != self.reverse);
-        if stalled || pier_ahead {
+        if stalled || (!self.circle && pier_ahead) {
             if self.recovering {
                 return Blocked;
             }
-            self.reverse = !self.reverse;
+            if !self.circle {
+                self.reverse = !self.reverse;
+            }
             self.recovering = true;
         } else {
             self.recovering = false;
@@ -168,7 +178,7 @@ impl Patrol {
         self.leave_spot = false;
         let side = if self.reverse { -1. } else { 1. };
         // Move along the tangent with a bounded correction towards the water.
-        let correction = if self.recovering {
+        let correction = if self.recovering || (self.circle && pier_ahead) {
             -0.42
         } else {
             ((shore.distance - 0.15) * 4.).clamp(-0.48, 1.)
@@ -243,6 +253,19 @@ mod tests {
         assert!(matches!(p.next(true, coast(), fish, false), Walk { .. }));
         assert_eq!(p.next(true, coast(), fish, false), Observe);
         assert_eq!(p.next(false, coast(), fish, false), NotReady);
+    }
+
+    #[test]
+    fn circle_steers_inland_without_reversing_and_stops_on_repeated_stall() {
+        let mut p = Patrol::island();
+        let mut s = coast().unwrap();
+        s.pier_offset = Some(0.2);
+        for stalled in [false, false, true] {
+            assert!(
+                matches!(p.next(true, Some(s), None, stalled), Walk { direction:[x,y],.. } if x < 0. && y > 0.)
+            );
+        }
+        assert_eq!(p.next(true, Some(s), None, true), Blocked);
     }
 
     #[test]

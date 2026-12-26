@@ -139,19 +139,19 @@ enum Energy {
 
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct Report {
-    pub attempts: u8,
-    pub bites: u8,
+    pub attempts: u32,
+    pub bites: u32,
     pub catches: Vec<String>,
-    pub meal_requests: u8,
+    pub meal_requests: u32,
 }
 
 pub struct Run {
     report: Report,
     energy: Energy,
-    meals_left: u8,
-    max_casts: u8,
+    meals_left: Option<u8>,
+    max_casts: Option<u32>,
     mode: Mode,
-    deadline: u64,
+    deadline: Option<u64>,
     patrol: Patrol,
     target: Target,
     phase: Phase,
@@ -166,6 +166,16 @@ impl Run {
         Self::start(Mode::Patrol, now, limits)
     }
 
+    pub fn island() -> Self {
+        Self {
+            deadline: None,
+            max_casts: None,
+            meals_left: None,
+            patrol: Patrol::island(),
+            ..Self::new(Mode::Patrol, 0)
+        }
+    }
+
     pub fn survey(now: u64, seconds: u32) -> Option<Self> {
         let limits = PatrolLimits::new(None, Some(seconds))?;
         Some(Self::start(Mode::Survey, now, limits))
@@ -174,11 +184,11 @@ impl Run {
     fn start(mode: Mode, now: u64, limits: PatrolLimits) -> Self {
         Self {
             mode,
-            max_casts: limits.casts,
+            max_casts: Some(limits.casts.into()),
             energy: Energy::Normal,
-            meals_left: limits.meals,
+            meals_left: Some(limits.meals),
             report: Report::default(),
-            deadline: now.saturating_add(u64::from(limits.seconds) * 1000),
+            deadline: Some(now.saturating_add(u64::from(limits.seconds) * 1000)),
             patrol: Patrol::default(),
             target: Target::new(false, Reporting::Summary),
             phase: match mode {
@@ -248,7 +258,7 @@ impl Run {
         if !matches!(self.phase, Phase::Searching | Phase::Reacquire { .. }) {
             return None;
         }
-        if now >= self.deadline {
+        if self.deadline.is_some_and(|end| now >= end) {
             return Some(self.stop(End::Deadline));
         }
         // The shortcut may be hidden during the eating animation. Never
@@ -272,10 +282,12 @@ impl Run {
                 return Some(Command::Settle);
             }
             Energy::CheckEmpty if gear == Gear::Exhausted => {
-                if self.meals_left == 0 {
-                    return Some(self.stop(End::Exhausted));
+                if let Some(left) = &mut self.meals_left {
+                    if *left == 0 {
+                        return Some(self.stop(End::Exhausted));
+                    }
+                    *left -= 1;
                 }
-                self.meals_left -= 1;
                 self.report.meal_requests += 1;
                 self.energy = Energy::Recovering(now);
                 return Some(Command::Eat);
@@ -357,7 +369,7 @@ impl Run {
             return None;
         };
         // Finish a cast already in flight, but never start one past the deadline.
-        if matches!(cast, Cast::Idle) && now >= self.deadline {
+        if matches!(cast, Cast::Idle) && self.deadline.is_some_and(|end| now >= end) {
             return Some(self.stop(End::Deadline));
         }
         let waiting = matches!(cast, Cast::Waiting { .. });
@@ -432,10 +444,14 @@ impl Run {
     }
 
     fn resume(&mut self, now: u64) -> Command {
-        if self.mode == Mode::Single || self.report.attempts >= self.max_casts {
+        if self.mode == Mode::Single
+            || self
+                .max_casts
+                .is_some_and(|max| self.report.attempts >= max)
+        {
             return self.stop(End::Complete);
         }
-        if now >= self.deadline {
+        if self.deadline.is_some_and(|end| now >= end) {
             return self.stop(End::Deadline);
         }
         self.phase = Phase::Searching;
@@ -657,6 +673,20 @@ mod tests {
         assert_eq!(empty(&mut run, 6000), Some(Command::Stop));
         assert_eq!(run.report.meal_requests, 1);
         assert_eq!(run.summary().unwrap().0, End::Exhausted);
+
+        let mut run = Run::island();
+        for i in 0..10 {
+            let t = i * 20000;
+            assert_eq!(empty(&mut run, t), Some(Command::Settle));
+            assert_eq!(empty(&mut run, t + 400), Some(Command::Eat));
+            if i > 0 {
+                assert!(matches!(scan(&mut run, t + 3500), Command::Walk(..)));
+            }
+            face(&mut run, t + 4000);
+            hook(&mut run, t + 4100);
+            run.landed(t + 9000, None).unwrap();
+        }
+        assert_eq!(run.report.meal_requests, 10);
     }
 
     #[test]
@@ -704,6 +734,27 @@ mod tests {
         assert_eq!(reason, End::Interrupted);
         assert_eq!((report.attempts, report.bites), (1, 1));
         assert_eq!(report.catches, ["红衫鱼"]);
+    }
+
+    #[test]
+    fn island_keeps_scanning_across_long_sessions() {
+        let mut run = Run::island();
+        for i in 0..300 {
+            let t = i * 60000;
+            if i > 0 {
+                assert!(matches!(scan(&mut run, t), Command::Walk(..)));
+            }
+            face(&mut run, t + 1);
+            hook(&mut run, t + 3);
+            run.landed(t + 5000, Some("银鲳".into())).unwrap();
+        }
+        assert_eq!(run.request(), Request::Scan);
+        run.interrupt();
+        let (_, report) = run.summary().unwrap();
+        assert_eq!(
+            (report.attempts, report.bites, report.catches.len()),
+            (300, 300, 300)
+        );
     }
 
     #[test]
