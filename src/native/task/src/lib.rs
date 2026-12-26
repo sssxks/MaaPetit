@@ -5,6 +5,7 @@ pub mod creature;
 mod dishes;
 mod fishing;
 mod flower;
+pub mod harvest;
 mod patrol;
 mod placement;
 mod recast;

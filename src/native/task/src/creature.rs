@@ -69,7 +69,7 @@ fn tier(rank: u8) -> Rarity {
 }
 
 // Only translate glyphs here. Regional UI terms can change a species name.
-fn simplify(text: &str) -> Cow<'_, str> {
+pub(crate) fn simplify(text: &str) -> Cow<'_, str> {
     static CHARS: LazyLock<HashMap<char, char>> = LazyLock::new(|| {
         let terms: serde_json::Value =
             serde_json::from_str(include_str!("../../../maapetit/agent/ocr_terms.json"))
