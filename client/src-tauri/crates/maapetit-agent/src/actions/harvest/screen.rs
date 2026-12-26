@@ -19,33 +19,15 @@ fn white(p: [u8; 3]) -> bool {
     value(p) > 205 && neutral(p, 55)
 }
 
-#[derive(Default)]
-pub(super) struct Signature(Vec<u64>);
-impl Signature {
-    pub(super) fn same(&self, previous: &Self) -> bool {
-        if self.0.len() != previous.0.len() {
-            return false;
-        }
-        let mut union = 0;
-        let mut difference = 0;
-        for (a, b) in self.0.iter().zip(&previous.0) {
-            union += (a | b).count_ones();
-            difference += (a ^ b).count_ones();
-        }
-        union >= 12 && difference <= 8.max(union / 10)
-    }
-    fn read(pixels: &Pixels, [x, y, w, h]: [i32; 4], stroke: fn([u8; 3]) -> bool) -> Self {
-        let mut words = vec![0; ((w * h) as usize).div_ceil(256)];
-        let points = (y..y + h).step_by(2).flat_map(|row| {
-            (x..x + w)
-                .step_by(2)
-                .map(move |col| (row * 1280 + col) as usize)
-        });
-        for (i, p) in points.enumerate() {
-            words[i / 64] |= u64::from(stroke(pixels[p])) << (i % 64);
-        }
-        Self(words)
-    }
+pub(super) use petit_task::harvest::state::Signature;
+
+fn signature(pixels: &Pixels, [x, y, w, h]: [i32; 4], stroke: fn([u8; 3]) -> bool) -> Signature {
+    let points = (y..y + h).step_by(2).flat_map(|row| {
+        (x..x + w)
+            .step_by(2)
+            .map(move |col| stroke(pixels[row as usize * WIDTH + col as usize]))
+    });
+    Signature::pack([(h as usize).div_ceil(2), (w as usize).div_ceil(2)], points)
 }
 
 pub(super) fn bubble(pixels: &Pixels) -> Option<Signature> {
@@ -62,8 +44,8 @@ pub(super) fn bubble(pixels: &Pixels) -> Option<Signature> {
     if cream * 100 < 62 * 132 * 32 {
         return None;
     }
-    let signature = Signature::read(pixels, DIALOGUE, |p| value(p) < 175);
-    let ink = signature.0.iter().map(|w| w.count_ones()).sum::<u32>();
+    let signature = signature(pixels, DIALOGUE, |p| value(p) < 175);
+    let ink = signature.ink();
     (ink >= 50).then_some(signature)
 }
 
@@ -169,7 +151,7 @@ impl Toast {
             return None;
         }
         let flags = [355, 411].map(|y| (friend(pixels, y), rarity(pixels, y)));
-        let signature = Signature::read(pixels, [64, 326, 320, 128], white);
+        let signature = signature(pixels, [64, 326, 320, 128], white);
         Some(Self { signature, flags })
     }
     pub(super) fn same(&self, other: &Self) -> bool {

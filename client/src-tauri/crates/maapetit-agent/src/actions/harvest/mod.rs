@@ -6,6 +6,7 @@ mod tests;
 
 use super::vision::{Frame, TextHit};
 use maapetit_account::{Catch, CatchKind, Rarity};
+use petit_task::harvest::state::{Marks, Stack, RECENT, REEMIT, RESET};
 use screen::{Row, Signature, Toast};
 use std::time::{Duration, Instant};
 
@@ -21,7 +22,7 @@ pub(super) struct Watcher {
     next: Option<Instant>,
     absent: Option<Instant>,
     toast: Option<Toast>,
-    stack: [Option<Row>; 2],
+    stack: Stack,
     recent: Vec<(Instant, Event)>,
     dialogue: Option<Signature>,
     visible: Option<Event>,
@@ -32,9 +33,7 @@ impl Watcher {
     /// still visible. No OCR or event emission during the bite wait.
     pub(super) fn between_casts(&mut self, bgr: &[u8]) {
         if bgr.len() == 1280 * 720 * 3
-            && (self.toast.is_some()
-                || self.visible.is_some()
-                || self.stack.iter().any(Option::is_some))
+            && (self.toast.is_some() || self.visible.is_some() || !self.stack.is_empty())
             && Toast::detect(bgr.as_chunks::<3>().0).is_none()
         {
             *self = Self::default();
@@ -60,7 +59,7 @@ impl Watcher {
         }
         self.next = Some(now + Duration::from_millis(180));
         self.recent
-            .retain(|(at, _)| now.saturating_duration_since(*at) <= Duration::from_secs(6));
+            .retain(|(at, _)| now.saturating_duration_since(*at) <= RECENT);
         let pixels = bgr.as_chunks::<3>().0;
         let mut events = Vec::new();
         if let Some(toast) = Toast::detect(pixels) {
@@ -77,8 +76,8 @@ impl Watcher {
             }
         } else {
             self.toast = None;
-            if now - *self.absent.get_or_insert(now) >= Duration::from_millis(350) {
-                self.stack = [None, None];
+            if now - *self.absent.get_or_insert(now) >= RESET {
+                self.stack.clear();
             }
         }
         if let Some(signature) = dialogue.then(|| screen::bubble(pixels)).flatten() {
@@ -107,21 +106,16 @@ impl Watcher {
     fn accept(&mut self, rows: [Option<Row>; 2], now: Instant, events: &mut Vec<Event>) {
         // A second copy at the bottom of a two-row stack is a new catch,
         // while an item sliding from bottom to top remains the same catch.
-        let mut used = [false; 2];
         for (slot, row) in rows.iter().enumerate() {
             let Some(row) = row else { continue };
             let Some(event) = &row.event else { continue };
-            let matched = self.stack.iter().enumerate().position(|(i, old)| {
-                !used[i] && old.as_ref().is_some_and(|old| old.key == row.key)
-            });
-            if let Some(index) = matched {
-                used[index] = true;
-                let switched =
-                    slot == 1 && self.stack[1].as_ref().is_some_and(|old| old.key != row.key);
+            if self.stack.consume(&row.key) {
+                let switched = slot == 1 && self.stack.switched(&row.key);
                 if !switched
-                    || self.recent.iter().any(|(t, e)| {
-                        e.catch.name == event.catch.name && now - *t < Duration::from_millis(450)
-                    })
+                    || self
+                        .recent
+                        .iter()
+                        .any(|(t, e)| e.catch.name == event.catch.name && now - *t < REEMIT)
                 {
                     continue;
                 }
@@ -129,7 +123,9 @@ impl Watcher {
             self.recent.push((now, event.clone()));
             events.push(event.clone());
         }
-        self.stack = rows;
+        let bottom = rows[1].as_ref().map(|r| r.key.clone()).unwrap_or_default();
+        self.stack
+            .replace(rows.iter().flatten().map(|r| r.key.as_str()), bottom);
     }
 
     fn annotate(&mut self, mut event: Event, now: Instant, events: &mut Vec<Event>) {
@@ -144,13 +140,20 @@ impl Watcher {
             .find(|(_, e)| e.kind == event.kind && e.catch.name == event.catch.name)
         {
             let old = &mut recent.catch;
-            event.catch.radiant &= !old.radiant;
-            event.catch.is_new &= !old.is_new;
-            if !(event.catch.radiant || event.catch.is_new) {
+            let mut marks = Marks {
+                radiant: old.radiant,
+                is_new: old.is_new,
+            };
+            let Some(extra) = marks.upgrade(Marks {
+                radiant: event.catch.radiant,
+                is_new: event.catch.is_new,
+            }) else {
                 return;
-            }
-            old.radiant |= event.catch.radiant;
-            old.is_new |= event.catch.is_new;
+            };
+            old.radiant = marks.radiant;
+            old.is_new = marks.is_new;
+            event.catch.radiant = extra.radiant;
+            event.catch.is_new = extra.is_new;
             event.upgrade = true;
         } else {
             self.recent.push((now, event.clone()));

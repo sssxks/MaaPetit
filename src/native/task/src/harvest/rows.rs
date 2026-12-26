@@ -28,7 +28,7 @@ impl Hit<'_> {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Slot {
     pub friend: bool,
     pub badge: Badge,

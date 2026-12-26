@@ -18,7 +18,7 @@ pub struct Observation<'a> {
     pub is_new: bool,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Badge {
     pub observed: Option<Rarity>,
     pub promote: Option<Rarity>,
@@ -381,3 +381,4 @@ impl<'a> Desktop<'a> {
 }
 mod rows;
 pub use rows::{Hit, Rows, Slot, desktop_dialogue, desktop_lines};
+pub mod state;
