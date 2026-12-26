@@ -346,7 +346,7 @@ public final class CoastalRun extends Instrumentation {
             int flags;
             CoastalModels.Detection scene;
             byte[] map = null;
-            boolean fast = false;
+            CoastalModels.Scan observation = null;
             long begin = SystemClock.elapsedRealtimeNanos();
             long hudDone = 0;
             if (scan != null) {
@@ -354,9 +354,8 @@ public final class CoastalRun extends Instrumentation {
                 // A scan without the gear selector only informs the task
                 // that the rod is unavailable (e.g. during landing).
                 if ((flags & CoastalCore.READY) != 0) {
-                    var observation = models.scan(scan.core(), mask, moving && !task.tracking());
+                    observation = models.scan(scan.core(), mask, moving && !task.tracking());
                     map = observation.mask();
-                    fast = observation.fast();
                     scene = observation.detection();
                 } else {
                     scene = null;
@@ -398,13 +397,25 @@ public final class CoastalRun extends Instrumentation {
                 }
                 if (timings) {
                     var t = scan.timing();
+                    // Fish detection and segmentation overlap. Attribute long frames
+                    // to their actual completion times relative to the same start.
+                    String stages = "";
+                    if (observation != null && end - begin >= 50_000_000L) {
+                        long submitted = observation.submittedAtNs();
+                        long fish = submitted + observation.detectNs();
+                        long shore = observation.segmentedAtNs();
+                        stages = " submitUs=" + (submitted - begin) / 1000
+                                + " fishEndUs=" + (fish - begin) / 1000
+                                + " shoreEndUs=" + (shore - begin) / 1000
+                                + " afterUs=" + (end - Math.max(fish, shore)) / 1000;
+                    }
                     report("captureMs=" + (scan.read()-t.start())/1_000_000 +
                             " processMs=" + (end-begin)/1_000_000 +
                             " resultMs=" + (end-t.start())/1_000_000 +
                             " deliveredMs=" + (end-t.delivered())/1_000_000 +
                             " queuedMs=" + (begin-scan.read())/1_000_000 +
-                            " prefetched=" + scan.prefetched() + " fast=" + fast +
-                            " tracking=" + task.tracking() + motion + (map == null ? " hudOnly=true" : ""));
+                            " prefetched=" + scan.prefetched() + " fast=" + (observation != null && observation.fast()) +
+                            " tracking=" + task.tracking() + motion + stages + (map == null ? " hudOnly=true" : ""));
                 }
             }
             long now = game.now();
