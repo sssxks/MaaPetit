@@ -1,6 +1,8 @@
 //! Desktop adapter for the shared patrol, cast, bite and tension state machines.
 mod aim;
 mod alert;
+mod competition;
+mod equip;
 mod options;
 mod vision;
 mod walk;
@@ -61,6 +63,9 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
     let mut models = vision::Vision::load()?;
     models.set_line_model(&options.line_model);
     let rod = Rod::load().ok_or("鱼竿模板加载失败。")?;
+    if !options.patrol_only {
+        equip::ensure(session, &rod)?;
+    }
     let mut exhausted = assist::exhaustion()?;
     let mut dialogue = LandingDialogue::new(session.context)?;
     let mut walker = walk::Walker::default();
@@ -142,10 +147,26 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
                 Request::Aim => {
                     sample.ready = mouse.held() || ready();
                     sample.fish = aim.follow(&models.fish(&frame)?, options.gold_only);
-                    if mouse.held() {
-                        if let Some(ring) = models.reticle(&frame)? {
-                            (sample.hit, movement) = aim.guide(ring, sample.fish);
+                    let ring = if mouse.held() {
+                        models.reticle(&frame)?
+                    } else {
+                        None
+                    };
+                    if options.avoid_competition
+                        && competition::occupied(
+                            session,
+                            &frame,
+                            mouse.held(),
+                            ring.map(|r| [r.cx, r.cy]),
+                        )?
+                    {
+                        if mouse.held() {
+                            retreat(session, &window, &mut models, &mut mouse)?;
                         }
+                        return Ok("此处已有其他玩家抛竿，已停止街市定点钓鱼。".into());
+                    }
+                    if let Some(ring) = ring {
+                        (sample.hit, movement) = aim.guide(ring, sample.fish);
                     }
                     mouse.advance(&mut run, now(), sample)
                 }
@@ -299,6 +320,32 @@ fn target(run: &Run, view: &vision::Scan, gold_only: bool, priority: bool) -> Op
             .into_iter()
             .map(|(_, [x, y, _])| [x / 1280., y / 720.]),
     )
+}
+
+/// Bring the ring back over dry land before letting go. An uncertain
+/// release must never authorize the next walk or another cast.
+fn retreat(
+    session: &Session<'_>,
+    window: &GameWindow,
+    models: &mut vision::Vision,
+    mouse: &mut Mouse,
+) -> Result {
+    for _ in 0..8 {
+        mouse.check(session, window)?;
+        let frame = session.capture().ok_or(INTERRUPTED)?;
+        if let Some(ring) = models.reticle(&frame)? {
+            if ring.state == petit_hud::ReticleState::Red {
+                return mouse.release();
+            }
+            let dx = ((640 - ring.cx) * 3).clamp(-320, 320);
+            let dy = ((480 - ring.cy) * 3).clamp(-210, 210);
+            if !session.turn(dx, dy) {
+                return Err(INTERRUPTED);
+            }
+        }
+        wait(session, 90)?;
+    }
+    Err("无法确认取消抛竿，请检查鱼竿状态。")
 }
 
 fn wait(session: &Session<'_>, ms: u64) -> Result {

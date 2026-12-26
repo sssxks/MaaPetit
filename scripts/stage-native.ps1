@@ -136,11 +136,12 @@ foreach ($file in $interface.import -like 'tasks/*') {
     $group = Get-Content -LiteralPath "$root/$file" -Raw | ConvertFrom-Json -AsHashtable
     if (!$group.task) { continue }
     if ($file -eq 'tasks/Fishing.json') {
+        $group.option.BazaarFishing_AvoidCompetition.description = '在当前钓点连续确认其他玩家的鱼漂或鱼线时，停止定点钓鱼。'
         # The pier shuttle uses the coastal action too, but requires its own route.
         $group.task = @($group.task | Where-Object entry -NE 'MaaPetit_PierBypassTest')
         foreach ($task in $group.task) {
             $task.option = @($task.option | Where-Object {
-                $_ -match '_(MaxCatches|CustomStop|NoCatchStop|TargetQuality|AutoEat|RecordHarvest|SprintMode|EnableSprint|LineModel)$'
+                $_ -match '_(MaxCatches|CustomStop|NoCatchStop|TargetQuality|AutoEat|RecordHarvest|SprintMode|EnableSprint|LineModel|AvoidCompetition)$'
             })
             $task.description = switch ($task.entry) {
                 'MaaPetit_CoastalFishing' { '请在海岸边装备鱼竿。沿岸巡逻，发现可达鱼影后自动抛竿、收线。' }
