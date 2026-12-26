@@ -1,0 +1,8 @@
+[package]
+name = "petit-audio"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+realfft = "3"

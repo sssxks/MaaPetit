@@ -9,6 +9,7 @@ name = "_native"
 crate-type = ["cdylib"]
 
 [dependencies]
+petit-audio.workspace = true
 petit-infer.workspace = true
 petit-game.workspace = true
 petit-task.workspace = true
