@@ -40,16 +40,17 @@ fn components(mask: &mut GrayImage, foreground: u8, min_size: usize) {
     }
 }
 
-pub(super) fn bazaar(bgra: &[u8]) -> Vec<u8> {
+pub(super) fn bazaar<const CHANNELS: usize>(view: &[u8]) -> Vec<u8> {
     // Each 320×192 model cell covers 15 reference pixels. Use the canal
     // and periwinkle deck bands, then remove small disconnected regions.
     let mut canal = GrayImage::new(320, 192);
     let mut deck = GrayImage::new(320, 192);
-    let pixels = bgra.as_chunks::<4>().0;
+    let pixels = view.as_chunks::<CHANNELS>().0;
     for y in 0..192 {
         let row = (2 * y + 1) * 720 / 384;
         for x in 0..320 {
-            let [b, g, r, _] = pixels[row * 1280 + 4 * x + 2].map(i32::from);
+            let pixel = pixels[row * 1280 + 4 * x + 2];
+            let [b, g, r] = [pixel[0], pixel[1], pixel[2]].map(i32::from);
             let [h, s, v] = hsv(r, g, b);
             let i = y * 320 + x;
             if row >= 72 && (92..=110).contains(&h) && s >= 190 && r <= 22 && v >= 48 {
@@ -146,7 +147,7 @@ mod tests {
         for y in 290..320 {
             image[y * 1280 + 515..y * 1280 + 565].fill([10; 4]);
         }
-        let mask = bazaar(image.as_flattened());
+        let mask = bazaar::<4>(image.as_flattened());
         assert_eq!(at(&mask, 540., 305.), 1);
         assert_eq!(at(&mask, 880., 305.), 2);
         assert_eq!(at(&mask, 100., 305.), 0);

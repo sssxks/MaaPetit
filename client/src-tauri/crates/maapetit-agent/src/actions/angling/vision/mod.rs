@@ -15,6 +15,9 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, &'static str>;
+pub(super) fn canal(bgr: &[u8]) -> Vec<u8> {
+    water::bazaar::<3>(bgr)
+}
 const FRAME_ERROR: &str = "钓鱼识别需要 1280×720 的画面。";
 const TEMPLATE_ERROR: &str = "无法读取抛竿准星模板。";
 
@@ -229,7 +232,7 @@ impl Vision {
                 };
                 model.inland(&self.view)?
             }
-            Scene::Bazaar => water::bazaar(&self.view),
+            Scene::Bazaar => water::bazaar::<4>(&self.view),
         };
         Ok(scan(self.shadows()?, mask, scene))
     }

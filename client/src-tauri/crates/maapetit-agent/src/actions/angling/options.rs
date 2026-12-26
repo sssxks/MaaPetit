@@ -18,6 +18,7 @@ pub(super) struct Options {
     pub gold_priority: bool,
     pub sprint: bool,
     pub line_model: String,
+    pub avoid_competition: bool,
     pub patrol_only: bool,
     target: u32,
     minutes: u32,
@@ -83,6 +84,7 @@ struct Parameters {
     always_sprint: bool,
     enable_sprint: Option<bool>,
     line_model: Option<String>,
+    avoid_competition: Option<bool>,
     patrol_only: bool,
     patrol_profile: Option<String>,
     max_catches: Option<Number>,
@@ -142,6 +144,7 @@ impl Options {
             gold_priority: matches!(p.target_quality, Quality::GoldPriority),
             sprint,
             line_model: p.line_model.unwrap_or_else(|| "v7".into()),
+            avoid_competition: node == BRIDGE && p.avoid_competition.unwrap_or(true),
             patrol_only,
             target,
             minutes,
@@ -194,6 +197,7 @@ mod tests {
             assert_eq!(p.timing.reel, Duration::from_secs(45));
             assert_eq!(p.sprint, sprint);
             assert_eq!(p.line_model, "v7");
+            assert_eq!(p.avoid_competition, node == BRIDGE);
             assert_eq!(p.patrol_only, node == PATROL);
             assert_eq!(p.auto_eat, node != PATROL);
             assert_eq!(p.record, node != PATROL);
