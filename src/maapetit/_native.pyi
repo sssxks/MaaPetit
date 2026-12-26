@@ -344,7 +344,7 @@ class AudioTimeline:
     def push(self, mono: object, qpc: float | None, discontinuity: bool,
              received: float) -> list[tuple[float, int, bytearray, bool]]: ...
 
-from maapetit.agent.flick_calibration import FlickObservation as _Observation, MotionContext as _Motion
+from maapetit.agent.flick_calibration import FlickObservation as _Observation, MotionContext as _Motion, FlickTrial as _Trial
 
 class PondResponse:
     @property
@@ -369,13 +369,16 @@ REST_SECONDS: tuple[_Vector, ...]
 def pond_remaining_fraction(ranges: tuple[_Vector, ...], elapsed: float, horizon: float) -> float: ...
 
 class _PondMotion:
+    def __init__(self, last: _Observation | None = ..., velocity: _Vector | None = ..., ahead: _Vector = ...,
+                 swimming_s: float = ..., resting_s: float = ..., device: PondResponse | None = ...,
+                 first_at: float | None = ..., first_feedback: float | None = ..., horizon: float = ...,
+                 pre_hold_velocity: _Vector | None = ...) -> None: ...
     def forecast_time(self, dt: float, speed: float, *, opening: bool) -> float: ...
     def carry(self, velocity: _Vector, swimming_s: float, dt: float, max_lead: float) -> None: ...
     def _track(self, obs: _Observation | None, shift: _Vector) -> tuple[_Vector, float, _Vector | None] | None: ...
-    def _advance(self, frozen: tuple[_FlickAxis, _FlickAxis], uncertain: tuple[bool, ...],
-                 size: _Vector, pending_at: float | None, origin: _Vector, current: _Vector,
-                 dt: float, min_speed: float, max_lead: float, patrol_velocity: _Vector | None,
-                 opening: bool) -> None: ...
+    def advance(self, trial: _Trial, origin: _Vector, current: _Vector, dt: float, *,
+                min_speed: float, max_lead: float, patrol_velocity: _Vector | None = ...,
+                opening: bool = ...) -> None: ...
 
 _FlickDetector = tuple[list[tuple[float, float, int]], _FlickAxis | None]
 _FlickSample = tuple[int, float, float, float, float, bool, float, float]

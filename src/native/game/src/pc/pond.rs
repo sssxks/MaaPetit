@@ -246,6 +246,6 @@ impl PondResponse {
 
 mod motion;
 pub use motion::{
-    POND_MAX_INTERVAL, POND_MAX_SPEED, PondFrame, PondMotion, PondStep, REST_SECONDS, SWIM_SECONDS,
-    remaining_fraction,
+    POND_MAX_INTERVAL, POND_MAX_SPEED, PondDisplacement, PondFrame, PondMotion, PondStep,
+    REST_SECONDS, SWIM_SECONDS, remaining_fraction,
 };

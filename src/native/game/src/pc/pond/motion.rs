@@ -84,6 +84,13 @@ pub struct PondStep {
     pub opening: bool,
 }
 
+/// A moving sample that passed the interval and speed gates.
+pub struct PondDisplacement {
+    step: PondStep,
+    old: Option<[f64; 2]>,
+    distance: f64,
+}
+
 impl PondMotion {
     pub fn forecast_time(
         &mut self,
@@ -168,20 +175,40 @@ impl PondMotion {
     }
 
     pub fn advance(&mut self, frame: &PondFrame<'_>, step: PondStep) -> Result<(), PondError> {
+        if let Some(movement) = self.measure(step, frame.min_speed, frame.device, frame.pending_at)
+        {
+            self.project(
+                movement,
+                frame.trial,
+                frame.size,
+                frame.max_lead,
+                frame.device,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Hosts can defer loading the calibration until a moving sample survives.
+    pub fn measure(
+        &mut self,
+        step: PondStep,
+        min_speed: f64,
+        device: Option<&PondResponse>,
+        pending_at: Option<f64>,
+    ) -> Option<PondDisplacement> {
         let PondStep {
             origin: [x0, y0],
             current: [x, y],
             dt,
-            patrol_velocity,
-            opening,
+            ..
         } = step;
         let old = self.velocity.take();
         self.ahead = [0.; 2];
         let (dx, dy) = (x - x0, y - y0);
         let mut limit = POND_MAX_INTERVAL;
-        if let Some(device) = frame.device
-            && frame.pending_at.is_some()
-            && frame.pending_at == self.first_at
+        if let Some(device) = device
+            && pending_at.is_some()
+            && pending_at == self.first_at
         {
             // The first push includes packet splitting and camera settling.
             limit = limit.max(2. * device.delay(POND_MAX_INTERVAL));
@@ -190,17 +217,44 @@ impl PondMotion {
         if !(0.04..=limit).contains(&dt) || distance > POND_MAX_SPEED * dt {
             self.swimming_s = 0.;
             self.resting_s = 0.;
-            return Ok(());
+            return None;
         }
-        if distance < frame.min_speed * dt {
+        if distance < min_speed * dt {
             self.resting_s += dt;
             self.swimming_s = 0.;
-            return Ok(());
+            return None;
         }
 
+        Some(PondDisplacement {
+            step,
+            old,
+            distance,
+        })
+    }
+
+    pub fn project(
+        &mut self,
+        movement: PondDisplacement,
+        trial: &FlickTrial,
+        size: [f64; 2],
+        max_lead: f64,
+        device: Option<&PondResponse>,
+    ) -> Result<(), PondError> {
+        let PondDisplacement {
+            step,
+            old,
+            distance,
+        } = movement;
+        let PondStep {
+            origin: [x0, y0],
+            current: [x, y],
+            dt,
+            patrol_velocity,
+            opening,
+        } = step;
+        let (dx, dy) = (x - x0, y - y0);
         // Undo the midpoint response in center-screen pixels.
-        let trial = frame.trial;
-        let [width, height] = frame.size;
+        let [width, height] = size;
         let [ax, ay] = &trial.frozen;
         let z = FlickTrial::plan_z(y0, y, nonzero(height)?);
         let use_y = trial.confidence(FlickDirection::Y, z) > 0;
@@ -239,7 +293,7 @@ impl PondMotion {
             dt
         };
         self.resting_s = 0.;
-        let horizon = fraction * self.forecast_time(frame.device, dt, distance / dt, opening)?;
+        let horizon = fraction * self.forecast_time(device, dt, distance / dt, opening)?;
         let mut ly = vy * horizon;
         if use_y {
             ly *= ay.predict(FlickTrial::plan_z(y, y + ly, height)).0 / nonzero(center)?;
@@ -252,7 +306,7 @@ impl PondMotion {
         let lx = (vx * horizon + coupling * (x / width - 0.5) * ly) / denom;
         let length = norm([lx, ly]);
         if length > 0. && length.is_finite() {
-            let scale = 1_f64.min(frame.max_lead / length);
+            let scale = 1_f64.min(max_lead / length);
             self.ahead = [lx * scale, ly * scale];
         }
         Ok(())

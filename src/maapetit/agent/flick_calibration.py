@@ -192,9 +192,9 @@ POND_MAX_INTERVAL = _native.POND_MAX_INTERVAL
 _remaining_fraction = _native.pond_remaining_fraction
 
 
-@dataclass
+@dataclass(init=False)
 class _PondFields:
-    # Keep the dataclass constructor, repr and replace(). Native descriptors
+    # Keep dataclass repr and replace(). Native descriptors
     # on PondMotion store these fields directly in the tracking state.
     last: FlickObservation | None = None
     velocity: XY | None = None
@@ -211,9 +211,6 @@ class _PondFields:
 class PondMotion(_native._PondMotion, _PondFields):
     """One aiming sequence. Track measured fish positions, never the commanded intercept."""
 
-    def __new__(cls, *args: object, **kwargs: object):
-        return super().__new__(cls)
-
     def observe(
         self, trial: FlickTrial, obs: FlickObservation | None, shift: XY, *, min_speed: float, max_lead: float,
     ) -> None:
@@ -225,15 +222,6 @@ class PondMotion(_native._PondMotion, _PondFields):
             origin, dt, initial_velocity = step
             self.advance(trial, origin, obs.fish_xy, dt, min_speed=min_speed, max_lead=max_lead,
                          patrol_velocity=initial_velocity)
-
-    def advance(
-        self, trial: FlickTrial, origin: XY, current: XY, dt: float, *,
-        min_speed: float, max_lead: float, patrol_velocity: XY | None = None, opening: bool = False,
-    ) -> None:
-        ax, ay = trial.frozen
-        self._advance((ax._state(), ay._state()), trial.uncertain, (trial.frame_w, trial.frame_h),
-                      trial.pending.before.captured_at if trial.pending else None,
-                      origin, current, dt, min_speed, max_lead, patrol_velocity, opening)
 
 
 @dataclass
@@ -249,6 +237,10 @@ class FlickTrial:
     frame_w: int = 1280
     z: float = 0.0
     pond_motion: PondMotion | None = None
+
+    def _pond_state(self) -> tuple[tuple[_native._FlickAxis, _native._FlickAxis], tuple[bool, ...], XY]:
+        ax, ay = self.frozen
+        return (ax._state(), ay._state()), self.uncertain, (self.frame_w, self.frame_h)
 
     def _samples(self) -> list[_native._WeightedSample | None]:
         return [s._state() if s is not None else None for s in self.best]

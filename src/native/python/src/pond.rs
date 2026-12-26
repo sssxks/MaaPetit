@@ -174,7 +174,7 @@ impl Response {
 
 use crate::flick::{Axis, Observation, axis};
 use petit_game::{
-    FlickTrial, POND_MAX_INTERVAL, POND_MAX_SPEED, PondFrame, PondMotion, PondStep, REST_SECONDS,
+    FlickTrial, POND_MAX_INTERVAL, POND_MAX_SPEED, PondMotion, PondStep, REST_SECONDS,
     SWIM_SECONDS, remaining_fraction,
 };
 
@@ -198,8 +198,40 @@ struct Motion {
 #[pymethods]
 impl Motion {
     #[new]
-    fn new() -> Self {
-        Self::default()
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature=(last=None, velocity=None, ahead=(0.,0.), swimming_s=0., resting_s=0., device=None,
+                       first_at=None, first_feedback=None, horizon=0., pre_hold_velocity=None))]
+    fn new(
+        py: Python<'_>,
+        last: Option<Py<PyAny>>,
+        velocity: Option<XY>,
+        ahead: XY,
+        swimming_s: f64,
+        resting_s: f64,
+        device: Option<Py<Response>>,
+        first_at: Option<f64>,
+        first_feedback: Option<f64>,
+        horizon: f64,
+        pre_hold_velocity: Option<XY>,
+    ) -> PyResult<Self> {
+        let inner = PondMotion {
+            last: None,
+            velocity: velocity.map(Into::into),
+            ahead: ahead.into(),
+            swimming_s,
+            resting_s,
+            first_at,
+            first_feedback,
+            horizon,
+            pre_hold_velocity: pre_hold_velocity.map(Into::into),
+        };
+        let mut motion = Self {
+            inner,
+            last: None,
+            device,
+        };
+        motion.set_last(py, last)?;
+        Ok(motion)
     }
 
     #[getter]
@@ -338,13 +370,11 @@ impl Motion {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn _advance(
+    #[pyo3(signature=(trial,origin,current,dt,*,min_speed,max_lead,patrol_velocity=None,opening=false))]
+    fn advance(
         &mut self,
         py: Python<'_>,
-        frozen: [Axis; 2],
-        uncertain: [bool; 2],
-        size: XY,
-        pending_at: Option<f64>,
+        trial: &Bound<'_, PyAny>,
         origin: XY,
         current: XY,
         dt: f64,
@@ -353,25 +383,6 @@ impl Motion {
         patrol_velocity: Option<XY>,
         opening: bool,
     ) -> PyResult<()> {
-        let trial = FlickTrial {
-            frozen: frozen.map(axis),
-            uncertain,
-            ..Default::default()
-        };
-        let mut device = self
-            .device
-            .as_ref()
-            .map(|d| d.try_borrow_mut(py))
-            .transpose()?;
-        let response = device.as_mut().map(|d| d.timing(py)).transpose()?;
-        let frame = PondFrame {
-            trial: &trial,
-            device: response,
-            pending_at,
-            size: size.into(),
-            min_speed,
-            max_lead,
-        };
         let step = PondStep {
             origin: origin.into(),
             current: current.into(),
@@ -379,7 +390,56 @@ impl Motion {
             patrol_velocity: patrol_velocity.map(Into::into),
             opening,
         };
-        self.inner.advance(&frame, step).map_err(error)
+        let pending_at =
+            if dt > POND_MAX_INTERVAL && self.device.is_some() && self.inner.first_at.is_some() {
+                let pending = trial.getattr(pyo3::intern!(py, "pending"))?;
+                if pending.is_none() {
+                    None
+                } else {
+                    Some(
+                        pending
+                            .getattr("before")?
+                            .getattr("captured_at")?
+                            .extract()?,
+                    )
+                }
+            } else {
+                None
+            };
+        let mut device = self
+            .device
+            .as_ref()
+            .map(|d| d.try_borrow_mut(py))
+            .transpose()?;
+        let response = if pending_at.is_some() {
+            device.as_mut().map(|d| d.timing(py)).transpose()?
+        } else {
+            None
+        };
+        let Some(movement) = self.inner.measure(step, min_speed, response, pending_at) else {
+            return Ok(());
+        };
+        let (frozen, uncertain, size): ([Axis; 2], [bool; 2], XY) = trial
+            .call_method0(pyo3::intern!(py, "_pond_state"))?
+            .extract()?;
+        let calibration = FlickTrial {
+            frozen: frozen.map(axis),
+            uncertain,
+            ..Default::default()
+        };
+        let response = if let Some(device) = &mut device {
+            if opening {
+                Some(device.timing(py)?)
+            } else {
+                device.sync_locks(py)?;
+                Some(&device.inner)
+            }
+        } else {
+            None
+        };
+        self.inner
+            .project(movement, &calibration, size.into(), max_lead, response)
+            .map_err(error)
     }
 }
 
