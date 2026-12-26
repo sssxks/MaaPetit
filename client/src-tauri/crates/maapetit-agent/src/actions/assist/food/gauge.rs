@@ -135,3 +135,28 @@ pub(super) fn digit(pixels: &Pixels, (x, y): (usize, usize)) -> Option<u8> {
     }
     result
 }
+
+#[test]
+fn only_an_orange_zero_can_trigger_eating() {
+    for (n, rows) in DIGITS.iter().enumerate() {
+        for ink in [[45, 125, 240], [230, 230, 230]] {
+            let mut pixels = vec![[74, 90, 80]; 1280 * 720];
+            for (y, row) in rows.iter().enumerate() {
+                for x in 0..12 {
+                    if row & (0x800 >> x) != 0 {
+                        pixels[(564 + y) * 1280 + 1025 + x] = ink;
+                    }
+                }
+            }
+            let value = digit(&pixels, (1091, 601));
+            assert_eq!(
+                value == Some(0),
+                n == 0 && ink[0] == 45,
+                "digit {n} {ink:?}"
+            );
+            if n == 5 {
+                assert_eq!(value, Some(5))
+            }
+        }
+    }
+}

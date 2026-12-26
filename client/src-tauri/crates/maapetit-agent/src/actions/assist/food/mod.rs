@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_CONTROL, VK_LBUTTON, VK_MENU, VK_RBUTTON, VK_SHIFT, VK_TAB,
+    GetAsyncKeyState, VK_CONTROL, VK_LBUTTON, VK_MENU, VK_RBUTTON, VK_SHIFT, VK_TAB, VK_Z,
 };
 
 const SCAN: Duration = Duration::from_millis(800);
@@ -73,7 +73,7 @@ impl Cycle {
 
 fn hands_free() -> bool {
     [
-        VK_LBUTTON, VK_RBUTTON, VK_TAB, VK_MENU, VK_CONTROL, VK_SHIFT,
+        VK_LBUTTON, VK_RBUTTON, VK_TAB, VK_MENU, VK_CONTROL, VK_SHIFT, VK_Z,
     ]
     .into_iter()
     .all(|vk| {

@@ -71,6 +71,16 @@ fn requires_visible_food_tab_and_tool_idle() {
     assert_eq!(hud.inspect(&bgr), None, "menu without Tab");
     paste(&mut bgr, "fishing/tool_tab.png", 1190, 584);
     assert_eq!(hud.inspect(&bgr), Some(0));
+    let mut call = bgr.clone();
+    for (left, color) in [(1125, [0, 0, 245]), (1183, [0, 245, 125])] {
+        for y in 140..170 {
+            for x in left..left + 30 {
+                let pos = (y * 1280 + x) * 3;
+                call[pos..pos + 3].copy_from_slice(&color);
+            }
+        }
+    }
+    assert_eq!(hud.inspect(&call), None, "incoming call");
     let mut empty = bgr.clone();
     paste(&mut empty, "exploration/food_empty.png", 1075, 557);
     assert_eq!(hud.inspect(&empty), None, "empty quick slot");
