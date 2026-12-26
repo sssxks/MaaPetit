@@ -135,3 +135,18 @@ $env:MAAPETIT_COASTAL_INT8_DIR = $pair
 ```
 
 最后一行只影响从此终端新启动的桌面 CPU 任务。重启 Agent 以清空已缓存的会话。DirectML 继续使用原权重。关闭试验时清除该环境变量，Android 重新用默认参数构建。切换前应核对鱼影框、金边、海岸方向与码头判定，尤其是置信度接近阈值的目标。
+
+### 真机只读基准
+
+在游戏前台运行。benchmark 不发触摸、不保存截图、不覆盖钓鱼结果。每组预热 5 帧，再记录 1 到 300 帧，默认 40 帧。threads 调整鱼影会话，0 由 ORT 自动选择，海岸分割固定 2 线程。对比时使用相同 APK 和场景。
+
+```powershell
+$runner = 'org.maapetit.flower.preview/org.maapetit.agent.CoastalRun'
+adb shell am instrument -w -e mode benchmark -e frames 60 -e captureOnly yes $runner
+adb shell am instrument -w -e mode benchmark -e frames 60 -e threads 3 $runner
+adb shell am instrument -w -e mode benchmark -e frames 60 -e threads 3 -e overlap yes $runner
+```
+
+每行 bench 后前 12 列单位为微秒，顺序为前台检查、系统截图、缩放、软件位图转换、像素读取、HUD、海岸分割含视口转换、鱼影、相邻结果间隔、请求截图至结果、截图 API 返回至结果、读完像素至开始处理。末列为相邻结果之间的应用进程 CPU 毫秒数，累计后除以对应墙钟时间可估算平均占用核数。吞吐使用总帧数除以相邻结果间隔之和。截图返回时刻晚于游戏渲染，不能据此推算精确的游戏画面年龄。
+
+overlap 只在基准中使用双缓冲，同时最多预取一帧。Perfetto 开启 linux.ftrace 的 sched/sched_switch，atrace_apps 选择 org.maapetit.flower.preview。对照 MaaPetit.capture 和 MaaPetit.scan 切片及线程状态，区分运行、就绪等待和睡眠时间。重叠时切片不能直接相加。
