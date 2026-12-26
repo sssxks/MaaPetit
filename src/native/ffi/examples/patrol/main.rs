@@ -1,6 +1,8 @@
 //! Summarize a single Android patrol recorded with "-e contacts yes".
 //! Times are relative to the run's monotonic clock. Never extrapolate the
 //! last catch of a partial log into an hourly rate.
+mod clock;
+
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -64,6 +66,7 @@ fn parse(text: &str) -> Result<(Vec<Cast>, Option<u64>)> {
         .lines()
         .filter_map(|line| line.split_once("coastal=").map(|(_, event)| event))
     {
+        ensure!(end.is_none(), "unexpected event after run end");
         if let Some(ms) = line.strip_prefix("runMs=") {
             end = Some(ms.parse()?);
         } else if line.starts_with("releaseMs=") {
@@ -98,7 +101,10 @@ fn parse(text: &str) -> Result<(Vec<Cast>, Option<u64>)> {
                 let elapsed = field(line, "waitMs=")?.parse()?;
                 let hooked = field(line, "hooked=")?.parse()?;
                 ensure!(
-                    cast.wait.is_none() && dip >= -1 && (dip <= 0 || dip as u64 <= elapsed),
+                    cast.wait.is_none()
+                        && cast.released.checked_add(elapsed).is_some()
+                        && dip >= -1
+                        && (dip <= 0 || dip as u64 <= elapsed),
                     "inconsistent wait at {} ms",
                     cast.released
                 );
@@ -112,7 +118,8 @@ fn parse(text: &str) -> Result<(Vec<Cast>, Option<u64>)> {
             } else if let Some((time, name)) = line.split_once("ms EVIDENCE ") {
                 let landed = time.parse()?;
                 ensure!(
-                    landed >= cast.released + cast.hook().context("landing without bite")?,
+                    cast.landed.is_none()
+                        && landed >= cast.released + cast.hook().context("landing without bite")?,
                     "landing before bite"
                 );
                 cast.landed = Some(landed);
@@ -147,33 +154,9 @@ fn profile(casts: &[Cast], end: Option<u64>) -> Value {
     let rate = end
         .filter(|&ms| ms > 0)
         .map(|ms| 3_600_000.0 * catches as f64 / ms as f64);
-    const BLOCK: u64 = 600_000;
     let observed = end
         .or_else(|| casts.last().map(Cast::last_event))
         .unwrap_or_default();
-    let blocks: Vec<_> = (0..observed.div_ceil(BLOCK))
-        .map(|b| {
-            let start = b * BLOCK;
-            let until = (start + BLOCK).min(observed);
-            // Assign a catch exactly at the ten minute mark to the elapsed block.
-            let in_block = |t| start < t && t <= until;
-            let between: u64 = casts
-                .windows(2)
-                .filter_map(|p| {
-                    let left = p[0].landed?.max(start);
-                    let right = (p[1].released - p[1].aim).min(until);
-                    Some(right.saturating_sub(left))
-                })
-                .sum();
-            json!({
-                "start_min": b * 10,
-                "observed_ms": until - start,
-                "between_ms": between,
-                "releases": casts.iter().filter(|c| in_block(c.released)).count(),
-                "catches": landings().filter(|&t| in_block(t)).count(),
-            })
-        })
-        .collect();
     let dips = |near| {
         stats(
             casts
@@ -190,7 +173,9 @@ fn profile(casts: &[Cast], end: Option<u64>) -> Value {
         "no_bite": casts.iter().filter(|c| c.wait.as_ref().is_some_and(|w| !w.hooked)).count(),
         "unlocated": casts.iter().filter(|c| c.wait.as_ref().is_some_and(|w| w.dip == -1)).count(),
         "no_dip": casts.iter().filter(|c| c.wait.as_ref().is_some_and(|w| w.dip == 0)).count(),
-        "blocks": blocks,
+        "pending_landing": casts.iter().filter(|c| c.hook().is_some() && c.landed.is_none()).count(),
+        "rolling_hour": clock::rolling_hour(casts, observed),
+        "blocks": clock::blocks(casts, observed),
         "ms": {
             "previous_evidence_to_press": stats(casts.windows(2).filter_map(|p|
                 (p[1].released - p[1].aim).checked_sub(p[0].landed?))),
@@ -223,6 +208,52 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rolling_counts_drop_expired_fish_and_resolve_simultaneous_events_once() {
+        let mut log = String::new();
+        for (time, name) in [
+            (10, "a"),
+            (100, "b"),
+            (3600000, "c"),
+            (3600010, "d"),
+            (3600150, "null"),
+        ] {
+            log.push_str(&format!(
+                r#"coastal=releaseMs={} aimMs=1 {{"fish":[]}}
+coastal=firstDipMs=1 waitMs=2 hooked=true
+coastal={time}ms EVIDENCE {name}
+"#,
+                time - 4
+            ));
+        }
+        let (casts, _) = parse(&log).unwrap();
+        assert!(clock::rolling_hour(&casts, 3599999).is_none());
+        let hour = clock::rolling_hour(&casts, 3600150).unwrap();
+        assert_eq!(hour["first"], 3);
+        assert_eq!(hour["last"], 2);
+        assert_eq!(hour["min"], 2);
+        assert_eq!(hour["max"], 3);
+    }
+
+    #[test]
+    fn keep_retraction_out_of_search_and_avoid_double_counting_partial_waits() {
+        let log = r#"coastal=releaseMs=590000 aimMs=500 {"fish":[]}
+coastal=firstDipMs=0 waitMs=26000 hooked=false
+coastal=releaseMs=640000 aimMs=1000 {"fish":[]}
+coastal=firstDipMs=2000 waitMs=3000 hooked=true
+coastal=runMs=644000"#;
+        let (casts, end) = parse(log).unwrap();
+        let result = profile(&casts, end);
+        let blocks = &result["blocks"];
+        assert_eq!(blocks[0]["wait_ms"], 10000);
+        assert_eq!(blocks[1]["wait_ms"], 19000);
+        assert_eq!(blocks[1]["after_miss_ms"], 23000);
+        assert_eq!(blocks[1]["between_ms"], 0);
+        assert_eq!(blocks[1]["unattributed_ms"], 1000);
+        assert_eq!(result["pending_landing"], 1);
+        assert!(parse(&format!("{log}\n{log}")).is_err());
+    }
 
     #[test]
     fn a_cast_can_cross_a_block_boundary_and_a_failed_wait_is_not_a_bite() {
