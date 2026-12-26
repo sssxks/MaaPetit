@@ -11,7 +11,10 @@ pub(super) struct Template {
 
 impl Template {
     pub(super) fn load(path: &Path) -> Option<Self> {
-        let image = image::open(path).ok()?.into_rgba8();
+        Self::from_image(&image::open(path).ok()?.into_rgba8())
+    }
+
+    pub(super) fn from_image(image: &image::RgbaImage) -> Option<Self> {
         let (width, height) = image.dimensions();
         if width > 128 || height > 128 {
             return None;
@@ -49,7 +52,8 @@ impl Template {
         sq: f64,
         cc: f64,
     ) -> bool {
-        self.search(pixels, [x, y, w, h], sq, cc, false).is_some()
+        self.search(pixels, [x, y, w, h], Some(sq), cc, false)
+            .is_some()
     }
     pub(super) fn center(
         &self,
@@ -58,13 +62,17 @@ impl Template {
         sq: f64,
         cc: f64,
     ) -> Option<(i32, i32)> {
-        self.search(pixels, roi, sq, cc, true)
+        self.search(pixels, roi, Some(sq), cc, true)
     }
+    pub(super) fn correlates(&self, pixels: &Pixels, roi: [usize; 4], cc: f64) -> bool {
+        self.search(pixels, roi, None, cc, false).is_some()
+    }
+
     fn search(
         &self,
         pixels: &Pixels,
         [x, y, w, h]: [usize; 4],
-        sq: f64,
+        sq: Option<f64>,
         cc: f64,
         locate: bool,
     ) -> Option<(i32, i32)> {
@@ -99,7 +107,9 @@ impl Template {
                     continue;
                 }
                 let distance = (power + self.power - 2 * product) as f64;
-                let good_color = distance <= (1. - sq) * (power as f64 * self.power as f64).sqrt();
+                let good_color = sq.is_none_or(|sq| {
+                    distance <= (1. - sq) * (power as f64 * self.power as f64).sqrt()
+                });
                 sq_ok |= good_color;
                 let sum = sum.map(i64::from);
                 let centered = n * product - dot(sum, self.sum);

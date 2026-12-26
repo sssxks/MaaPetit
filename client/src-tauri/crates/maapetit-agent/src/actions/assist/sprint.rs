@@ -1,6 +1,6 @@
 use super::jump::color;
+use super::regions::{regions, Region};
 use image::{GrayImage, Luma};
-use imageproc::region_labelling::{connected_components, Connectivity};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
@@ -14,32 +14,7 @@ pub(super) fn moving() -> bool {
         && b"WASD".iter().any(|key| down((*key).into()))
 }
 
-#[derive(Default)]
-struct Region {
-    count: u32,
-    x_sum: u32,
-    y_sum: u32,
-    min_x: u32,
-    max_x: u32,
-    min_y: u32,
-    max_y: u32,
-}
-
 impl Region {
-    fn add(&mut self, x: u32, y: u32) {
-        if self.count == 0 {
-            self.min_x = x;
-            self.min_y = y;
-        }
-        self.count += 1;
-        self.x_sum += x;
-        self.y_sum += y;
-        self.min_x = self.min_x.min(x);
-        self.max_x = self.max_x.max(x);
-        self.min_y = self.min_y.min(y);
-        self.max_y = self.max_y.max(y);
-    }
-
     fn runner(&self) -> bool {
         let (w, h) = (self.max_x - self.min_x + 1, self.max_y - self.min_y + 1);
         (23..=39).contains(&w)
@@ -57,19 +32,7 @@ fn has_runner(frame: &[u8]) -> bool {
             v >= 185 && s <= 75 && (s <= 26 || (14..=42).contains(&h)),
         )])
     });
-    let labels = connected_components(&cream, Connectivity::Eight, Luma([0]));
-    let mut components = Vec::<Region>::new();
-    for (x, y, p) in labels.enumerate_pixels() {
-        let label = p[0] as usize;
-        if label == 0 {
-            continue;
-        }
-        if label > components.len() {
-            components.resize_with(label, Region::default);
-        }
-        components[label - 1].add(x, y);
-    }
-    components.iter().any(Region::runner)
+    regions(&cream).iter().any(Region::runner)
 }
 
 #[derive(Default)]

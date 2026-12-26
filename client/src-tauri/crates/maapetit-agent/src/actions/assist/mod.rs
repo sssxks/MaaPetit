@@ -2,6 +2,7 @@ mod dialogue;
 mod fishing;
 mod jump;
 mod pickup;
+mod regions;
 mod sprint;
 mod template;
 
