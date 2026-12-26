@@ -104,7 +104,7 @@ pub(super) fn foreground(hwnd: HWND) -> bool {
     unsafe { GetForegroundWindow() == hwnd && !IsIconic(hwnd).as_bool() }
 }
 
-pub(super) fn focus(hwnd: HWND) -> Result<(), &'static str> {
+pub(crate) fn focus(hwnd: HWND) -> Result<(), &'static str> {
     if foreground(hwnd) {
         return Ok(());
     }

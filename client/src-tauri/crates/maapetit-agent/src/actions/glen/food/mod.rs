@@ -298,6 +298,11 @@ impl Shop<'_> {
             tsv.push('\n');
         }
         let names = RecipeNames::parse(&tsv).ok_or("无法加载菜谱")?;
+        // The initiating click belongs to the workbench. Activate only
+        // once and let later focus changes interrupt the scan.
+        let controller = self.session.tasker.controller().ok_or(INTERRUPTED)?;
+        let window = input::GameWindow::connected(&controller).ok_or(INTERRUPTED)?;
+        crate::start_game::focus(window.0)?;
         let start = self.capture()?;
         if !start.shop() {
             return Err("请先打开格连商店的出售页面");

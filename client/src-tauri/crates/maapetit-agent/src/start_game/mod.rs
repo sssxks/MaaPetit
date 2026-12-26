@@ -3,6 +3,7 @@
 mod launcher;
 mod program;
 mod window;
+pub(crate) use window::focus;
 
 use crate::actions::start_game::{execute, Outcome};
 use chrono::Local;
