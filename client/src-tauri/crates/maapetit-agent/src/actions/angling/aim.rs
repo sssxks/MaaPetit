@@ -1,7 +1,7 @@
 //! Keep the cast tied to the confirmed fish as the camera changes on press.
 mod track;
 
-use petit_game::AimCamera;
+use petit_game::{AimCamera, Correction, GainObservation, ReticleCalibration, ReticleControl};
 use petit_hud::{Fish, ReticleCandidate, ReticleState};
 use track::Track;
 
@@ -9,48 +9,52 @@ use track::Track;
 pub(super) struct Aim {
     target: Track,
     camera: AimCamera,
-    axes: [Axis; 2],
-    calibrated: bool,
+    gains: Sensitivity,
+    previous: Option<Movement>,
 }
 
-struct Axis {
-    gain: f64,
-    previous: Option<(f64, i32)>,
+struct Movement {
+    origin: [f64; 2],
+    sent: [i32; 2],
 }
 
-impl Default for Axis {
+impl Movement {
+    fn travel(&self, ring: [f64; 2], shift: [f64; 2]) -> [i32; 2] {
+        std::array::from_fn(|i| (ring[i] - self.origin[i] - shift[i]).round_ties_even() as i32)
+    }
+}
+
+struct Sensitivity {
+    control: ReticleControl,
+    samples: ReticleCalibration,
+}
+
+impl Default for Sensitivity {
     fn default() -> Self {
         Self {
-            gain: 3.2,
-            previous: None,
+            control: ReticleControl {
+                gains: [3.2; 2],
+                confidence: [0; 2],
+                calibrated: false,
+                flick: false,
+                chunks: ReticleControl::MAX_CHUNKS,
+            },
+            samples: ReticleCalibration::default(),
         }
     }
 }
-impl Axis {
-    fn observe(&mut self, current: f64) -> bool {
-        let Some((start, sent)) = self.previous.take() else {
-            return false;
-        };
-        let observed = current - start;
-        if sent.abs() < 40 || observed.abs() < 6. {
-            return false;
-        }
-        let gain = f64::from(sent) / observed;
-        if !(0.5 * self.gain..=2. * self.gain).contains(&gain) {
-            return false;
-        }
-        self.gain = (0.6 * self.gain + 0.4 * gain).clamp(0.5, 12.);
-        true
-    }
 
-    fn step(&mut self, current: f64, error: f64, limit: i32, minimum: f64) -> i32 {
-        let mut delta = (error * self.gain).round_ties_even() as i32;
-        if delta == 0 && error.abs() >= minimum {
-            delta = error.signum() as i32;
+impl Sensitivity {
+    fn observe(&mut self, sample: GainObservation) {
+        let control = &mut self.control;
+        let learned = self.samples.learn(control.gains, sample);
+        for (axis, proposal) in learned.into_iter().enumerate() {
+            if let Some(gain) = proposal {
+                control.gains[axis] = gain;
+                control.confidence[axis] = (control.confidence[axis] + 1).min(2);
+                control.calibrated = true;
+            }
         }
-        delta = delta.clamp(-limit, limit);
-        self.previous = Some((current, delta));
-        delta
     }
 }
 
@@ -59,8 +63,10 @@ impl Aim {
         self.camera.reset();
         self.target
             .lock([f64::from(x) * 1280., f64::from(y) * 720.], gold);
-        for axis in &mut self.axes {
-            axis.previous = None;
+        self.previous = None;
+        self.gains.samples = ReticleCalibration::default();
+        for gain in &mut self.gains.control.gains {
+            *gain = (*gain * 10000.).round_ties_even().clamp(5000., 100000.) / 10000.;
         }
     }
 
@@ -92,31 +98,36 @@ impl Aim {
         if !visible {
             return (false, [0; 2]);
         }
-        self.calibrated |= self.axes[0].observe(u);
-        self.calibrated |= self.axes[1].observe(v);
-        // _ReticleServo.approach_move, non-direct correction. A red
-        // reticle cannot lock until it has moved back over water.
         let red = ring.state == ReticleState::Red;
-        let (mut scale, mut horizontal, vertical): (f64, i32, i32) = match red {
-            true if distance > 150. => (0.92, 460, 250),
-            true if distance > 75. => (0.88, 380, 240),
-            true => (0.85, 260, 200),
-            false if distance > 150. => (0.85, 320, 210),
-            false if distance > 75. => (0.68, 260, 180),
-            false => (0.55, 160, 125),
-        };
-        if !self.calibrated {
-            scale = scale.min(0.78);
-            horizontal = horizontal.min(360);
+        if let Some(previous) = self.previous.take() {
+            self.gains.observe(GainObservation {
+                sent: previous.sent,
+                travel: previous.travel([u, v], self.camera.move_shift()),
+                flick: false,
+                direct: false,
+                red,
+            });
         }
-        let minimum = if red { 3. } else { 5. };
-        (
-            false,
-            [
-                self.axes[0].step(u, dx * scale, horizontal, minimum),
-                self.axes[1].step(v, dy * scale, vertical, minimum),
-            ],
-        )
+        let (lx, ly) = if ring.state == ReticleState::Miss {
+            self.target.swim.lead()
+        } else {
+            (0., 0.)
+        };
+        let sent = self.gains.control.approach(
+            [dx + lx, dy + ly],
+            distance,
+            red,
+            Correction::Track,
+            |_| 0.,
+        );
+        if sent != [0; 2] {
+            self.previous = Some(Movement {
+                origin: [u, v],
+                sent,
+            });
+            self.camera.mark_move_origin();
+        }
+        (false, sent)
     }
 }
 
@@ -142,11 +153,31 @@ mod tests {
     }
     #[test]
     fn gain_ignores_reverse_motion_and_small_samples() {
-        let mut axis = Axis::default();
-        for (position, expected) in [(0., 160), (-40., 160), (-38., 160), (2., 176)] {
-            axis.observe(position);
-            assert_eq!(axis.step(position, 50., 200, 5.), expected);
+        let mut sensitivity = Sensitivity::default();
+        for (travel, expected) in [(-40, 160), (2, 160), (40, 178)] {
+            sensitivity.observe(GainObservation {
+                sent: [160, 0],
+                travel: [travel, 0],
+                flick: false,
+                direct: false,
+                red: false,
+            });
+            // 45% weight for a real observation, as in the Python servo.
+            assert_eq!(
+                (50. * sensitivity.control.gains[0]).round_ties_even() as i32,
+                expected
+            );
+            assert_eq!(sensitivity.control.gains[1], 3.2);
         }
+    }
+
+    #[test]
+    fn camera_follow_is_subtracted_before_calibration() {
+        let m = Movement {
+            origin: [500., 340.],
+            sent: [800, 0],
+        };
+        assert_eq!(m.travel([600., 260.], [-100., -80.]), [200, 0]);
     }
 
     #[test]
@@ -162,10 +193,8 @@ mod tests {
             (Red, true, 76, 214),
             (Red, true, 151, 445),
         ] {
-            let mut aim = Aim {
-                calibrated,
-                ..Aim::default()
-            };
+            let mut aim = Aim::default();
+            aim.gains.control.calibrated = calibrated;
             aim.lock([0.5, 0.5], false);
             let ring = ReticleCandidate {
                 cx: 640 - dx,
