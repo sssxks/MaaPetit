@@ -320,6 +320,11 @@ impl Run {
         }
     }
 
+    /// The capture host can poll for readiness after the landing animation.
+    pub fn after_landing(&self) -> bool {
+        matches!(self.phase, Phase::AfterLanding { .. })
+    }
+
     pub fn confirming_target(&self) -> bool {
         self.sightings().is_some_and(TargetLock::pending)
     }

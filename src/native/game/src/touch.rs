@@ -87,6 +87,7 @@ impl Session {
         match command {
             // Start looking as the hold animation opens. Ignore frames
             // before the first reticle instead of spending aim corrections.
+            Command::Settle if self.continuous && self.task.after_landing() => Input::Delay(75),
             Command::Turn(angle) if self.continuous => Input::Swipe(camera::sweep(angle)),
             Command::Aim if self.continuous => Input::Aim(180),
             Command::Adjust if self.continuous => Input::Adjust(60),
