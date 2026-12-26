@@ -171,6 +171,9 @@ public final class CoastalRun extends Instrumentation {
                     var result = scene.json();
                     result.put("hudUs", (hud - start) / 1000);
                     if (scan != null) {
+                        result.put("hudUs", (hud - start) / 1000);
+                        result.put("viewUs", (scan.viewAtNs() - hud) / 1000);
+                        result.put("submitUs", (scan.submittedAtNs() - scan.viewAtNs()) / 1000);
                         result.put("shoreUs", (coast - hud) / 1000);
                         result.put("scanUs", (end - start) / 1000);
                         result.put("fast", scan.fast());
