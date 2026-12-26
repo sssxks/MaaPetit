@@ -15,6 +15,7 @@ from typing import Self
 import cv2
 import numpy as np
 
+from maapetit import _native
 from maapetit._native import dish_amount, dish_stamina, verify_prices
 from maapetit.agent.glenn_food_view import ShopView, centered, detail, inventory
 from maapetit.agent.glenn_goods import safe_click
@@ -295,6 +296,40 @@ def pending_read[T](worker: Executor, read: Callable[[], T]) -> Generator[Future
             wait([job])
 
 
+@dataclass
+class _DesktopPicker:
+    view: ShopView
+    frame: Frame
+    worker: Executor
+    reads: ExitStack
+    close: Callable[[], None] | None
+    read_only: bool
+    cells: list[Cell] = field(default_factory=list)
+
+    def queue(self, remaining: int) -> Future[list[int]]:
+        self.cells = page_cells(self.frame, remaining)
+        return self.reads.enter_context(pending_read(self.worker, partial(_read_page, self.cells)))
+
+    def check(self, wanted: list[bool]) -> None:
+        match_checks(self.view, list(zip(self.cells, wanted, strict=True)), self.frame)
+
+    def advance(self, remaining: int) -> None:
+        bounds = min(c.y for c in self.cells), max(c.y for c in self.cells)
+        del self.frame  # Only frozen crops survive the frame-stream handoff.
+        rt = self.view
+        if self.read_only:
+            rt.after_input()
+            require(rt.runtime.scroll_hovered(*rt.point(641, 329), dy=-360), "逐份列表滚动失败")
+        else:
+            wheel(rt, 641, 329, -3)
+        self.frame = next_picker_page(rt, bounds, remaining, read_only=self.read_only)
+
+    def dismiss(self) -> None:
+        del self.frame
+        if self.close:
+            self.close()
+
+
 def scan_prices(
     rt: ShopView,
     frame: Frame,
@@ -306,32 +341,15 @@ def scan_prices(
     keep: set[int] | None = None,
     expected: list[int] | None = None,
 ) -> list[int]:
-    # The layout is needed for both input and recognition. Only send the
-    # immutable price crops to the worker, never the entire picker image.
     with ExitStack() as reads:
-        pages = []
-        for offset in range(0, count, 14):
-            remaining = count - offset
-            cells = page_cells(frame, remaining)
-            pages.append(reads.enter_context(pending_read(worker, partial(_read_page, cells))))
-            if keep:
-                # Edits are provisional until every price matches in order.
-                match_checks(rt, [(c, i not in keep) for i, c in enumerate(cells, offset)], frame)
-            del frame  # The worker owns the price crops.
-            if remaining <= 14:
-                if dismiss:
-                    dismiss()
-                break
-            bounds = min(c.y for c in cells), max(c.y for c in cells)
-            if keep:
-                wheel(rt, 641, 329, -3)
-            else:
-                rt.after_input()
-                require(rt.runtime.scroll_hovered(*rt.point(641, 329), dy=-360), "逐份列表滚动失败")
-            # The next iteration reads this frame after the previous binding was deleted.
-            frame = next_picker_page(rt, bounds, remaining - 14, read_only=not keep)  # noqa: F841
-        prices = [price for page in pages for price in page.result()]
-    return verified_prices(prices, count, total, expected)
+        adapter = _DesktopPicker(rt, frame, worker, reads, dismiss, not keep)
+        del frame
+        try:
+            return _native.scan_servings(adapter, count, total, keep or set(), expected)
+        except Unreadable:
+            raise
+        except (ValueError, OverflowError) as error:
+            raise Unreadable(str(error)) from error
 
 
 @dataclass(frozen=True)
