@@ -102,7 +102,13 @@ impl Game {
     }
     fn request(&self, body: &'static str, prefix: &'static str) -> Result {
         let code = Code::parse("usa-abcd1234").unwrap();
-        submit(self, &code, &mut Recognition { body, prefix }, &|_, _| {})
+        submit(
+            self,
+            &code,
+            &mut Recognition { body, prefix },
+            &|_, _| {},
+            0,
+        )
     }
 }
 impl Ui for Game {
@@ -249,4 +255,50 @@ fn pending_request_does_not_count_old_return_home_icon_as_arrival() {
     );
     assert_eq!(result, Err("目标星球未开放访问"));
     assert_eq!(events.into_inner(), [status::Kind::WaitingResponse]);
+}
+
+#[test]
+fn recovery_only_backs_out_before_entering_multiplayer() {
+    struct Nested {
+        attempts: Cell<u8>,
+        menu: bool,
+        entered: Cell<bool>,
+    }
+    impl Ui for Nested {
+        type Screen<'a> = Shot;
+        fn capture(&self) -> Result<Shot> {
+            let mut shot = canvas();
+            if self.menu && self.attempts.get() == 2 && !self.entered.get() {
+                place(&mut shot, "multiplayer_entry", 100, 16, false);
+            }
+            Ok(shot)
+        }
+        fn perform(&self, c: Command, delay: u64) -> Result {
+            match c {
+                Command::Action("menu") => {
+                    assert!(!self.entered.get());
+                    assert_eq!(delay, 650);
+                    self.attempts.set(self.attempts.get() + 1);
+                }
+                Command::AltClick(_) if self.menu => assert!(!self.entered.replace(true)),
+                Command::Wait => {}
+                _ => panic!("unexpected {c:?}"),
+            }
+            Ok(())
+        }
+    }
+    for menu in [false, true] {
+        let host = Nested {
+            attempts: Cell::default(),
+            menu,
+            entered: Cell::default(),
+        };
+        let mut reader = Recognition {
+            body: "",
+            prefix: "",
+        };
+        assert!(open(&host, &mut reader, 3).is_err());
+        assert_eq!(host.entered.get(), menu);
+        assert_eq!(host.attempts.get(), if menu { 2 } else { 3 });
+    }
 }

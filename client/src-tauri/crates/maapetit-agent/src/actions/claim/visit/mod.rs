@@ -79,7 +79,7 @@ pub(in crate::actions) fn run(context: &Context, args: &ActionArgs<'_>) -> bool 
         return false;
     };
     input::run(context, |session| {
-        let result = submit(session, &code, &mut reader, &report);
+        let result = submit(session, &code, &mut reader, &report, 0);
         if let Err(reason) = result {
             if !session.stopping() {
                 report(status::Kind::Failure, reason);
@@ -91,10 +91,10 @@ pub(in crate::actions) fn run(context: &Context, args: &ActionArgs<'_>) -> bool 
 
 pub(in crate::actions) fn visit(ui: &impl Ui, code: &Code, log: impl Fn(&str)) -> Result {
     let mut reader = Reader::load().ok_or("本地文字识别不可用，已取消拜访")?;
-    submit(ui, code, &mut reader, &|_, text| log(text))
+    submit(ui, code, &mut reader, &|_, text| log(text), 3)
 }
 
-fn open(ui: &impl Ui, reader: &mut impl LineReader) -> Result<Panel> {
+fn open(ui: &impl Ui, reader: &mut impl LineReader, mut menu_attempts: u8) -> Result<Panel> {
     #[derive(PartialEq)]
     enum Stage {
         Hud,
@@ -117,14 +117,22 @@ fn open(ui: &impl Ui, reader: &mut impl LineReader) -> Result<Panel> {
         }
         if matches!(stage, Stage::Hud | Stage::Multiplayer) {
             let menu = frame.masked_read(REDACT, [0, 400, 490, 320])?;
-            if let Some(entry) = menu.iter().find(|hit| {
+            let mut entries = menu.iter().filter(|hit| {
                 hit.score >= 0.80
                     && matches!(
                         hit.text.trim(),
                         "星空码" | "星空碼" | "星旅码" | "星旅碼" | "Star Code" | "StarCode"
                     )
-            }) {
-                ui.click(center(entry.rect), 550)?;
+            });
+            if let Some(entry) = entries.next() {
+                let point = center(entry.rect);
+                if entries.next().is_some()
+                    || !(0..490).contains(&point.0)
+                    || !(400..720).contains(&point.1)
+                {
+                    return Err("未确认唯一的星空码入口，已取消拜访");
+                }
+                ui.click(point, 550)?;
                 stage = Stage::Code;
                 continue;
             }
@@ -153,6 +161,13 @@ fn open(ui: &impl Ui, reader: &mut impl LineReader) -> Result<Panel> {
                 stage = Stage::Multiplayer;
                 continue;
             }
+            // Recovery may start inside nested menus. Re-identify the screen
+            // after each back action and never back out once navigation starts.
+            if menu_attempts > 0 {
+                ui.perform(Command::Action("menu"), 650)?;
+                menu_attempts -= 1;
+                continue;
+            }
         }
         ui.perform(Command::Wait, 250)?;
     }
@@ -170,8 +185,9 @@ fn submit(
     code: &Code,
     reader: &mut impl LineReader,
     report: &impl Fn(status::Kind, &str),
+    menu_attempts: u8,
 ) -> Result {
-    let panel = open(ui, reader)?;
+    let panel = open(ui, reader, menu_attempts)?;
     let frame = ui.capture()?;
     check(panel, &frame, reader)?;
     if !panel.region(&frame, reader, code) {
