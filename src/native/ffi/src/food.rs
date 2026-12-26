@@ -18,6 +18,10 @@ type Network = extern "C" fn(*const f32, u32, *mut f32, u32) -> i32;
 
 struct Device {
     frame: Frame,
+    // Optional bounded trace: elapsed ms, action duration, physical
+    // endpoints and cumulative frame count. No image or OCR content.
+    start: Option<Instant>,
+    inputs: Vec<[u32; 7]>,
     swipe: Swipe,
     report: Progress,
     frames: u32,
@@ -44,6 +48,19 @@ impl FoodDevice for Device {
         self.gestures += 1;
         let elapsed = begin.elapsed();
         self.gesture_time += elapsed;
+        if let Some(start) = self.start
+            && self.inputs.len() < 512
+        {
+            self.inputs.push([
+                begin.duration_since(start).as_millis() as u32,
+                elapsed.as_millis() as u32,
+                g.from[0] as u32,
+                g.from[1] as u32,
+                g.to[0] as u32,
+                g.to[1] as u32,
+                self.frames,
+            ]);
+        }
         if g.from == g.to {
             self.taps += 1;
             self.tap_time += elapsed;
@@ -116,6 +133,8 @@ enum Action {
 struct Request {
     keys: String,
     recipes: String,
+    #[serde(default)]
+    timings: bool,
     #[serde(flatten)]
     action: Action,
 }
@@ -139,13 +158,14 @@ fn run(input: &[u8], mut device: Device, engine: Engine<'_>) -> Option<Value> {
         Action::Rehearse { selection } => FoodJob::Rehearse(selection),
     };
     let start = Instant::now();
+    device.start = req.timings.then_some(start);
     let result = FoodShop::new(&mut device, &mut reader, &names).run(job);
     let mut response = match result {
         Ok(inventory) => json!({"inventory":inventory}),
         Err(error) => json!({"error":error}),
     };
     response["profile"] = json!({
-        "totalMs":start.elapsed().as_millis(),
+        "totalMs":start.elapsed().as_millis(),"inputs":device.inputs,
         "frames":device.frames,"delayMs":device.delays,
         "frameMs":device.capture_time.as_millis(),
         "taps":device.taps,"tapMs":device.tap_time.as_millis(),
@@ -199,6 +219,8 @@ pub unsafe extern "C" fn maapetit_food_run_v1(
     };
     let device = Device {
         frame,
+        start: None,
+        inputs: Vec::new(),
         swipe,
         report,
         frames: 0,

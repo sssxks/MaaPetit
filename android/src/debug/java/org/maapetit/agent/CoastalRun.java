@@ -226,7 +226,8 @@ public final class CoastalRun extends Instrumentation {
                 String rehearsal = "food-rehearse".equals(mode)
                         ? new String(Base64.decode(args.getString("plan", ""), Base64.DEFAULT),
                                 java.nio.charset.StandardCharsets.UTF_8) : null;
-                var request = food.request(mode, rehearsal);
+                var request = food.request(mode, rehearsal)
+                        .put("timings", "yes".equals(args.getString("timings")));
                 try (ShopTrace trace = "yes".equals(args.getString("evidence"))
                         ? new ShopTrace(getTargetContext().getCacheDir()) : null) {
                     var inventory = new NativeFood(game, core, this::report, trace)
