@@ -15,7 +15,7 @@ from typing import Self
 import cv2
 import numpy as np
 
-from maapetit._native import dish_amount, verify_prices
+from maapetit._native import dish_amount, dish_stamina, verify_prices
 from maapetit.agent.glenn_food_view import ShopView, centered, detail, inventory
 from maapetit.agent.glenn_goods import safe_click
 from maapetit.agent.glenn_sell_vision import (
@@ -354,10 +354,10 @@ def normalize(name: str) -> str:
 
 
 def read_stamina(text: str) -> int:
-    energy = re.search(r"strength\s*[+＋]?\s*(\d+)|(\d+)\s*(?:力气|力氣|体力|體力)", text, re.IGNORECASE)
-    if not energy:
+    energy = dish_stamina(text)
+    if energy is None:
         raise Unreadable("未读到体力")
-    return int(energy[1] or energy[2])
+    return energy
 
 
 def empty_selection(rt: ShopView, frame: Frame) -> bool:

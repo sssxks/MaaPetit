@@ -33,7 +33,13 @@ fn dish_amount(prices: Vec<u32>, keep: BTreeSet<usize>) -> (usize, u64) {
     petit_task::dish_amount(&prices, &keep)
 }
 
+#[pyfunction]
+fn dish_stamina(text: &str) -> Option<u32> {
+    petit_hud::dish_stamina(text)
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(dish_stamina, m)?)?;
     m.add_function(wrap_pyfunction!(dish_checks, m)?)?;
     m.add_function(wrap_pyfunction!(verify_prices, m)?)?;
     m.add_function(wrap_pyfunction!(dish_amount, m)?)

@@ -91,6 +91,35 @@ pub fn ctc(scores: &[f32], classes: usize) -> Vec<(usize, f32)> {
     tokens
 }
 
+/// Alphabet used by the general OCR recognizer. Class zero is the CTC blank.
+pub struct Alphabet<'a> {
+    keys: Vec<&'a str>,
+}
+
+impl<'a> Alphabet<'a> {
+    pub fn new(keys: &'a str) -> Self {
+        let mut entries = vec![""];
+        entries.extend(keys.trim_start_matches('\u{feff}').lines());
+        entries.push(" ");
+        Self { keys: entries }
+    }
+    pub fn classes(&self) -> usize {
+        self.keys.len()
+    }
+
+    pub fn recognize(&self, scores: &[f32], threshold: f32) -> Option<String> {
+        let mut text = String::new();
+        for (i, confidence) in ctc(scores, self.classes()) {
+            let key = self.keys[i];
+            if key != " " && (!confidence.is_finite() || confidence < threshold) {
+                return None;
+            }
+            text.push_str(key);
+        }
+        (!text.trim().is_empty()).then_some(text)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
