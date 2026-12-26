@@ -43,10 +43,23 @@ struct Correction {
     trailing: bool,
 }
 
+fn heading_x(heading: Heading) -> f64 {
+    match heading {
+        Heading::Left => -1.,
+        Heading::Right => 1.,
+    }
+}
+
+/// The rear, shoreward corner can graze a shadow even though neither
+/// component alone warrants an extra drag. Positive x means fish to the right.
+fn low_tail([x, y]: Center, direction: f64) -> bool {
+    direction * x >= 10. && y <= -16.
+}
+
 impl Correction {
     fn for_hit(at: u64, error: Center, direction: f64) -> Option<Self> {
         let [x, y] = error;
-        let trailing = direction * x >= 16.;
+        let trailing = direction * x >= 16. || low_tail(error, direction);
         // During the opening zoom the shadow moves down. Do not chase
         // a fish already below the ring or steer against a known heading.
         let near_edge =
@@ -100,10 +113,7 @@ impl Aim {
         {
             return 0.;
         }
-        match heading {
-            Heading::Left => -1.,
-            Heading::Right => 1.,
-        }
+        heading_x(heading)
     }
 
     fn observe(
@@ -216,12 +226,23 @@ impl Session {
             return None;
         }
         let at = now.saturating_sub(age);
+        let first_heading = self.aim.last_heading.is_none();
         let direction = self.aim.direction(at, &frame);
         let AimFrame {
             hit, ring, fish, ..
         } = frame;
         let error = ring.and_then(|r| aim_offset(r, fish));
         let correct = if hit && self.aim.correction.is_none() && fish.len() == 1 {
+            // A single heading can only defer an early release while the
+            // previous drag is still settling. Steering needs two votes.
+            if first_heading
+                && self.aim.pending.is_some()
+                && since.saturating_sub(age) < 155
+                && let (Some(heading), Some(offset)) = (frame.heading, error)
+                && low_tail(offset, heading_x(heading))
+            {
+                return Some(Input::Delay(0));
+            }
             error.and_then(|e| Correction::for_hit(now, e, direction))
         } else {
             None
@@ -437,6 +458,104 @@ mod tests {
             s.aim(346, 346, 41, frame),
             Some(Input::Drag([2110, 777], 48))
         );
+    }
+
+    #[test]
+    fn check_the_low_trailing_corner_before_an_early_release() {
+        // Two empty casts by the pier and on open sand. The opening zoom
+        // obscured the first fish's heading until the apparent hit.
+        let mut session = held();
+        let first = scene(false, Some([571., 238.]), &[[624., 231.]]);
+        assert!(matches!(
+            session.aim(369, 369, 56, first),
+            Some(Input::Drag(..))
+        ));
+        let trailing = AimFrame {
+            hit: true,
+            heading: Some(Heading::Right),
+            fish: &[[642., 244.]],
+            ring: Some([627., 264.]),
+        };
+        assert_eq!(session.aim(524, 151, 50, trailing), Some(Input::Delay(0)));
+        assert!(matches!(
+            session.aim(583, 210, 38, trailing),
+            Some(Input::Drag(..))
+        ));
+        assert_eq!(session.aim(820, 230, 42, trailing), Some(Input::Release));
+
+        let mut session = held();
+        let first = AimFrame {
+            heading: Some(Heading::Right),
+            fish: &[[655., 210.5]],
+            ..Default::default()
+        };
+        session.aim(277, 277, 43, first).unwrap();
+        let miss = AimFrame {
+            fish: &[[656., 216.]],
+            ring: Some([640., 242.]),
+            ..first
+        };
+        assert!(matches!(
+            session.aim(328, 328, 39, miss),
+            Some(Input::Drag(..))
+        ));
+        let second = AimFrame {
+            fish: &[[669.5, 229.5]],
+            ring: Some([657., 254.]),
+            ..trailing
+        };
+        // The first drag hasn't yet been observed. Don't double it.
+        assert_eq!(session.aim(500, 164, 39, second), Some(Input::Delay(0)));
+        assert!(matches!(
+            session.aim(553, 217, 38, second),
+            Some(Input::Drag(..))
+        ));
+    }
+
+    #[test]
+    fn a_single_heading_cannot_trigger_a_second_drag() {
+        for heading in [None, Some(Heading::Left)] {
+            let mut session = held();
+            let first = scene(false, Some([571., 238.]), &[[624., 231.]]);
+            assert!(matches!(
+                session.aim(369, 369, 56, first),
+                Some(Input::Drag(..))
+            ));
+            let trailing = AimFrame {
+                hit: true,
+                heading: Some(Heading::Right),
+                fish: &[[642., 244.]],
+                ring: Some([627., 264.]),
+            };
+            assert_eq!(session.aim(524, 151, 50, trailing), Some(Input::Delay(0)));
+            assert_eq!(
+                session.aim(
+                    583,
+                    210,
+                    38,
+                    AimFrame {
+                        heading,
+                        ..trailing
+                    }
+                ),
+                Some(Input::Release)
+            );
+        }
+        for (fish, ring) in [([650., 240.], [636., 239.]), ([655., 238.], [668., 259.])] {
+            let mut session = held();
+            let frame = AimFrame {
+                fish: std::slice::from_ref(&fish),
+                heading: Some(Heading::Right),
+                ..Default::default()
+            };
+            session.aim(255, 255, 40, frame).unwrap();
+            let hit = AimFrame {
+                hit: true,
+                ring: Some(ring),
+                ..frame
+            };
+            assert_eq!(session.aim(330, 330, 34, hit), Some(Input::Release));
+        }
     }
 
     #[test]
