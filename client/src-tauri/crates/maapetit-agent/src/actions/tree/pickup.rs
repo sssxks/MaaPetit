@@ -22,12 +22,18 @@ impl Pickup {
     }
 
     pub(super) fn locate(&self, p: &Pixels) -> Option<(i32, bool)> {
-        if let Some((_, cy)) = self.key.center(p, [830, 340, 50, 180], 0.86, 0.84) {
-            let bare = self
-                .label
-                .center(p, [865, cy as usize - 26, 220, 52], 0.88, 0.86)
-                .is_some_and(|(x, y)| !trailing(p, x as usize - 40, y as usize - 17));
-            return Some((cy, bare));
+        if (340..520).any(|y| {
+            p[y * 1280 + 830..y * 1280 + 880]
+                .iter()
+                .any(|&v| v != p[340 * 1280 + 830])
+        }) {
+            if let Some((_, cy)) = self.key.center(p, [830, 340, 50, 180], 0.86, 0.84) {
+                let bare = self
+                    .label
+                    .center(p, [865, cy as usize - 26, 220, 52], 0.88, 0.86)
+                    .is_some_and(|(x, y)| !trailing(p, x as usize - 40, y as usize - 17));
+                return Some((cy, bare));
+            }
         }
         selected(p).map(|y| (y, false))
     }
@@ -104,6 +110,9 @@ fn selected(p: &Pixels) -> Option<i32> {
             (37..=48).contains(&b) && (41..=51).contains(&g) && (48..=59).contains(&r),
         )])
     });
+    if mask.as_raw().iter().filter(|&&v| v != 0).take(100).count() < 100 {
+        return None;
+    }
     let mut selected = None;
     for contour in find_contours::<i32>(&mask) {
         if contour.border_type != BorderType::Outer {

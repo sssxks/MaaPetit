@@ -90,6 +90,9 @@ impl Axe {
             on
         });
         let hit = |mask: &Binary| self.action.iter().any(|icon| mask.contains(icon, cc));
+        if count == W * H && values.iter().all(|&v| v == values[0]) {
+            return false;
+        }
         if count >= 80 && hit(&initial) {
             return true;
         }
@@ -197,12 +200,14 @@ fn ellipse(input: &[u8], w: usize, r: usize, dilate: bool) -> Vec<u8> {
         let dx = ((r * r - k.abs_diff(r).pow(2)) as f64).sqrt().round() as usize;
         for y in r.saturating_sub(k)..height - (k.saturating_sub(r)) {
             let row = (y + k - r) * w;
-            for x in 0..w {
-                let mut acc = out[y * w + x];
-                for &v in &input[row + x.saturating_sub(dx)..row + (x + dx + 1).min(w)] {
-                    acc = if dilate { acc.max(v) } else { acc.min(v) };
+            // Process whole shifted rows so min/max vectorizes over adjacent pixels.
+            for shift in 0..=2 * dx {
+                let len = w - shift.abs_diff(dx);
+                let src = row + shift.saturating_sub(dx);
+                let dst = y * w + dx.saturating_sub(shift);
+                for (a, &b) in out[dst..dst + len].iter_mut().zip(&input[src..src + len]) {
+                    *a = if dilate { (*a).max(b) } else { (*a).min(b) };
                 }
-                out[y * w + x] = acc;
             }
         }
     }
