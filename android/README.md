@@ -17,6 +17,22 @@
 
 巡逻结果分开统计尝试、咬钩和确认渔获。开始瞄准就计一次尝试，检测到咬钩并开始提竿才计一次咬钩。咬钩后跑鱼或没读到鱼名，都不会增加确认数。切出游戏触发正常中断时，回到 MaaPetit 可以看到已经确认的鱼获。强行结束进程可能来不及写入结果。
 
+### 通过 Tailscale 无线调试
+
+手机连接受信任的 Wi-Fi，在开发者选项中打开「无线调试」。电脑和手机需要在同一 Tailnet，且访问策略允许电脑连接手机的配对端口和调试端口。在设备列表中查手机的 Tailscale IPv4 地址。两端使用 sing-box 时，系统显示的 `172.18.0.1` 可能是各自的虚拟网卡地址。
+
+在手机上点「使用配对码配对设备」，保持弹窗开启。电脑执行以下 PowerShell 命令，按 ADB 提示输入配对码。配对成功后用无线调试主页上的端口连接。已配对的电脑可以跳过 `adb pair`。
+
+```powershell
+$phone = Read-Host '手机的 Tailscale IPv4 地址'
+adb pair "${phone}:$(Read-Host '配对弹窗端口')"
+$env:ANDROID_SERIAL = "${phone}:$(Read-Host '无线调试主页端口')"
+adb connect $env:ANDROID_SERIAL
+adb devices -l
+```
+
+状态为 `device` 后即可执行下文命令。若出现 `offline`，先用 `adb disconnect $env:ANDROID_SERIAL` 断开旧连接，再检查手机主页上的当前端口。重新开关无线调试后端口可能会改变。无需把端口映射到公网。测试结束后可关闭无线调试，切回 USB 前用 `Remove-Item Env:ANDROID_SERIAL` 清除当前终端的选择。
+
 ### 从电脑启动手机端任务
 
 也可以通过 ADB 直接启动同一测试入口，无需授权 Shizuku。启动前请先把游戏切到前台。第一条命令只观察，后两条分别启动单竿和近岸巡逻，请按需选一条执行。
