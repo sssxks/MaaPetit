@@ -9,3 +9,15 @@ image.workspace = true
 imageproc.workspace = true
 ort.workspace = true
 petit-hud.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+clap.workspace = true
+libloading = "0.9"
+petit-task.workspace = true
+tempfile = "3"
+tokio = { workspace = true, features = ["rt", "macros", "io-util", "process", "sync", "time", "signal", "test-util"] }
+
+[[example]]
+name = "coastal"
+test = true
