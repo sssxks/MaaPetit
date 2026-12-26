@@ -23,6 +23,9 @@ zip = { version = "7.2.0", default-features = false, features = ["deflate"] }
 imageproc = { version = "0.25", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
+# Local verification must use the bundled onnxruntime_maa.dll (1.19).
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["load-dynamic", "api-19"] }
+unicode-normalization = "0.1"
 winreg = "0.55"
 winsafe = { workspace = true, features = ["kernel"] }
 windows = { workspace = true, features = [
