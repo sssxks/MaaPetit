@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Literal, Protocol
 
 import numpy as np
 
+from maapetit._native import next_probe
 from maapetit.agent.adaptive_flick import safe_lead
 from maapetit.agent.img_types import Frame
 from maapetit.agent.flick_calibration import FlickTrial
@@ -16,7 +17,6 @@ from maapetit.agent import video_annotations
 
 from .models import FishShadow, select_fish_shadows, match_fish_shadow, CastReticle, AimResult
 from .cast_settings import (
-    _MICRO_SWEEP_OFFSETS,
     _CAST_TARGET_SNAP_RADIUS,
     _CAST_TARGET_CAMERA_SHIFT_REANCHOR_RADIUS,
     _CAST_DIRECT_MIN_DISTANCE,
@@ -482,67 +482,47 @@ def _compute_steering_step(
     following = predictive_lead and target.moving and (ret.state != "red" or dist >= 3.0)
     if pond is not None:
         following = following or pond != (0.0, 0.0)
-    if (
-        isinstance(active, _MicroProbing)
-        and (following or math.hypot(target.x - active.anchor[0], target.y - active.anchor[1]) > 48.0)
-    ):
-        active = _ApproachTarget(target=target, clamped_streak=0)
-
     adaptive_x, adaptive_y = adaptive_lead
-    if suppress_micro_probe and isinstance(active, _MicroProbing):
-        active = _ApproachTarget(target=target, clamped_streak=0)
     dist = math.hypot(target.x + adaptive_x - ret.cx, target.y + adaptive_y - ret.cy)
-    in_micro_probe = isinstance(active, _MicroProbing) and ret.state in ("miss", "red")
-    start_micro_probe = (
-        not following
-        and isinstance(active, _ApproachTarget)
-        and dist <= 34.0
-        and ret.state in ("miss", "red")
-        and not suppress_micro_probe
-    )
-
-    if in_micro_probe or start_micro_probe:
-        # Reticle reached the candidate centroid yet stayed dashed (or red on a bank edge).
-        # Perform a continuous 6-direction 360-deg absolute-coordinate hex micro-probe
-        # around `anchor` (1.35x radius for large fish >= 450 px or red-edge escape) so
-        # off-center fish heads / adjacent water pockets lock without stalling until timeout.
-        if isinstance(active, _MicroProbing):
-            if ((isinstance(servo, _AdaptiveReticleServo) or servo.flick) and target.first_live_snap and not target.live_synced
-                    and target.first_snap_miss_streak >= 3 and active.step >= 1):
-                # The full unmasked aiming scans never saw the pre-hold target.
-                # Keep the inward correction and one probe, but do not spend the
-                # rest of the deadline sweeping a pre-pan screen coordinate.
-                runtime.log("瞄准镜头下连续未重获鱼影，停止按旧位置微扫。", detail=True)
-                return _ExitNeedCancelPull(reason="on_target_miss", abort_triggered=False, target=target)
-            probing = replace(active, step=active.step + 1)
+    previous = (active.anchor, active.scale, active.step) if isinstance(active, _MicroProbing) else None
+    if following or suppress_micro_probe:
+        plan = "track"
+    else:
+        adaptive = isinstance(servo, _AdaptiveReticleServo)
+        gap = None
+        if adaptive and servo.bank is not None:
+            dx, dy = servo.bank
+            gap = math.hypot(target.x + dx - ret.cx, target.y + dy - ret.cy)
+        stale = (
+            (adaptive or servo.flick) and target.first_live_snap and not target.live_synced
+            and target.first_snap_miss_streak >= 3
+        )
+        plan = next_probe(
+            previous, (target.x, target.y, target.area >= 450), (ret.state, dist),
+            following, servo.flick, gap, stale,
+        )
+    if isinstance(plan, tuple):
+        anchor, scale, step = plan
+        stuck = active.stuck_steps if isinstance(active, _MicroProbing) and active.anchor == anchor else 0
+        probing = _MicroProbing(target, anchor, scale, step, stuck)
+        if step == 0:
+            move = servo.approach_move(ret, target.x, target.y, dist, center=True)
         else:
-            probing = _MicroProbing(
-                target=target,
-                anchor=(float(target.x), float(target.y)),
-                scale=1.35 if (target.area >= 450 or ret.state == "red") else 1.0,
-                step=1,
-                stuck_steps=0,
-            )
-            # On a red bank, only center if the segmentation supplies an offset into water.
-            if isinstance(servo, _AdaptiveReticleServo) and servo.bank is not None:
-                dx, dy = servo.bank
-                gap = math.hypot(target.x + dx - ret.cx, target.y + dy - ret.cy)
-                if gap > 6:
-                    move = servo.approach_move(ret, target.x, target.y, dist, center=True)
-                    return _SteeringMove(phase=replace(probing, step=0), move=move)
-            elif servo.flick and ret.state == "miss" and dist > 6.0:
-                # Prioritize centering over a wide probe, even on slower devices.
-                move = servo.approach_move(ret, target.x, target.y, dist, center=True)
-                return _SteeringMove(phase=replace(probing, step=0), move=move)
-        if probing.step > len(_MICRO_SWEEP_OFFSETS):
+            move = servo.probe_move(ret, probing)
+        return _SteeringMove(phase=probing, move=move)
+    if plan in ("lost", "exhausted"):
+        if plan == "lost":
+            runtime.log("瞄准镜头下连续未重获鱼影，停止按旧位置微扫。", detail=True)
+        else:
             best = evidence.best_ring_diag
             runtime.log(
                 "抛竿落点已环绕目标 6 方向微扫但虚线未变实线，判定并非真鱼影，取消抛竿继续巡逻"
                 f"（最佳 cov={best[0]:.2f}, tr={best[1]}, ib={best[2]}, 面积={target.area}）。",
                 detail=True,
             )
-            return _ExitNeedCancelPull(reason="on_target_miss", abort_triggered=False, target=target)
-        return _SteeringMove(phase=probing, move=servo.probe_move(ret, probing))
+        return _ExitNeedCancelPull(reason="on_target_miss", abort_triggered=False, target=target)
+    if plan == "track" and previous is not None:
+        active = _ApproachTarget(target=target)
 
     direct = (
         direct_first_move and target.live_synced and isinstance(phase, _ApproachTarget)
