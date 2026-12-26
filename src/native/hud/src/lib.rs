@@ -29,10 +29,12 @@ pub use flower::{
     BOTTOM_SHADE_Y, DRAG_BOTTOM, DRAG_SIDE, DRAG_TOP, DragArea, HEADER_BOTTOM, clear_of_controls,
     drag_limits, occlusion, over_load_meter, pickup, reachable as can_reach_tile,
 };
-pub use food::{FoodGrid, FoodSlot, FoodView, LineReader, RecipeNames, Serving, dish_stamina};
+pub use food::{
+    FoodGrid, FoodSlot, FoodView, LineReader, RecipeNames, Serving, dish_stamina, unit_price,
+};
 pub use heading::{Heading, fish_heading};
 pub use inventory::{Card, DOCK_TOP, boxes as inventory_boxes, card};
-pub use line::{Alphabet, TextLine, ctc};
+pub use line::{Alphabet, TextCrop, TextLine, ctc};
 pub use navigation::{
     Gesture, STICK, STICK_RADIUS, Terrain, eat, face, joystick_active, turn, walk,
 };

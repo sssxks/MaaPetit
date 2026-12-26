@@ -8,7 +8,37 @@ pub struct TextLine<'a> {
     height: usize,
 }
 
+/// A small owned crop for OCR that can outlive a mapped or reused frame.
+pub struct TextCrop {
+    pixels: Vec<u32>,
+    width: usize,
+    height: usize,
+}
+
+impl TextCrop {
+    pub fn line(&self) -> TextLine<'_> {
+        TextLine {
+            pixels: &self.pixels,
+            stride: self.width,
+            width: self.width,
+            height: self.height,
+        }
+    }
+}
+
 impl<'a> TextLine<'a> {
+    pub fn freeze(&self) -> TextCrop {
+        let mut pixels = Vec::with_capacity(self.width * self.height);
+        for row in self.pixels.chunks(self.stride).take(self.height) {
+            pixels.extend_from_slice(&row[..self.width]);
+        }
+        TextCrop {
+            pixels,
+            width: self.width,
+            height: self.height,
+        }
+    }
+
     pub fn crop(
         pixels: &'a [u32],
         stride: usize,
@@ -128,6 +158,10 @@ mod tests {
         let crop = super::TextLine::crop(&data, 121, [13, 0, 105, 24]).unwrap();
         let mut tensor = vec![0.; 3 * 48 * 184];
         assert!(crop.write(&mut tensor));
+        let frozen = crop.freeze();
+        let mut owned = vec![0.; tensor.len()];
+        assert!(frozen.line().write(&mut owned));
+        assert_eq!(owned, tensor);
         let mut expected = vec![0.; tensor.len()];
         let packed: Vec<_> = data
             .as_chunks::<121>()

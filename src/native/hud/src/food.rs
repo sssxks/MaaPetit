@@ -7,7 +7,7 @@ use crate::TextLine;
 pub use grid::{FoodGrid, FoodSlot};
 use petit_flower::{Bounds, components};
 pub use picker::Serving;
-pub use text::{LineReader, RecipeNames, dish_stamina};
+pub use text::{LineReader, RecipeNames, dish_stamina, unit_price};
 
 const WIDTH: usize = 1280;
 const HEIGHT: usize = 576;

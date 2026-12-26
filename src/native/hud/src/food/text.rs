@@ -167,9 +167,13 @@ impl FoodView<'_> {
     }
 }
 
+pub fn unit_price(crop: TextLine<'_>, reader: &mut dyn LineReader) -> Option<u32> {
+    number(&reader.read(crop, 0.83)?)
+}
+
 impl super::Serving {
     pub fn unit_price(&self, view: FoodView<'_>, reader: &mut dyn LineReader) -> Option<u32> {
-        number(&reader.read(self.price(view)?, 0.83)?)
+        unit_price(self.price(view)?, reader)
     }
 }
 
