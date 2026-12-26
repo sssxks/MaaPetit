@@ -61,13 +61,11 @@ impl Session {
             // Valid until renewed. An independent host timer cancels a
             // stalled capture or inference, even if no more frames arrive.
             let g = petit_hud::walk(dir, false);
-            // Eight pixels on the 225 px stick is about two degrees. Renew
-            // the lease at the last sent point through segmentation jitter.
-            // Comparing with the last sent point preserves gradual turns.
-            let to = self
-                .stick
-                .filter(|&[x, y]| (x - g.to[0]).pow(2) + (y - g.to[1]).pow(2) <= 8 * 8)
-                .unwrap_or(g.to);
+            let tracking = self.approach.is_some() || self.task.confirming_target();
+            let to = match self.stick {
+                Some(point) if !tracking && self.recovery.is_none() => steer(point, g),
+                _ => g.to,
+            };
             self.stick = Some(to);
             if let Some(point) = self.camera.point {
                 return Input::Pan {
@@ -80,7 +78,7 @@ impl Session {
                 from: g.from,
                 to,
                 lease_ms: 900,
-                tracking: self.approach.is_some() || self.task.confirming_target(),
+                tracking,
             };
         }
         self.stick = None;
@@ -302,6 +300,31 @@ impl Session {
     }
 }
 
+/// A pier edge can jump forty degrees and back in a single frame.
+/// Limit large ordinary steering changes, but honor a deliberate reversal.
+/// On the 225 px stick, 8 px absorbs jitter and 66 px turns about 17°.
+fn steer(point: [i32; 2], gesture: Gesture) -> [i32; 2] {
+    let [x, y] = point;
+    let dx = gesture.to[0] - x;
+    let dy = gesture.to[1] - y;
+    let squared = dx * dx + dy * dy;
+    if squared <= 8 * 8 {
+        return point;
+    }
+    if (66 * 66..2 * 225 * 225).contains(&squared) {
+        let scale = 66. / (squared as f32).sqrt();
+        return petit_hud::walk(
+            [
+                (x - gesture.from[0]) as f32 + scale * dx as f32,
+                (y - gesture.from[1]) as f32 + scale * dy as f32,
+            ],
+            false,
+        )
+        .to;
+    }
+    gesture.to
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Input {
     Delay(u32),
@@ -453,6 +476,17 @@ mod tests {
         assert!(matches!(tick(14, false), Input::Move { .. }));
         assert!(matches!(tick(15, false), Input::Delay(_)));
         assert!(matches!(tick(16, false), Input::Move { .. }));
+    }
+
+    #[test]
+    fn ignore_a_one_frame_pier_spike_but_follow_a_sustained_bend() {
+        let start = [292, 950];
+        let turn = petit_hud::walk([-2., 224.], false);
+        let partial = steer(start, turn);
+        assert!(partial[0] > start[0] && partial[0] < start[0] + 67);
+        let back = steer(partial, petit_hud::walk([-132., 182.], false));
+        assert_eq!(back, [307, 962]);
+        assert_eq!(steer(steer(partial, turn), turn), turn.to);
     }
 
     #[test]
