@@ -1,6 +1,6 @@
 //! The host answers one request at a time. This module owns the lifetime of
 //! each cast, including the evidence needed before recording a catch.
-use crate::coastal::{Action, Cast, Observation};
+use crate::coastal::{Action, Cast, CastTiming, Observation};
 use crate::patrol::{Intent, Patrol, Shore, TargetLock};
 use crate::target::{Action as Next, Outcome, Reporting, Target};
 
@@ -147,6 +147,7 @@ pub struct Report {
 }
 
 pub struct Run {
+    timing: CastTiming,
     report: Report,
     energy: Energy,
     meals_left: Option<u8>,
@@ -177,6 +178,20 @@ impl Run {
         }
     }
 
+    /// The host enforces catch and session limits at safe points between casts.
+    /// An exhausted rod still needs a fresh bite before another food request.
+    pub fn continuous(timing: CastTiming, allow_food: bool) -> Self {
+        Self {
+            timing,
+            meals_left: if allow_food { None } else { Some(0) },
+            ..Self::island()
+        }
+    }
+
+    pub fn report(&self) -> &Report {
+        &self.report
+    }
+
     pub fn survey(now: u64, seconds: u32) -> Option<Self> {
         let limits = PatrolLimits::new(None, Some(seconds))?;
         Some(Self::start(Mode::Survey, now, limits))
@@ -185,6 +200,7 @@ impl Run {
     fn start(mode: Mode, now: u64, limits: PatrolLimits) -> Self {
         Self {
             mode,
+            timing: CastTiming::default(),
             max_casts: Some(limits.casts.into()),
             energy: Energy::Normal,
             meals_left: Some(limits.meals),
@@ -385,7 +401,7 @@ impl Run {
             return Some(self.stop(End::Deadline));
         }
         let waiting = matches!(cast, Cast::Waiting { .. });
-        let action = cast.step(now, obs, held, since_input);
+        let action = cast.step_with(now, obs, held, since_input, self.timing);
         if waiting && action == Action::Hold {
             self.report.bites += 1;
             self.energy = Energy::Normal;
@@ -572,6 +588,47 @@ mod tests {
             Some(Command::Release)
         );
         assert_eq!(run.request(), Request::Evidence);
+    }
+
+    #[test]
+    fn continuous_cast_respects_host_timeouts_and_retracts_once() {
+        use std::time::Duration;
+        let mut run = Run::continuous(
+            CastTiming {
+                bite: Duration::from_secs(3),
+                reel: Duration::from_secs(2),
+            },
+            false,
+        );
+        face(&mut run, 0);
+        let ready = Observation {
+            ready: true,
+            fish: true,
+            ..Default::default()
+        };
+        assert_eq!(run.frame(50, ready, false, 0), Some(Command::Aim));
+        assert_eq!(
+            run.frame(
+                800,
+                Observation {
+                    hit: true,
+                    ..Default::default()
+                },
+                true,
+                750
+            ),
+            Some(Command::Release)
+        );
+        let line = || Observation {
+            line_out: true,
+            ..Default::default()
+        };
+        assert_eq!(run.frame(3799, line(), false, 2999), Some(Command::Wait));
+        assert_eq!(run.frame(3800, line(), false, 3000), Some(Command::Settle));
+        assert_eq!(run.frame(4100, line(), false, 3300), Some(Command::Retract));
+        assert_eq!(run.frame(4400, line(), false, 300), Some(Command::Wait));
+        assert_eq!(run.report().attempts, 1);
+        assert!(run.report().catches.is_empty());
     }
 
     #[test]

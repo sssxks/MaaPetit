@@ -183,7 +183,26 @@ impl Reel {
         held: bool,
         since_input: u64,
     ) -> ReelAction {
-        if elapsed >= 30_000 {
+        self.update_with_limit(
+            elapsed,
+            visible,
+            red,
+            held,
+            since_input,
+            std::time::Duration::from_secs(30),
+        )
+    }
+
+    pub(crate) fn update_with_limit(
+        &mut self,
+        elapsed: u64,
+        visible: bool,
+        red: bool,
+        held: bool,
+        since_input: u64,
+        limit: std::time::Duration,
+    ) -> ReelAction {
+        if std::time::Duration::from_millis(elapsed) >= limit {
             return ReelAction::Timeout;
         }
         if visible {

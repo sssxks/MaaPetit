@@ -1,5 +1,21 @@
 //! One cast, using observations from a game adapter. The host owns input and time.
 use crate::fishing::{BiteAction, BiteWait, Reel, ReelAction};
+use std::time::Duration;
+
+#[derive(Clone, Copy)]
+pub struct CastTiming {
+    pub bite: Duration,
+    pub reel: Duration,
+}
+
+impl Default for CastTiming {
+    fn default() -> Self {
+        Self {
+            bite: Duration::from_secs(24),
+            reel: Duration::from_secs(30),
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct Observation {
@@ -57,6 +73,17 @@ impl Cast {
     /// Use a monotonic clock. The host timestamps completed input events so
     /// slow transports don't shorten the rest interval under tension.
     pub fn step(&mut self, now: u64, obs: Observation, held: bool, since_input: u64) -> Action {
+        self.step_with(now, obs, held, since_input, CastTiming::default())
+    }
+
+    pub(crate) fn step_with(
+        &mut self,
+        now: u64,
+        obs: Observation,
+        held: bool,
+        since_input: u64,
+        timing: CastTiming,
+    ) -> Action {
         match self {
             Self::Idle => {
                 if !obs.ready {
@@ -75,7 +102,7 @@ impl Cast {
                 if obs.hit || *attempts >= 9 || now.saturating_sub(*start) >= 7000 {
                     *self = Self::Waiting {
                         start: now,
-                        wait: BiteWait::new(24.),
+                        wait: BiteWait::new(timing.bite.as_secs_f64()),
                     };
                     Action::Release
                 } else {
@@ -98,12 +125,13 @@ impl Cast {
                 Action::Hold
             }
             Self::Reeling { start, reel } => {
-                match reel.update(
+                match reel.update_with_limit(
                     now.saturating_sub(*start),
                     obs.reel,
                     obs.red,
                     held,
                     since_input,
+                    timing.reel,
                 ) {
                     ReelAction::Hold => Action::Hold,
                     ReelAction::Rest => Action::Rest,
