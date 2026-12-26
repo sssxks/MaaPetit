@@ -29,6 +29,10 @@ impl Approach {
         }
     }
 
+    pub(super) fn facing(&self) -> bool {
+        self.face_since.is_some()
+    }
+
     pub(super) fn advance(
         &mut self,
         now: u64,

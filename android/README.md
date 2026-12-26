@@ -65,6 +65,8 @@ adb shell am instrument -w -e mode patrol $runner
 - `search` 在每次松手和任务结束时报告累计计数。巡逻相邻两次决策之间的耗时归到前一个动作，包含等待画面的时间。最后一次追踪可能延续到按竿后的第一帧，因此这组数据不能再叠加到分段总耗时。
 - `walk`、`pan`、`track`、`recover`、`turn`、`eat` 分别对应普通行走、边走边转视角、跟鱼、脱困、原地转向和补给。`hidden` 表示工具按钮不可见，`patrol.landing_hidden_ms` 单独列出其中等待收鱼动画的时间。`observe` 是其他观察。
 - `with_shadows` 统计检测到鱼影的帧数。一条鱼可能占多帧。`patrol` 在可用鱼竿、尚未进入靠近阶段的帧上区分检测到鱼影和可达鱼影，另计实际开始靠近、就位、丢失和重按摇杆次数。
+- 有鱼影但没有选定目标时，每帧只计最近鱼影的首个原因。`above`、`below` 对应可抛区域上方和下方，`distant` 表示超出距离，`land` 和 `pier` 分别表示陆地和码头，`invalid` 和 `unselected` 表示数据无效和未选择可达目标。
+- 靠近失败时，`lost_gear`、`lost_shore`、`lost_shadow`、`lost_range`、`lost_match` 分别记录工具不可用、缺少可用岸线、看不到鱼影、全在范围外和没有匹配上原目标。`lost_while_facing` 是其中已经开始转身朝向鱼影的次数。
 - `edge` 和 `tail` 分别统计偏边缘、落在鱼后方时额外纠偏的竿数和时间。`from_px`、`to_px` 累加前后都只有一个可见鱼影的中心距离，分母为 `paired`。缺少相邻快照的竿归到 `unclassified`。
 - `runMs` 是任务实际耗时，包含已经抛出的最后一竿。每小时折算渔获取有鱼名的 `EVIDENCE` 数除以实际运行小时数。
 

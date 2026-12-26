@@ -280,7 +280,7 @@ impl Session {
         )?;
         if let Some(stats) = &mut self.profile {
             if gear == Gear::Ready {
-                stats.patrol_frame(!fish.is_empty(), target.is_some(), command);
+                stats.patrol_frame(fish, mask, target.is_some(), command);
             }
             if sample && baseline.is_some() {
                 stats.movement_check(stalled);
@@ -396,9 +396,13 @@ impl Session {
         if let Step::Walk(direction) = step {
             return Some(Command::Walk(direction, false));
         }
-        self.approach = None;
+        let approach = self.approach.take()?;
         if let Some(stats) = &mut self.profile {
-            stats.positioned(matches!(step, Step::Ready));
+            if matches!(step, Step::Ready) {
+                stats.positioned();
+            } else {
+                stats.lost(gear, shore.is_some(), approach.facing(), fish, mask);
+            }
         }
         if matches!(step, Step::Ready) {
             // Release the stick before the fresh, stationary aim frame.

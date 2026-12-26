@@ -1,7 +1,8 @@
 //! Attribute intervals between decisions to the last issued command.
 //! These are wall-clock exposures, not CPU times or distances travelled.
 use super::Session;
-use petit_task::Command;
+use petit_hud::OutOfReach;
+use petit_task::{Command, Gear};
 use serde::Serialize;
 
 enum Phase {
@@ -23,9 +24,22 @@ struct Patrol {
     available_frames: u64,
     detected_frames: u64,
     reachable_frames: u64,
+    above: u64,
+    below: u64,
+    distant: u64,
+    land: u64,
+    pier: u64,
+    invalid: u64,
+    unselected: u64,
     approaches: u64,
     positioned: u64,
     lost: u64,
+    lost_gear: u64,
+    lost_shore: u64,
+    lost_shadow: u64,
+    lost_range: u64,
+    lost_match: u64,
+    lost_while_facing: u64,
     movement_checks: u64,
     stalled: u64,
     rearmed: u64,
@@ -63,18 +77,60 @@ struct Corrections {
 }
 
 impl Search {
-    pub(super) fn patrol_frame(&mut self, detected: bool, reachable: bool, command: Command) {
-        self.patrol.available_frames += 1;
-        self.patrol.detected_frames += u64::from(detected);
-        self.patrol.reachable_frames += u64::from(reachable);
-        self.patrol.approaches += u64::from(matches!(command, Command::Face(_)));
+    pub(super) fn patrol_frame(
+        &mut self,
+        fish: &[[f32; 2]],
+        mask: &[u8],
+        reachable: bool,
+        command: Command,
+    ) {
+        let p = &mut self.patrol;
+        p.available_frames += 1;
+        p.approaches += u64::from(matches!(command, Command::Face(_)));
+        let Some(&nearest) = fish.first() else { return };
+        p.detected_frames += 1;
+        if reachable {
+            p.reachable_frames += 1;
+            return;
+        }
+        // One reason per rejected frame, using the detector's nearest box.
+        // Only recheck it when profiling an unsuccessful selection.
+        match petit_hud::water_target(mask, nearest) {
+            Err(OutOfReach::Above) => p.above += 1,
+            Err(OutOfReach::Below) => p.below += 1,
+            Err(OutOfReach::Distant) => p.distant += 1,
+            Err(OutOfReach::Land) => p.land += 1,
+            Err(OutOfReach::Pier) => p.pier += 1,
+            Err(OutOfReach::Invalid) => p.invalid += 1,
+            Ok(_) => p.unselected += 1,
+        }
     }
 
-    pub(super) fn positioned(&mut self, ready: bool) {
-        if ready {
-            self.patrol.positioned += 1;
+    pub(super) fn positioned(&mut self) {
+        self.patrol.positioned += 1;
+    }
+
+    pub(super) fn lost(
+        &mut self,
+        gear: Gear,
+        shore: bool,
+        facing: bool,
+        fish: &[[f32; 2]],
+        mask: &[u8],
+    ) {
+        let p = &mut self.patrol;
+        p.lost += 1;
+        p.lost_while_facing += u64::from(facing);
+        if gear != Gear::Ready {
+            p.lost_gear += 1;
+        } else if !shore {
+            p.lost_shore += 1;
+        } else if fish.is_empty() {
+            p.lost_shadow += 1;
+        } else if petit_hud::reachable_fish(mask, fish).next().is_none() {
+            p.lost_range += 1;
         } else {
-            self.patrol.lost += 1;
+            p.lost_match += 1;
         }
     }
 
@@ -189,8 +245,37 @@ mod tests {
         assert_eq!(stats.patrol.detected_frames, 3);
         assert_eq!(stats.patrol.reachable_frames, 2);
         assert_eq!(stats.patrol.approaches, 1);
+        assert_eq!(stats.patrol.above, 1);
+        assert_eq!(stats.patrol.lost_shadow, 1);
         assert_eq!(stats.patrol.lost, 1);
         assert_eq!(stats.patrol.positioned, 0);
+    }
+
+    #[test]
+    fn count_each_frame_once_even_when_the_nearest_shadow_is_unreachable() {
+        let mut stats = Search::default();
+        let mut mask = vec![1; 320 * 192];
+        mask[64 * 320 + 160] = 2;
+        let near = [640., 240.];
+        let far = [150., 260.];
+        let open = [700., 240.];
+        stats.patrol_frame(&[near, far], &mask, false, Command::Wait);
+        stats.patrol_frame(&[near, open], &mask, true, Command::Face([0.5, 0.3]));
+        stats.lost(Gear::Ready, true, false, &[far], &mask);
+        stats.lost(Gear::Ready, true, true, &[far, open], &mask);
+        stats.lost(Gear::Ready, false, true, &[open], &mask);
+        stats.lost(Gear::Unavailable, false, false, &[], &[]);
+        let p = &stats.patrol;
+        assert_eq!(p.detected_frames, 2);
+        assert_eq!(p.reachable_frames, 1);
+        assert_eq!(p.pier, 1);
+        assert_eq!(p.distant, 0);
+        assert_eq!(p.lost, 4);
+        assert_eq!(
+            [p.lost_range, p.lost_match, p.lost_gear, p.lost_shore],
+            [1; 4]
+        );
+        assert_eq!(p.lost_while_facing, 2);
     }
 
     #[test]
