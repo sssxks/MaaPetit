@@ -1,3 +1,12 @@
+mod lower;
+mod node;
+mod params;
+
+/// Compile a static, channels-last INT8 graph into a portable execution plan.
+pub fn compile(blob: &[u8]) -> anyhow::Result<crate::Model> {
+    lower::lower(&graph(blob)?)
+}
+
 use anyhow::{Context, Result, ensure};
 use onnx_rs::ast::{Dimension, Graph, TypeValue, ValueInfo};
 use std::collections::{BTreeMap, HashSet};

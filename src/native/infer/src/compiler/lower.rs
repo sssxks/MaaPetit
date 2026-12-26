@@ -1,0 +1,248 @@
+use super::node::{Attributes, axis, reshape};
+use super::params::{Params, Weights, dimensions, remap};
+use crate::Model;
+use crate::op::{Binary, Op, Step};
+use crate::shape::{self, Shape};
+use anyhow::{Context, Result, bail, ensure};
+use onnx_rs::ast::{DataType, Dimension, Graph, Node, TypeValue, ValueInfo};
+use std::collections::HashMap;
+
+fn float_shape(value: &ValueInfo<'_>) -> Result<Vec<usize>> {
+    let Some(TypeValue::Tensor(t)) = value.r#type.as_ref().and_then(|t| t.value.as_ref()) else {
+        bail!("expected tensor")
+    };
+    ensure!(t.elem_type == DataType::Float, "expected float32 boundary");
+    t.shape
+        .as_ref()
+        .context("missing shape")?
+        .dim
+        .iter()
+        .map(|d| match d.value {
+            Dimension::Value(n) => Ok(usize::try_from(n)?),
+            Dimension::Param(name) => bail!("dynamic dimension {name}"),
+        })
+        .collect()
+}
+
+struct Builder<'a> {
+    weights: Weights<'a>,
+    ids: HashMap<&'a str, usize>,
+    shapes: Vec<Shape>,
+    steps: Vec<Step>,
+}
+
+pub(super) fn lower(graph: &Graph<'_>) -> Result<Model> {
+    let ([input], [output]) = (graph.input.as_slice(), graph.output.as_slice()) else {
+        bail!("expected one input and one output")
+    };
+    let mut b = Builder {
+        weights: graph.initializer.iter().map(|t| (t.name(), t)).collect(),
+        ids: HashMap::new(),
+        shapes: Vec::new(),
+        steps: Vec::new(),
+    };
+    b.emit(input.name, vec![], Op::Input(float_shape(input)?))?;
+    for n in &graph.node {
+        b.lower(n)
+            .with_context(|| format!("{} {}.{}", n.name, n.domain, n.op_type.as_str()))?;
+    }
+    ensure!(
+        b.ids.get(output.name) == Some(&(b.steps.len() - 1)),
+        "expected graph output at end of tape"
+    );
+    ensure!(
+        b.shapes.last().unwrap().dims == float_shape(output)?,
+        "model output shape mismatch"
+    );
+    Model::prepare(b.steps)
+}
+
+impl<'a> Builder<'a> {
+    fn emit(&mut self, name: &'a str, inputs: Vec<usize>, op: Op) -> Result<usize> {
+        let id = self.steps.len();
+        let step = Step {
+            name: name.to_owned(),
+            inputs,
+            op,
+        };
+        let shape = shape::infer(&step, &self.shapes)?;
+        self.shapes.push(shape);
+        self.steps.push(step);
+        self.ids.insert(name, id);
+        Ok(id)
+    }
+
+    fn value(&mut self, key: &'a str) -> Result<usize> {
+        if let Some(&id) = self.ids.get(key) {
+            return Ok(id);
+        }
+        let t = self
+            .weights
+            .get(key)
+            .with_context(|| format!("unknown value {key}"))?;
+        ensure!(t.data_type() == DataType::Float, "invalid float operand");
+        self.emit(
+            key,
+            vec![],
+            Op::Constant {
+                dims: dimensions(t.dims())?,
+                data: t.as_f32().context("missing float payload")?.into_owned(),
+            },
+        )
+    }
+
+    fn lower(&mut self, n: &'a Node<'a>) -> Result<()> {
+        let op = n.op_type.as_str();
+        let key = (n.domain, op);
+        let input_slots: Vec<usize> = match key {
+            ("", "Concat") => (0..n.input.len()).collect(),
+            ("", "Add" | "Sub" | "Mul" | "Div") => vec![0, 1],
+            ("com.microsoft", "QLinearAdd") => vec![0, 3],
+            ("com.microsoft", "QLinearConcat") => {
+                ensure!(
+                    n.input.len() >= 5 && (n.input.len() - 2).is_multiple_of(3),
+                    "invalid concat"
+                );
+                (2..n.input.len()).step_by(3).collect()
+            }
+            _ => vec![0],
+        };
+        let inputs = input_slots
+            .iter()
+            .map(|&i| self.value(n.input.get(i).context("missing operand")?))
+            .collect::<Result<Vec<_>>>()?;
+        ensure!(!inputs.is_empty(), "empty inputs");
+        let dims = &self.shapes[inputs[0]].dims;
+        let rank = dims.len();
+        let axis_of = |default| axis(n.int("axis", default), rank);
+        let p = Params {
+            node: n,
+            weights: &self.weights,
+        };
+        if key == ("", "Split") {
+            let axis = axis_of(0)?;
+            let lengths = dimensions(&p.ints(1)?)?;
+            let dims = dims.clone();
+            ensure!(lengths.len() == n.output.len(), "split outputs");
+            let mut offset = 0;
+            for (&name, len) in n.output.iter().zip(lengths) {
+                let mut start = vec![0; rank];
+                start[axis] = offset;
+                let mut to = dims.clone();
+                to[axis] = len;
+                self.emit(name, inputs.clone(), Op::Slice { start, dims: to })?;
+                offset += len;
+            }
+            ensure!(offset == dims[axis], "incomplete split");
+            return Ok(());
+        }
+        let &[name] = n.output.as_slice() else {
+            bail!("expected one output")
+        };
+        let command = match key {
+            ("", "QuantizeLinear") => Op::Quantize(p.quant(1)?),
+            ("", "DequantizeLinear") => Op::Dequantize(p.quant(1)?),
+            ("com.microsoft", "QLinearConv") => Op::Conv(Box::new(p.conv()?)),
+            ("petit", "Lookup") => Op::Lookup(p.bytes(1, DataType::Uint8)?.into_owned()),
+            ("com.microsoft", "QLinearAdd") => {
+                Op::QuantAdd([p.quant(1)?, p.quant(4)?, p.quant(6)?])
+            }
+            ("com.microsoft", "NhwcMaxPool") => {
+                ensure!(
+                    n.list("kernel_shape") == Some(&[5, 5])
+                        && n.list("pads") == Some(&[2, 2, 2, 2])
+                        && n.list("strides").is_none_or(|d| d == [1, 1])
+                        && n.list("dilations").is_none_or(|d| d == [1, 1])
+                        && n.int("ceil_mode", 0) == 0
+                        && n.string("auto_pad", b"NOTSET") == b"NOTSET",
+                    "expected 5x5 same max pool"
+                );
+                Op::MaxPool { size: 5 }
+            }
+            ("com.microsoft", "QLinearConcat") => {
+                let out = p.quant(0)?;
+                let tables = input_slots
+                    .iter()
+                    .map(|&i| Ok(remap(p.quant(i + 1)?, out)))
+                    .collect::<Result<_>>()?;
+                Op::Concat {
+                    axis: axis_of(0)?,
+                    tables,
+                }
+            }
+            ("", "Concat") => Op::Concat {
+                axis: axis_of(0)?,
+                tables: vec![],
+            },
+            ("", "Reshape") => Op::Reshape(reshape(dims, &p.ints(1)?)?),
+            ("", "Transpose") => {
+                Op::Transpose(dimensions(n.list("perm").context("missing permutation")?)?)
+            }
+            ("", "Gather") => {
+                ensure!(axis_of(0)? == 0, "only row gather supported");
+                Op::GatherRows {
+                    dims: dimensions(p.get(1)?.dims())?,
+                    indices: dimensions(&p.ints(1)?)?,
+                }
+            }
+            ("", "Slice") => {
+                ensure!(n.input.len() == 4, "expected static unit slice");
+                let (starts, ends, axes) = (p.ints(1)?, p.ints(2)?, p.ints(3)?);
+                ensure!(
+                    starts.len() == axes.len() && ends.len() == axes.len(),
+                    "invalid slice indices"
+                );
+                let mut start = vec![0; rank];
+                let mut to = dims.clone();
+                for i in 0..axes.len() {
+                    let d = axis(axes[i], rank)?;
+                    start[d] = usize::try_from(starts[i])?;
+                    to[d] = usize::try_from(ends[i])?
+                        .min(dims[d])
+                        .checked_sub(start[d])
+                        .context("reversed slice")?;
+                }
+                Op::Slice { start, dims: to }
+            }
+            ("", "Resize") => {
+                let sizes = dimensions(&p.ints(3)?)?;
+                ensure!(
+                    rank == 4
+                        && sizes.len() == 4
+                        && sizes[..2] == dims[..2]
+                        && n.string("mode", b"nearest") == b"linear"
+                        && n.string("coordinate_transformation_mode", b"half_pixel")
+                            == b"half_pixel"
+                        && n.int("exclude_outside", 0) == 0
+                        && n.int("antialias", 0) == 0,
+                    "expected half-pixel bilinear resize"
+                );
+                Op::Resize {
+                    height: sizes[2],
+                    width: sizes[3],
+                }
+            }
+            ("", "Pad") => {
+                let pads = dimensions(&p.ints(1)?)?;
+                ensure!(
+                    rank > 0
+                        && n.input.len() == 2
+                        && n.string("mode", b"constant") == b"constant"
+                        && pads.len() == 2 * rank
+                        && pads[..2 * rank - 1].iter().all(|&v| v == 0),
+                    "expected trailing zero pad"
+                );
+                Op::PadLast(pads[2 * rank - 1])
+            }
+            ("", "Softmax") => Op::Softmax(axis_of(-1)?),
+            ("", "Sigmoid") => Op::Sigmoid,
+            ("", "Add") => Op::Binary(Binary::Add),
+            ("", "Sub") => Op::Binary(Binary::Sub),
+            ("", "Div") => Op::Binary(Binary::Div),
+            ("", "Mul") => Op::Binary(Binary::Mul),
+            _ => bail!("unsupported operation {}.{op}", n.domain),
+        };
+        self.emit(name, inputs, command)?;
+        Ok(())
+    }
+}
