@@ -1,10 +1,12 @@
-<LinearLayout android:id="@+id/summary" android:orientation="vertical"
-    android:layout_width="match_parent" android:layout_height="wrap_content" xmlns:android="http://schemas.android.com/apk/res/android">
-    <TextView android:id="@+id/last_run" style="@style/CoastText" android:text="@string/last_run" />
-    <TextView android:id="@+id/result" style="@style/CoastText" android:textSize="19sp"
-        android:layout_marginTop="4dp" android:textStyle="bold" android:textColor="#193C35"/>
-    <View android:layout_width="match_parent" android:layout_height="1dp"
-        android:layout_marginVertical="16dp" android:background="#DDE3D8"/>
-    <TextView android:id="@+id/state" style="@style/CoastText" android:textColor="#193C35"
-        android:textStyle="bold" android:textSize="16sp"/>
-</LinearLayout>
+<merge xmlns:android="http://schemas.android.com/apk/res/android">
+    <TextView style="@style/CoastText" android:textSize="28sp" android:textStyle="bold"
+        android:textColor="#193C35" android:text="@string/coastal_title"/>
+    <TextView style="@style/CoastText" android:layout_marginTop="6dp" android:text="@string/coast_hint"/>
+    <LinearLayout android:id="@+id/summary" android:orientation="vertical"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginVertical="12dp" android:background="@drawable/logbook" android:padding="14dp">
+        <TextView android:id="@+id/last_run" style="@style/CoastText" android:textSize="13sp" android:text="@string/last_run"/>
+        <TextView android:id="@+id/result" style="@style/CoastText" android:layout_marginTop="4dp"
+            android:textColor="#193C35"/>
+    </LinearLayout>
+</merge>

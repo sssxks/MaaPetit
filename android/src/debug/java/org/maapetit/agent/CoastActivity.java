@@ -9,7 +9,7 @@ import android.os.RemoteException;
 import android.view.View;
 import android.widget.Button;
 import android.widget.TextView;
-import android.widget.SeekBar;
+import android.widget.PopupMenu;
 import java.text.DateFormat;
 import java.util.Date;
 import rikka.shizuku.Shizuku;
@@ -53,21 +53,17 @@ public final class CoastActivity extends Activity {
         actions = findViewById(R.id.actions);
         connect = findViewById(R.id.connect);
 
-        findViewById(R.id.flower).setOnClickListener(v ->
-                startActivity(new Intent(this, FlowerActivity.class)));
+        findViewById(R.id.more).setOnClickListener(this::showTools);
         connect.setOnClickListener(v -> {
             if (!Shizuku.pingBinder()) {
-                state.setText(R.string.start_service);
+                showStatus(R.string.start_service);
             } else if (Shizuku.shouldShowRequestPermissionRationale()) {
-                state.setText(R.string.allow_service);
+                showStatus(R.string.allow_service);
             } else {
                 Shizuku.requestPermission(1);
             }
         });
-        findViewById(R.id.probe).setOnClickListener(v -> begin(Mode.PROBE));
-        findViewById(R.id.cast).setOnClickListener(v -> begin(Mode.CAST));
-        findViewById(R.id.patrol).setOnClickListener(v -> configurePatrol());
-        findViewById(R.id.back).setOnClickListener(v -> refresh());
+        findViewById(R.id.patrol).setOnClickListener(v -> begin(Mode.PATROL));
         Shizuku.addBinderReceivedListenerSticky(connected);
         Shizuku.addBinderDeadListener(disconnected);
         Shizuku.addRequestPermissionResultListener(permission);
@@ -78,48 +74,43 @@ public final class CoastActivity extends Activity {
         refresh();
     }
 
-    private SeekBar option(int id, int labelId, int template, int value, int min, int max) {
-        SeekBar bar = findViewById(id);
-        TextView label = findViewById(labelId);
-        bar.setMin(min);
-        bar.setMax(max);
-        bar.setProgress(value);
-        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            public void onProgressChanged(SeekBar view, int progress, boolean fromUser) {
-                label.setText(progress == 0 ? getString(R.string.patrol_no_food) : getString(template, progress));
-            }
-            public void onStartTrackingTouch(SeekBar view) {}
-            public void onStopTrackingTouch(SeekBar view) {}
+    private void showTools(View anchor) {
+        var menu = new PopupMenu(this, anchor);
+        if (actions.getVisibility() == View.VISIBLE) {
+            menu.getMenu().add(R.string.probe).setOnMenuItemClickListener(item -> {
+                begin(Mode.PROBE);
+                return true;
+            });
+            menu.getMenu().add(R.string.cast).setOnMenuItemClickListener(item -> {
+                begin(Mode.CAST);
+                return true;
+            });
+        }
+        menu.getMenu().add(R.string.flower_entry).setOnMenuItemClickListener(item -> {
+            startActivity(new Intent(this, FlowerActivity.class));
+            return true;
         });
-        label.setText(value == 0 ? getString(R.string.patrol_no_food) : getString(template, value));
-        return bar;
+        menu.show();
     }
 
-    private void configurePatrol() {
-        int[] limits = NativeRun.limits();
-        SeekBar casts = option(R.id.casts, R.id.casts_label, R.string.patrol_casts, limits[0], 1, limits[3]);
-        SeekBar minutes = option(R.id.minutes, R.id.minutes_label, R.string.patrol_minutes, limits[1]/60, 1, limits[4]/60);
-        SeekBar food = option(R.id.food, R.id.food_label, R.string.patrol_food, limits[2], 0, limits[5]);
-        actions.setVisibility(View.GONE);
-        findViewById(R.id.summary).setVisibility(View.GONE);
-        findViewById(R.id.patrol_options).setVisibility(View.VISIBLE);
-        findViewById(R.id.start_patrol).setOnClickListener(v -> begin(Mode.PATROL,
-                new NativeRun.Patrol(casts.getProgress(), minutes.getProgress()*60, food.getProgress())));
+    private void showStatus(int message) {
+        state.setVisibility(View.VISIBLE);
+        state.setText(message);
     }
 
     private void refresh() {
-        findViewById(R.id.summary).setVisibility(View.VISIBLE);
-        findViewById(R.id.patrol_options).setVisibility(View.GONE);
         boolean up = Shizuku.pingBinder();
         boolean allowed = up && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED;
         connect.setVisibility(allowed ? View.GONE : View.VISIBLE);
         actions.setVisibility(allowed ? View.VISIBLE : View.GONE);
-        state.setText(allowed ? R.string.connected : up ? R.string.authorize : R.string.offline);
+        if (allowed) state.setVisibility(View.GONE);
+        else showStatus(up ? R.string.authorize : R.string.offline);
         var prefs = getSharedPreferences("coastal", MODE_PRIVATE);
         long stamp = prefs.getLong("time", 0);
         TextView label = findViewById(R.id.last_run);
+        findViewById(R.id.summary).setVisibility(stamp > 0 ? View.VISIBLE : View.GONE);
         if (stamp > 0) {
-            String time = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM)
+            String time = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
                     .format(new Date(stamp));
             label.setText(getString(Mode.lastLabel(prefs), time));
         }
@@ -128,13 +119,9 @@ public final class CoastActivity extends Activity {
     }
 
     private void begin(Mode mode) {
-        begin(mode, null);
-    }
-
-    private void begin(Mode mode, NativeRun.Patrol patrol) {
         Intent game = getPackageManager().getLaunchIntentForPackage("com.HoYoverse.Planet");
         if (game == null || !Shizuku.pingBinder()) {
-            state.setText(R.string.no_game);
+            showStatus(R.string.no_game);
             return;
         }
         try {
@@ -145,22 +132,19 @@ public final class CoastActivity extends Activity {
             if (!getSharedPreferences("coastal", MODE_PRIVATE).edit()
                     .putLong("time", System.currentTimeMillis()).putString("mode", mode.argument)
                     .putString("last", getString(R.string.interrupted)).commit()) {
-                state.setText(R.string.launch_failed);
+                showStatus(R.string.launch_failed);
                 return;
             }
             startActivity(game);
             // Instrumentation restarts this app. Its UiAutomation connection is
             // owned by am, so am must outlive the launcher's binder connection.
-            // Only validated decimal integers and fixed mode names enter the shell command.
-            String options = patrol == null ? "" : " -e casts " + patrol.casts()
-                    + " -e seconds " + patrol.seconds()
-                    + (patrol.meals() == 0 ? "" : " -e meals " + patrol.meals());
+            String options = mode == Mode.PATROL ? " -e route island" : "";
             String command = "/system/bin/am instrument -w -e mode " + mode.argument + options
                     + " -e source launcher org.maapetit.flower.preview/org.maapetit.agent.CoastalRun"
                     + " </dev/null >/dev/null 2>&1 &";
             server.newProcess(new String[]{"/system/bin/sh", "-c", command}, null, null);
         } catch (RemoteException | RuntimeException error) {
-            state.setText(R.string.launch_failed);
+            showStatus(R.string.launch_failed);
             android.util.Log.e("MaaPetit", "Launch failed", error);
         }
     }

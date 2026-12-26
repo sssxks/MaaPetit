@@ -58,6 +58,12 @@ public final class CoastalRun extends Instrumentation {
     }
 
     private NativeRun.Route patrol(String mode) {
+        if (args.containsKey("route")) {
+            if (!"patrol".equals(mode) || !"island".equals(args.getString("route"))
+                    || args.containsKey("casts") || args.containsKey("seconds") || args.containsKey("meals"))
+                throw new IllegalArgumentException("Island patrol does not accept limits");
+            return new NativeRun.Island();
+        }
         if ("survey".equals(mode)) {
             if (args.containsKey("casts") || args.containsKey("meals") || !args.containsKey("seconds"))
                 throw new IllegalArgumentException("Survey requires seconds and forbids casts and meals");

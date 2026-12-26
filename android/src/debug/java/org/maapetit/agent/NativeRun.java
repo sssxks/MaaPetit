@@ -11,7 +11,7 @@ final class NativeRun implements AutoCloseable {
     enum Request { SCAN, AIM, BITE, REEL, EVIDENCE, DONE }
     enum Input { DELAY, SWIPE, AIM, ADJUST, RELEASE, HOLD, REST, STOP, MOVE }
     interface Agent extends Library {
-        int maapetit_patrol_limits_v1(int[] limits);
+        Pointer maapetit_run_island_v1();
         Pointer maapetit_run_new_v1(int patrol, long now);
         int maapetit_run_validate_patrol_v2(int casts, int seconds, int meals);
         Pointer maapetit_run_survey_v1(long now, int seconds);
@@ -28,14 +28,12 @@ final class NativeRun implements AutoCloseable {
     private final int[] out = new int[8];
     private Pointer handle;
 
-    static int[] limits() {
-        int[] limits = new int[6];
-        if (API.maapetit_patrol_limits_v1(limits) != 0) throw new IllegalStateException("无法加载巡逻参数");
-        return limits;
+    sealed interface Route permits Island, Patrol, Survey {
+        Pointer start(long now);
     }
 
-    sealed interface Route permits Patrol, Survey {
-        Pointer start(long now);
+    record Island() implements Route {
+        @Override public Pointer start(long now) { return API.maapetit_run_island_v1(); }
     }
 
     record Survey(int seconds) implements Route {
@@ -108,8 +106,13 @@ final class NativeRun implements AutoCloseable {
     void interrupt() { API.maapetit_run_interrupt_v1(handle); }
 
     String result(boolean patrol) throws Exception {
+        if (request() != Request.DONE) throw new IllegalStateException("Missing task result");
         byte[] json = new byte[8192];
         int n = API.maapetit_run_result_v1(handle, json, json.length);
+        while (n < 0 && json.length < 16 * 1024 * 1024) {
+            json = new byte[json.length * 2];
+            n = API.maapetit_run_result_v1(handle, json, json.length);
+        }
         if (n < 0) throw new IllegalStateException("Missing task result");
         var result = new JSONObject(new String(json, 0, n, StandardCharsets.UTF_8));
         var fish = result.getJSONArray("catches");
@@ -130,11 +133,14 @@ final class NativeRun implements AutoCloseable {
             if (!result.getString("reason").equals("complete")) return reason;
             return fish.length() == 0 ? "已提竿，渔获待确认" : "钓到" + fish.getString(0);
         }
+        var counts = new java.util.LinkedHashMap<String, Integer>();
+        for (int i = 0; i < fish.length(); i++) counts.merge(fish.getString(i), 1, Integer::sum);
         var names = new java.util.ArrayList<String>();
-        for (int i = 0; i < fish.length(); i++) names.add(fish.getString(i));
+        counts.forEach((name, count) -> names.add(count == 1 ? name : name + " × " + count));
         int meals = result.getInt("meal_requests");
-        return reason + (meals == 0 ? "" : "，点击快捷食物 " + meals + " 次") + "，尝试 " + result.getInt("attempts") + " 竿，咬钩 " + result.getInt("bites") + " 次，确认 " + fish.length() + " 条" +
-                (names.isEmpty() ? "" : "（" + String.join("、", names) + "）");
+        return reason + "\n抛竿 " + result.getInt("attempts") + " 次　咬钩 " + result.getInt("bites")
+                + " 次　钓获 " + fish.length() + " 条" + (meals == 0 ? "" : "　补给 " + meals + " 次")
+                + (names.isEmpty() ? "" : "\n" + String.join("、", names));
     }
 
     @Override public void close() {
