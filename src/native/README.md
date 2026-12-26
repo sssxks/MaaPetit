@@ -110,7 +110,7 @@ cargo build --locked --release -p petit-agent
 ### 图像与触屏
 
 - `maapetit_flower_scan_v1` 读取 1280×720 的 BGR、RGBA 或 BGRA 画面。应先去黑边并归一化，保留原始内容宽高比。令 `r = (宽 / 高) / (16 / 9)`，传入 `sx = min(1, 1/r)`、`sy = min(1, r)`。只扫描当前页完整、未高亮的卡片。
-- 已有自己的定位器时，`maapetit_flower_read_v1` 可直接读一批 80×80 卡片。图标索引除以 2 取花名，偶数为花苞。-1 表示花色未知。数据由 [导出工具](ffi/examples/export_atlas.py) 从仓库内两份 NPZ 生成。
+- 已有自己的定位器时，`maapetit_flower_read_v1` 可直接读一批 80×80 卡片。图标索引除以 2 取花名，偶数为花苞。-1 表示花色未知。Android 构建时，`exportAtlas` 调用 [Rust 导出工具](flower/examples/export_atlas.rs)，与桌面端共用[两份 NPZ 的读取和校验逻辑](flower/src/npz.rs)。
 - `maapetit_flower_preview_v1` 识别预览轮廓，调用方应优先排查红框。`maapetit_flower_changed_v1` 比较落点周围两帧。行步长按字节计算，可包含填充。
 - `maapetit_flower_touch_v1` 接受屏幕像素中的内容矩形 `view`（左、上、宽、高）。`fullscreen` 表示采用原生全屏界面顶部限制。动作中的点和网格向量使用 1280×720 坐标。
 

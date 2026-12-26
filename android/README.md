@@ -147,7 +147,7 @@ uv run --frozen --inexact python -m android.coastal --cast --result "$env:TEMP\c
 
 ## 构建
 
-已在 Windows 上使用 JDK 21、Gradle 8.8、Android SDK Platform 35、Build Tools 35.0.0、NDK r27d、仓库指定的 Rust、uv 和 Node.js 22.23 构建。调试包通过 Node.js 的 `stripTypeScriptTypes` 打包桌面端的料理规划逻辑。Gradle 通过 uv 在构建机上导出仓库中的花卉图鉴与数字模板，手机无需 Python。指定 SDK 根目录和实际的 NDK 版本目录后，在仓库根目录运行以下命令。
+已在 Windows 上使用 JDK 21、Gradle 8.8、Android SDK Platform 35、Build Tools 35.0.0、NDK r27d、仓库指定的 Rust 和 Node.js 22.23 构建。调试包通过 Node.js 的 `stripTypeScriptTypes` 打包桌面端的料理规划逻辑。Gradle 的 `exportAtlas` 任务在构建机上用 Rust 导出花卉图鉴与数字模板，导出过程无需 Python。指定 SDK 根目录和实际的 NDK 版本目录后，在仓库根目录运行以下命令。
 
 ```powershell
 $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"

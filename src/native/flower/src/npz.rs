@@ -90,33 +90,37 @@ fn labels(array: NpyFile<&[u8]>) -> Result<Vec<u8>> {
     let DType::Plain(t) = array.dtype() else {
         return Err(error.into());
     };
-    macro_rules! decode {
-        ($ty:ty) => {
-            array
-                .data::<$ty>()
-                .map_err(|_| error)?
-                .map(|v| {
-                    let v = v.map_err(|_| error)? as f64;
-                    let digit = v as u8;
-                    if f64::from(digit) != v {
-                        return Err(error.to_owned());
-                    }
-                    Ok(digit)
-                })
-                .collect()
-        };
+    // NumPy producers can use different widths and byte orders. Convert only
+    // exact digits, before narrowing can turn 256 or a fraction into a label.
+    fn decode<T: npyz::Deserialize>(
+        array: NpyFile<&[u8]>,
+        number: impl Fn(T) -> f64,
+    ) -> Result<Vec<u8>> {
+        array
+            .data::<T>()
+            .map_err(|e| e.to_string())?
+            .map(|v| {
+                let value = number(v.map_err(|e| e.to_string())?);
+                let digit = value as u8;
+                if f64::from(digit) != value {
+                    return Err(format!("花卡数量标签无效：{value}"));
+                }
+                Ok(digit)
+            })
+            .collect()
     }
     match (t.type_char(), t.size_field()) {
-        (TypeChar::Int, 1) => decode!(i8),
-        (TypeChar::Int, 2) => decode!(i16),
-        (TypeChar::Int, 4) => decode!(i32),
-        (TypeChar::Int, 8) => decode!(i64),
-        (TypeChar::Uint, 1) => decode!(u8),
-        (TypeChar::Uint, 2) => decode!(u16),
-        (TypeChar::Uint, 4) => decode!(u32),
-        (TypeChar::Uint, 8) => decode!(u64),
-        (TypeChar::Float, 4) => decode!(f32),
-        (TypeChar::Float, 8) => decode!(f64),
+        (TypeChar::Int, 1) => decode::<i8>(array, f64::from),
+        (TypeChar::Int, 2) => decode::<i16>(array, f64::from),
+        (TypeChar::Int, 4) => decode::<i32>(array, f64::from),
+        (TypeChar::Int, 8) => decode::<i64>(array, |v| v as f64),
+        (TypeChar::Uint, 1) => decode::<u8>(array, f64::from),
+        (TypeChar::Uint, 2) => decode::<u16>(array, f64::from),
+        (TypeChar::Uint, 4) => decode::<u32>(array, f64::from),
+        (TypeChar::Uint, 8) => decode::<u64>(array, |v| v as f64),
+        (TypeChar::Float, 2) => decode::<npyz::half::f16>(array, f64::from),
+        (TypeChar::Float, 4) => decode::<f32>(array, f64::from),
+        (TypeChar::Float, 8) => decode::<f64>(array, std::convert::identity),
         _ => Err(error.into()),
     }
 }

@@ -111,11 +111,16 @@ def stageAgent = tasks.register('stageAgent', Copy) {
 
 def atlas = layout.buildDirectory.dir('generated/flowerAtlas')
 def exportAtlas = tasks.register('exportAtlas', Exec) {
-    def exporter = new File(nativeRoot, 'ffi/examples/export_atlas.py')
+    def flower = new File(nativeRoot, 'flower')
     def data = file('../resource/data')
-    inputs.files exporter, new File(data, 'flower_inventory.npz'), new File(data, 'flower_ui.npz')
+    inputs.files new File(data, 'flower_inventory.npz'), new File(data, 'flower_ui.npz')
+    inputs.files new File(workspace, 'Cargo.toml'), new File(workspace, 'Cargo.lock'),
+            new File(flower, 'Cargo.toml'), new File(flower, 'examples/export_atlas.rs')
+    inputs.dir new File(flower, 'src')
     outputs.dir atlas
-    commandLine 'uv', 'run', '--python', '3.12', '--script', exporter, data, atlas.get().asFile
+    workingDir workspace
+    commandLine 'cargo', 'run', '--locked', '--release', '-p', 'petit-flower', '--features', 'npz',
+            '--example', 'export_atlas', '--', data, atlas.get().asFile
 }
 
 android {
