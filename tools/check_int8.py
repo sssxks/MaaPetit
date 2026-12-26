@@ -16,6 +16,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 import cv2
@@ -128,7 +129,6 @@ def tensor(data: ZipFile, path: str, case: Case) -> Tensor:
 
 
 def compile_model(data: ZipFile, case: Case, paths: list[str], artifact: Path) -> None:
-    artifact.parent.mkdir(parents=True, exist_ok=True)
     mode = "quantize-search" if artifact.stem == "fish_search" else "quantize"
     command = [COMPILER, mode, MODELS / case.source, "-", artifact]
     with subprocess.Popen(command, stdin=subprocess.PIPE) as child:
@@ -175,7 +175,7 @@ def overlap(a: Box, b: Box) -> float:
 Counts = npt.NDArray[np.int64]
 
 
-def count_boxes(labels: bytes, raw: Tensor, counts: Counts) -> None:
+def count_boxes(labels: bytes, raw: Tensor, counts: Counts) -> list[int]:
     left: list[Box] = []
     for line in labels.splitlines():
         if line.strip():
@@ -191,7 +191,8 @@ def count_boxes(labels: bytes, raw: Tensor, counts: Counts) -> None:
                     ),
                 )
             )
-    for box in boxes(raw):
+    predictions = boxes(raw)
+    for box in predictions:
         score, index = max(
             ((overlap(box, ref), i) for i, ref in enumerate(left)), default=(0, 0)
         )
@@ -202,6 +203,7 @@ def count_boxes(labels: bytes, raw: Tensor, counts: Counts) -> None:
             counts[box[0], 1] += 1
     for c, _ in left:
         counts[c, 2] += 1
+    return sorted(c for c, _ in predictions)
 
 
 def count_pixels(labels: Image, raw: Tensor, counts: Counts) -> None:
@@ -260,11 +262,8 @@ def verify(
             stem = path.rsplit(".", 1)[0]
             if case.detector:
                 text = data.read(stem.replace("/images/", "/labels/") + ".txt")
-                count_boxes(text, expected, reference)
-                count_boxes(text, actual, candidate)
-                changed += sorted(c for c, _ in boxes(actual)) != sorted(
-                    c for c, _ in boxes(expected)
-                )
+                full_classes = count_boxes(text, expected, reference)
+                changed += count_boxes(text, actual, candidate) != full_classes
                 total += 1
             else:
                 mask = decode(
@@ -334,10 +333,14 @@ def main() -> None:
     for name in args.models:
         case = CASES[name]
         path = args.directory / f"{case.release}.zip"
-        artifact = args.out / Path(case.source).parent / (name + ".petit")
+        output = args.out / Path(case.source).parent / (name + ".petit")
+        output.parent.mkdir(parents=True, exist_ok=True)
         with path.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        with ZipFile(path) as data:
+        # A decode or verification error can leave the compiler with a valid
+        # prefix of the stream. Keep that partial run out of the model folder.
+        with ZipFile(path) as data, TemporaryDirectory(dir=output.parent) as tmp:
+            artifact = Path(tmp) / output.name
             train, validation = split(data, case, args.samples or case.samples)
             print(
                 f"{name} from {case.release} ({len(train)} calibration frames)",
@@ -357,9 +360,10 @@ def main() -> None:
                 for part, paths in validation.items():
                     report[part] = verify(data, case, paths, artifact, args.threads)
                     print(part, json.dumps(report[part]), flush=True)
-            artifact.with_suffix(".json").write_text(
-                json.dumps(report, indent=2) + "\n", encoding="utf8"
-            )
+            summary = artifact.with_suffix(".json")
+            summary.write_text(json.dumps(report, indent=2) + "\n", encoding="utf8")
+            artifact.replace(output)
+            summary.replace(output.with_suffix(".json"))
 
 
 if __name__ == "__main__":
