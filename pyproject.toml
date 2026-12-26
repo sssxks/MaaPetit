@@ -19,6 +19,7 @@ release = [
 ]
 models = [
     "onnx>=1.16.0,<2",
+    "onnxruntime==1.22.0",
 ]
 dev = [
     { include-group = "release" },

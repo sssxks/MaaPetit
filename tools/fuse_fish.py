@@ -73,6 +73,8 @@ def tables(model, groups):
         probe.SerializeToString(), providers=["CPUExecutionProvider"]
     )
     (values,) = session.run(None, {"bytes": np.arange(256, dtype=np.uint8)})
+    if not isinstance(values, np.ndarray) or values.dtype != np.uint8:
+        raise ValueError("Expected a dense byte tensor for the lookup tables")
     return values.reshape(len(groups), 256)
 
 

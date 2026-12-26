@@ -89,9 +89,12 @@ if __name__ == "__main__":
     for path in args.validation:
         frame = inputs(path)
         (logits,) = session.run(["logits"], frame)
-        if logits.shape != (1, 3, 192, 320) or not np.isfinite(logits).all():
-            raise ValueError(f"Invalid segmentation on {path}")
         (baseline,) = original.run(["logits"], frame)
+        if not isinstance(logits, np.ndarray) or not isinstance(baseline, np.ndarray):
+            raise ValueError(f"Expected dense segmentation tensors on {path}")
+        for result in (logits, baseline):
+            if result.shape != (1, 3, 192, 320) or not np.isfinite(result).all():
+                raise ValueError(f"Invalid segmentation on {path}")
         print(
             path.name,
             "pixel agreement",
