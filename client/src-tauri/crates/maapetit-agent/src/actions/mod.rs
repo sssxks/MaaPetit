@@ -10,6 +10,8 @@ mod inspect;
 mod key;
 mod message;
 mod movement;
+#[cfg(windows)]
+pub(crate) mod start_game;
 mod template;
 mod vision;
 mod zh;
@@ -32,8 +34,11 @@ pub(super) const ACTIONS: &[(&str, Action)] = &[
     #[cfg(windows)]
     ("maapetit.flower_placement", flower::run),
     #[cfg(windows)]
+    ("maapetit.start_game", start_game::run),
+    #[cfg(windows)]
     ("maapetit.close_game", close_game::run),
     ("maapetit.claim_footprints", claim::footprints),
+    ("maapetit.claim_encyclopedia", claim::encyclopedia),
     ("maapetit.claim_mail", claim::mail),
     ("maapetit.claim_events", claim::events),
     ("InspectUIAction", inspect::run),
