@@ -33,17 +33,32 @@ public final class CoastalModels implements AutoCloseable {
 
     private static final Agent API = Native.load("petit_agent", Agent.class);
     private static final int BOX_FIELDS = 6;
-    private final float[] fishOutput = new float[6 * 5040];
     private float[] boxes = new float[BOX_FIELDS * 16];
     private final int[] pixels = new int[W * H];
     enum Search { FULL, AUTO, FAST }
-    private final Model fish, reticle, search;
+    private final Fish fish, search;
+    private final Model reticle;
     private final Search policy;
     private long lastFullScan;
     private final CoastalCore.Finder finder;
     private boolean closed;
 
-    private static final class Model implements AutoCloseable {
+    interface Fish extends AutoCloseable {
+        int detect(int[] pixels, float[] boxes) throws OrtException;
+        String finishProfile() throws IOException, OrtException;
+        @Override void close() throws OrtException;
+    }
+
+    static byte[] asset(AssetManager assets, String path) throws IOException {
+        try (InputStream stream = assets.open(path)) {
+            ByteArrayOutputStream data = new ByteArrayOutputStream();
+            byte[] chunk = new byte[16384];
+            for (int n; (n = stream.read(chunk)) != -1;) data.write(chunk, 0, n);
+            return data.toByteArray();
+        }
+    }
+
+    private static class Model implements AutoCloseable {
         final OrtSession session;
         // Closing SessionOptions unloads custom libraries. Keep the callbacks
         // alive through the last inference and session destruction.
@@ -57,15 +72,12 @@ public final class CoastalModels implements AutoCloseable {
             input = ByteBuffer.allocateDirect(3 * width * height * Float.BYTES)
                     .order(ByteOrder.nativeOrder()).asFloatBuffer();
             options = new OrtSession.SessionOptions();
-            try (InputStream stream = assets.open(path)) {
+            try {
                 if (BuildConfig.FISH_LOOKUP && path.startsWith("fish_"))
                     options.registerCustomOpLibrary("libpetit_lookup.so");
                 if (profile != null) options.enableProfiling(profile);
                 tuning.configureCpu(options, tuning.fishThreads());
-                ByteArrayOutputStream data = new ByteArrayOutputStream();
-                byte[] chunk = new byte[16384];
-                for (int n; (n = stream.read(chunk)) != -1;) data.write(chunk, 0, n);
-                session = OrtEnvironment.getEnvironment().createSession(data.toByteArray(), options);
+                session = OrtEnvironment.getEnvironment().createSession(asset(assets, path), options);
             } catch (IOException | OrtException | RuntimeException | Error error) {
                 options.close();
                 throw error;
@@ -91,17 +103,42 @@ public final class CoastalModels implements AutoCloseable {
         }
     }
 
+    private static final class OrtFish extends Model implements Fish {
+        private final float[] raw = new float[6 * 5040];
+
+        OrtFish(AssetManager assets, String name, ScanOptions tuning, String profile) throws IOException, OrtException {
+            super(assets, name + ".onnx", 640, 384, tuning, profile);
+        }
+
+        @Override public int detect(int[] pixels, float[] boxes) throws OrtException {
+            CoastalCore.fillTensor(pixels, -1, -1, input);
+            FloatBuffer output = run();
+            if (output.remaining() != raw.length) throw new IllegalStateException("Unexpected fish output");
+            output.get(raw);
+            return API.maapetit_fish_boxes_v1(raw, raw.length, boxes, boxes.length / BOX_FIELDS);
+        }
+
+        @Override public String finishProfile() throws OrtException { return session.endProfiling(); }
+    }
+
+    private static Fish openFish(AssetManager assets, String name, ScanOptions tuning, String profile)
+            throws IOException, OrtException {
+        return BuildConfig.PETIT_FISH
+                ? new NativeFish(asset(assets, name + ".petit"), tuning.fishThreads(), profile)
+                : new OrtFish(assets, name, tuning, profile);
+    }
+
     CoastalModels(AssetManager assets, ScanOptions tuning, String profile, Search policy) throws IOException, OrtException {
         this.policy = policy;
         boolean fastSearch = policy == Search.FAST || (policy == Search.AUTO
-                && java.util.Arrays.asList(assets.list("")).contains("fish_search.onnx"));
+                && java.util.Arrays.asList(assets.list("")).contains(BuildConfig.PETIT_FISH ? "fish_search.petit" : "fish_search.onnx"));
         byte[] miss = loadPattern(assets, "cast_bobber_miss.png");
         byte[] hit = loadPattern(assets, "cast_bobber_hit.png");
-        fish = new Model(assets, "fish_det.onnx", 640, 384, tuning, fastSearch ? null : profile);
+        fish = openFish(assets, "fish_det", tuning, fastSearch ? null : profile);
         try {
             reticle = new Model(assets, "reticle_cls.onnx", 96, 96, tuning, null);
             try {
-                search = fastSearch ? new Model(assets, "fish_search.onnx", 640, 384, tuning, profile) : null;
+                search = fastSearch ? openFish(assets, "fish_search", tuning, profile) : null;
                 try {
                     finder = new CoastalCore.Finder(miss, hit);
                 } catch (RuntimeException | LinkageError error) {
@@ -173,7 +210,7 @@ public final class CoastalModels implements AutoCloseable {
         }
     }
 
-    String finishProfile() throws OrtException { return (search == null ? fish : search).session.endProfiling(); }
+    String finishProfile() throws IOException, OrtException { return (search == null ? fish : search).finishProfile(); }
 
     record Box(float x, float y, float w, float h, float score, boolean gold) {
         double cx() { return Math.rint(x) + Math.max(1, Math.rint(w)) / 2; }
@@ -190,16 +227,11 @@ public final class CoastalModels implements AutoCloseable {
         }
     }
 
-    private List<Box> detectFish(Model fish) throws OrtException {
-        CoastalCore.fillTensor(pixels, -1, -1, fish.input);
-        FloatBuffer output = fish.run();
-        if (output.remaining() != fishOutput.length) throw new IllegalStateException("Unexpected fish_det output");
-        // ONNX Runtime can return a heap buffer, including a read-only view.
-        output.get(fishOutput);
+    private List<Box> detectFish(Fish fish) throws OrtException {
         int count;
         while (true) {
             int capacity = boxes.length / BOX_FIELDS;
-            count = API.maapetit_fish_boxes_v1(fishOutput, fishOutput.length, boxes, capacity);
+            count = fish.detect(pixels, boxes);
             if (count < 0) throw new IllegalStateException("Fish postprocessing failed");
             if (count <= capacity) break;
             boxes = new float[count * BOX_FIELDS];
