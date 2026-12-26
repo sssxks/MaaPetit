@@ -188,7 +188,7 @@ impl Controls for Desktop<'_> {
         Screen::capture(&self.session.capture().ok_or("无法获取游戏画面。")?)
     }
     fn is_main(&self) -> bool {
-        let Some(frame) = self.session.capture() else {
+        let Some(frame) = self.session.capture().and_then(|frame| frame.masked_uid()) else {
             return false;
         };
         frame
