@@ -73,11 +73,11 @@ impl Session<'_> {
                 } else {
                     duration
                 };
-                if !mouse(button, true) {
+                let Some(press) = HeldMouse::down(button) else {
                     return false;
                 }
                 let held = wait(pulse, running);
-                return mouse(button, false) && held;
+                return press.release() && held;
             }
             Binding::Key(code) => i32::from(code),
         };
@@ -197,5 +197,29 @@ impl GameWindow {
     }
     pub(super) fn active(&self) -> bool {
         false
+    }
+}
+
+/// Keep a button owned until an up event succeeds, including on early returns.
+pub(super) struct HeldMouse(Option<Button>);
+
+impl HeldMouse {
+    pub(super) fn down(button: Button) -> Option<Self> {
+        mouse(button, true).then(|| Self(Some(button)))
+    }
+
+    pub(super) fn release(mut self) -> bool {
+        let Some(button) = self.0 else { return true; };
+        if !mouse(button, false) { return false; }
+        self.0 = None;
+        true
+    }
+}
+
+impl Drop for HeldMouse {
+    fn drop(&mut self) {
+        if let Some(button) = self.0 {
+            mouse(button, false);
+        }
     }
 }
