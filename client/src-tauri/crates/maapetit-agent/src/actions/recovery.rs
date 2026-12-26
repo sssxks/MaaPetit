@@ -13,8 +13,8 @@ use super::{
         visit::{self, Code},
         Command, Point, Result, Roi, Screen, Ui,
     },
-    input::{self, Session},
-    message,
+    input::{self, HeldKeys, Session},
+    key, message,
     movement::{self, Step},
     vision::TextHit,
     zh,
@@ -63,6 +63,7 @@ fn plan(param: &str) -> Result<Plan> {
 
 trait Host: Ui {
     fn stopped(&self) -> bool;
+    fn send(&self, command: Command, delay: u64, deadline: Option<Instant>) -> Result;
     fn now(&self) -> Instant {
         Instant::now()
     }
@@ -74,6 +75,42 @@ trait Host: Ui {
 }
 
 impl Host for Session<'_> {
+    fn send(&self, command: Command, delay: u64, deadline: Option<Instant>) -> Result {
+        let remaining = || {
+            deadline
+                .map(|d| d.saturating_duration_since(Instant::now()))
+                .unwrap_or(Duration::MAX)
+        };
+        let error = "任务已停止或游戏不在前台。";
+        match command {
+            Command::Hold(key, ms) => {
+                let binding =
+                    key::movement_binding(self.context, key).ok_or("移动按键配置无效。")?;
+                let duration = Duration::from_millis(ms).min(remaining());
+                if duration.is_zero() || !self.press(binding, duration) {
+                    return Err(error);
+                }
+            }
+            Command::AltClick((x, y)) => {
+                let cursor =
+                    key::resolve(self.context, "cursor").ok_or("显示鼠标按键配置无效。")?;
+                if remaining().is_zero() {
+                    return Err(error);
+                }
+                let mut held = HeldKeys::begin(self, &[cursor])?;
+                held.wait(self, Duration::from_millis(80).min(remaining()))?;
+                if remaining().is_zero() || !self.click(x, y) {
+                    return Err(error);
+                }
+                held.wait(self, Duration::from_millis(30).min(remaining()))?;
+                held.release()?;
+            }
+            _ => return self.perform(command, delay),
+        }
+        self.wait(Duration::from_millis(delay).min(remaining()))
+            .then_some(())
+            .ok_or(error)
+    }
     fn stopped(&self) -> bool {
         self.stopping()
     }
@@ -115,7 +152,8 @@ impl<H: Host> Ui for Task<'_, H> {
         if remaining == 0 {
             return Err("任务已到时。");
         }
-        self.host.perform(command, delay.min(remaining))?;
+        self.host
+            .send(command, delay.min(remaining), self.deadline)?;
         self.check()
     }
 }
@@ -133,7 +171,11 @@ fn unique(hits: &[TextHit], label: &str, roi: Roi) -> Option<Point> {
 
 impl<H: Host> Task<'_, H> {
     fn check(&self) -> Result {
-        if self.host.stopped() || self.deadline.is_some_and(|d| self.host.now() >= d) {
+        if self.host.stopped()
+            || self
+                .deadline
+                .is_some_and(|d| d.saturating_duration_since(self.host.now()).as_millis() == 0)
+        {
             return Err("任务已停止或到时。");
         }
         Ok(())

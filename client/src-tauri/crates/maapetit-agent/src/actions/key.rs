@@ -217,6 +217,23 @@ fn configured(context: &Context, action: &str) -> Option<String> {
     settings::<Params>(context, node)?.raw().map(str::to_owned)
 }
 
+/// Resolve a movement override from its pipeline node without changing other
+/// actions that explicitly request the default physical key.
+#[cfg(windows)]
+pub(super) fn movement_binding(context: &Context, key: u8) -> Option<Binding> {
+    let node = match key {
+        b'W' => "MaaPetit_Key_Forward",
+        b'S' => "MaaPetit_Key_Backward",
+        b'A' => "MaaPetit_Key_Left",
+        b'D' => "MaaPetit_Key_Right",
+        _ => return None,
+    };
+    match settings::<Params>(context, node) {
+        Some(params) => physical(params.raw()?),
+        None => Some(Binding::Key(key)),
+    }
+}
+
 pub(super) fn settings<T: serde::de::DeserializeOwned>(context: &Context, node: &str) -> Option<T> {
     #[derive(Deserialize)]
     struct Node<T> {

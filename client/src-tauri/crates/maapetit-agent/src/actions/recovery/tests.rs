@@ -171,6 +171,9 @@ impl Ui for Replay {
     }
 }
 impl Host for Replay {
+    fn send(&self, command: Command, delay: u64, _: Option<Instant>) -> Result {
+        self.perform(command, delay)
+    }
     fn stopped(&self) -> bool {
         self.stopped.get()
     }
