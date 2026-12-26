@@ -20,7 +20,7 @@ use windows_core::{ComObject, GUID, HRESULT, Ref, implement};
 struct Completion {
     done: SyncSender<()>,
     iid: GUID,
-    variant: PROPVARIANT,
+    variant: ManuallyDrop<PROPVARIANT>,
     _params: Box<AUDIOCLIENT_ACTIVATION_PARAMS>,
 }
 
@@ -51,7 +51,7 @@ impl Completion {
             cbSize: size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32,
             pBlobData: std::ptr::from_ref(params.as_ref()).cast_mut().cast(),
         };
-        let variant = PROPVARIANT {
+        let variant = ManuallyDrop::new(PROPVARIANT {
             Anonymous: PROPVARIANT_0 {
                 Anonymous: ManuallyDrop::new(PROPVARIANT_0_0 {
                     vt: VT_BLOB,
@@ -59,7 +59,7 @@ impl Completion {
                     ..Default::default()
                 }),
             },
-        };
+        });
         Self {
             done,
             iid: IAudioClient::IID,
