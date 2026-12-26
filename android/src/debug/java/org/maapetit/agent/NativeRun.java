@@ -27,7 +27,7 @@ final class NativeRun implements AutoCloseable {
                 int[] image, int bytes, byte[] mask, int len, float[] fish, int count, int[] out);
         int maapetit_run_aim_v1(Pointer p, long now, long since, long age, int flags, double rx,
                 double ry, double[] centers, int count, int[] out);
-        int maapetit_run_bite_hud_v1(Pointer p, int[] image, int bytes, long elapsed, int[] dip);
+        int maapetit_run_bite_hud_v2(Pointer p, int[] image, int bytes, long elapsed, int[] sample);
         int maapetit_run_bobber_anchor_v1(Pointer p, int[] anchor);
         int maapetit_run_bobber_rest_v1(Pointer p, double[] center);
         int maapetit_run_landed_v1(Pointer p, long now, byte[] name, int len, int[] out);
@@ -36,7 +36,7 @@ final class NativeRun implements AutoCloseable {
     }
     private static final Agent API = Native.load("petit_agent", Agent.class);
     private final int[] out = new int[8];
-    private final int[] dip = new int[1];
+    private final int[] sample = new int[7];
     private Pointer handle;
 
     sealed interface Route permits Island, Patrol, Survey {
@@ -96,9 +96,10 @@ final class NativeRun implements AutoCloseable {
                 scene.fish().isEmpty() ? null : CoastalCore.centers(scene), scene.fish().size(), out));
     }
 
-    int biteHud(int[] image, long elapsed) {
-        int flags = API.maapetit_run_bite_hud_v1(handle, image, image.length * 4, elapsed, dip);
+    int biteHud(int[] image, long elapsed, PatrolTrace trace) {
+        int flags = API.maapetit_run_bite_hud_v2(handle, image, image.length * 4, elapsed, sample);
         if (flags < 0) throw new IllegalStateException("Bite HUD detection failed");
+        if (trace != null) trace.bite(elapsed, image, sample, (flags & CoastalCore.BITE) != 0);
         return flags;
     }
 
@@ -106,13 +107,13 @@ final class NativeRun implements AutoCloseable {
         return API.maapetit_run_bobber_anchor_v1(handle, anchor) == 1;
     }
 
-    boolean missingDip() { return dip[0] <= 0; }
+    boolean missingDip() { return sample[0] <= 0; }
 
     String contact(long waitMs, boolean hooked) {
         double[] center = new double[2];
         int found = API.maapetit_run_bobber_rest_v1(handle, center);
         if (found < 0) throw new IllegalStateException("Bobber position unavailable");
-        return "firstDipMs=" + dip[0] + " waitMs=" + waitMs + " hooked=" + hooked
+        return "firstDipMs=" + sample[0] + " waitMs=" + waitMs + " hooked=" + hooked
                 + (found == 1 ? " floatX=" + center[0] + " floatY=" + center[1] : "");
     }
 

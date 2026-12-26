@@ -101,8 +101,11 @@ final class PatrolTrace implements AutoCloseable {
 
     private static final class Ring {
         final Detail opening = new Detail(384, 448), release = new Detail(384, 448);
-        // Four small patches straddling the native float acquisition window.
-        final Detail[] water = new Detail[4];
+        // Acquisition, then sparse samples past the first few knocks.
+        static final int[] WATER_MS = {1700, 1930, 2160, 2390, 3400, 4800, 6600, 9600};
+        final Detail[] water = new Detail[WATER_MS.length];
+        final Detail hook = new Detail(80, 80);
+        final int[] cue = new int[7];
         final int[] anchor = new int[2];
         int nextWater, left, top;
         boolean sawReticle, slow, obscured;
@@ -115,7 +118,8 @@ final class PatrolTrace implements AutoCloseable {
 
         void resetAim(long ms) {
             aim.clear();
-            opening.time = release.time = -1;
+            opening.time = release.time = hook.time = -1;
+            cue[1] = 0;
             nextWater = water.length;
             for (Detail patch : water) patch.time = -1;
             sawReticle = slow = obscured = false;
@@ -160,6 +164,10 @@ final class PatrolTrace implements AutoCloseable {
                 if (details) {
                     opening.encode(zip, "opening");
                     release.encode(zip, "release");
+                }
+                if (hook.time >= 0) {
+                    hook.encode(zip, "hook-" + cue[2] + "-" + cue[3] + "-" + cue[4]
+                            + "-" + cue[5] + "-" + cue[6]);
                 }
                 for (Detail patch : water) {
                     if (patch.time >= 0) patch.encode(zip, "water-" + left + "-" + top);
@@ -234,15 +242,28 @@ final class PatrolTrace implements AutoCloseable {
         }
     }
 
-    void water(long waitMs, int[] pixels) {
-        if (active.nextWater >= active.water.length || waitMs < 1700 + active.nextWater * 230
-                || waitMs > 2600) return;
-        long start = SystemClock.elapsedRealtimeNanos();
-        int index = (int) ((waitMs - 1700) / 230);
-        if (index >= active.water.length) return;
-        active.water[index].set(waitMs, pixels, active.left, active.top);
-        active.nextWater = index + 1;
-        measure(start);
+    void bite(long waitMs, int[] pixels, int[] sample, boolean hooked) {
+        // The native HUD pass scores the hook. Copy only improvements,
+        // with one crop including the game background around the cue.
+        if (sample[1] > active.cue[1]) {
+            long start = SystemClock.elapsedRealtimeNanos();
+            System.arraycopy(sample, 0, active.cue, 0, sample.length);
+            int left = Math.max(0, Math.min(1280 - 80, sample[2] + sample[4] / 2 - 40));
+            int top = Math.max(0, Math.min(576 - 80, sample[3] + sample[4] / 2 - 40));
+            active.hook.set(waitMs, pixels, left, top);
+            measure(start);
+        }
+        if (hooked) return;
+        while (active.nextWater < active.water.length) {
+            int due = Ring.WATER_MS[active.nextWater];
+            if (waitMs < due) return;
+            int index = active.nextWater++;
+            if (waitMs - due > 210) continue;
+            long start = SystemClock.elapsedRealtimeNanos();
+            active.water[index].set(waitMs, pixels, active.left, active.top);
+            measure(start);
+            return;
+        }
     }
 
     void afterBite(NativeRun.Request nextPhase, boolean missingDip) {

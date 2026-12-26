@@ -383,9 +383,7 @@ public final class CoastalRun extends Instrumentation {
                     long ageMs = Math.max(0, (SystemClock.elapsedRealtimeNanos()
                             - live.timing().delivered()) / 1_000_000);
                     waitMs = Math.max(0, game.now() - releasedAt - ageMs);
-                    flags = task.biteHud(core.pixels(), waitMs);
-                    if (trace != null && (flags & CoastalCore.BITE) == 0)
-                        trace.water(waitMs, core.pixels());
+                    flags = task.biteHud(core.pixels(), waitMs, trace);
                     if (sampleSplash && waitMs >= 700) {
                         // A single diagnostic inference on the delivered frame. Never feed
                         // the result back to the task or delay a visible hook prompt.
