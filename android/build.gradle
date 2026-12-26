@@ -170,8 +170,32 @@ for alias, name in ENGLISH_FISH_ALIASES.items():
 Path(sys.argv[1]).write_text(chr(10).join(chr(9).join(row) for row in names.values()), encoding='utf-8')""",
             names.get().asFile
 }
+// Use the same names and planner as the desktop, without shipping the client.
+def foodAssets = tasks.register('foodAssets', Exec) {
+    def dest = layout.buildDirectory.dir('generated/food').get().asFile
+    inputs.files file('../resource/data/cuisine_recipes.json'),
+            file('../client/src/utils/cuisineRecipesEn.ts'), file('../client/src/utils/dishPlan.ts')
+    outputs.dir dest
+    workingDir '..'
+    commandLine 'node', '--input-type=module', '-e', '''
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { stripTypeScriptTypes } from 'node:module';
+const emit = (file, data) => writeFileSync(join(process.argv[1], file), data);
+const compile = name => stripTypeScriptTypes(readFileSync('client/src/utils/' + name + '.ts', 'utf8'));
+const { EN_RECIPE_NAMES } = await import('data:text/javascript,' + encodeURIComponent(compile('cuisineRecipesEn')));
+const recipes = JSON.parse(readFileSync('resource/data/cuisine_recipes.json', 'utf8'));
+const names = recipes.map(r => [r.id, r.name, EN_RECIPE_NAMES[r.name] || '']);
+emit('recipes.tsv', names.map(row => row.join(String.fromCharCode(9))).join(String.fromCharCode(10)));
+const miracle = recipes.filter(r => r.category === 'miracle').map(r => r.id);
+emit('dishPlan.js', compile('dishPlan') + String.fromCharCode(10) +
+    'export const miracle = new Set(' + JSON.stringify(miracle) + ');');
+''', dest
+}
+
 def coastalModels = tasks.register('coastalModels', Sync) {
     from fishNames
+    from foodAssets
     from(coastModel) {
         rename { compiledShore ? 'coastal_seg.petit' : 'coastal_seg.onnx' }
     }
