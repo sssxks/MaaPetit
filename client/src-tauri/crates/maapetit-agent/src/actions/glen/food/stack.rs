@@ -135,10 +135,10 @@ impl Shop<'_> {
                         return Err("上一格勾选状态已变化");
                     }
                     self.click(old.x + 15, old.y - 22)?;
-                    cursor.ready = Some(self.until(
-                        |v| !v.picker() && v.panel() && !v.marked(old) && v.marked(s),
-                        "未能切换料理",
-                    )?);
+                    // ScanCursor.focus separates the next click by one
+                    // game frame. The old marker can fade while a read-only
+                    // picker opens. Verify it before moving to another tile.
+                    cursor.ready = Some(self.capture()?);
                     Ok(())
                 },
             )?
@@ -199,7 +199,7 @@ impl Shop<'_> {
         dish.prices = if count == 1 {
             vec![u32::try_from(total).map_err(|_| "单价异常")?]
         } else {
-            self.pick(count, total, target, &mut cursor.ready)?
+            self.pick(s, count, total, target, &mut cursor.ready)?
         };
         if let Some(t) = target {
             let wanted = dish_amount(&dish.prices, &t.keep);
@@ -232,6 +232,7 @@ impl Shop<'_> {
             stamina: 0,
         };
         self.click(s.x, s.y)?;
+        let old = cursor.previous;
         let result = self.read_food(dish, s, names, target, cursor, before);
         if target.is_some_and(|t| t.keep.len() < t.dish.prices.len())
             && matches!(result, Ok(Some(_)))
@@ -240,10 +241,18 @@ impl Shop<'_> {
         }
         // A successful release or picker dismissal already produced the
         // current frame. Never reuse one across errors or preselection.
-        let frame = match cursor.ready.take() {
+        let mut frame = match cursor.ready.take() {
             Some(v) if target.is_none() && result.is_ok() => v,
             _ => self.capture()?,
         };
+        if let Some(old) = old.filter(|_| cursor.previous.is_none()) {
+            if frame.marked(old) {
+                frame = self.until(
+                    |v| !v.picker() && !v.marked(old) && v.marked(s) && v.panel(),
+                    "未能切换料理",
+                )?;
+            }
+        }
         if !frame.picker() && frame.marked(s) && frame.panel() {
             if target.is_none() && result.is_ok() {
                 cursor.previous = Some(s);

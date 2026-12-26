@@ -117,18 +117,16 @@ struct Picker<'a, 's, 'v> {
     jobs: &'a PriceQueue<GrayImage, &'static str>,
     cells: Vec<Cell>,
     closed: bool,
+    slot: Slot,
 }
 impl Picker<'_, '_, '_> {
     fn close(&mut self, confirm: bool) -> Result {
-        if !self.shop.capture()?.picker() {
-            return Err("逐份窗口已变化");
-        }
         self.closed = true;
         self.shop.click(if confirm { 753 } else { 521 }, 544)?;
 
         *self.ready = Some(
             self.shop
-                .until(|f| !f.picker() && f.panel(), "未返回料理详情")?,
+                .until(|f| !f.picker() && f.marked(self.slot), "未返回料理详情")?,
         );
         Ok(())
     }
@@ -222,6 +220,7 @@ impl ServingPicker for Picker<'_, '_, '_> {
 impl Shop<'_> {
     pub(super) fn pick<'v>(
         &'v self,
+        slot: Slot,
         count: usize,
         total: u64,
         target: Option<&Target>,
@@ -251,6 +250,7 @@ impl Shop<'_> {
                     jobs,
                     cells: vec![],
                     closed: false,
+                    slot,
                 };
                 let none = BTreeSet::new();
                 let keep = target.map_or(&none, |t| &t.keep);
