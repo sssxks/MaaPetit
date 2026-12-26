@@ -143,7 +143,10 @@ impl FoodView<'_> {
                 r > 203 && (128..205).contains(&g) && b < 95
             })
             .into_iter()
-            .filter(|b| (27..=36).contains(&b.width) && (23..=33).contains(&b.height));
+            // A slider near minimum can detach its round knob from the
+            // gold track. It is the same size as the quantity badge but
+            // always below the badge's lowest position on the arc.
+            .filter(|b| b.y < 378 && (27..=36).contains(&b.width) && (23..=33).contains(&b.height));
         let bubble = bubbles.next()?;
         if bubbles.next().is_some() {
             return None;
@@ -182,6 +185,26 @@ mod tests {
         assert_eq!(names.lookup("FishSoup"), Some("a"));
         assert_eq!(names.lookup("Soup"), None);
         assert_eq!(names.lookup("BROTH"), None);
+    }
+
+    #[test]
+    fn a_detached_slider_knob_is_not_a_second_quantity_badge() {
+        struct Bill(std::array::IntoIter<&'static str, 2>);
+        impl LineReader for Bill {
+            fn read(&mut self, _: TextLine<'_>, _: f32) -> Option<String> {
+                self.0.next().map(str::to_owned)
+            }
+        }
+        let mut pixels = vec![0; 1280 * 576];
+        for (x, y, width, height) in [(696, 353, 33, 29), (699, 385, 27, 25)] {
+            for row in y..y + height {
+                let start = row * 1280 + x;
+                pixels[start..start + width].fill(0xffe4ab26);
+            }
+        }
+        let view = FoodView::new(&pixels).unwrap();
+        let mut reader = Bill(["3", "12"].into_iter());
+        assert_eq!(view.bill(&mut reader), Some((3, 12)));
     }
 
     #[test]
