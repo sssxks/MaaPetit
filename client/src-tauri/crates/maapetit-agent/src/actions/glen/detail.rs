@@ -75,7 +75,7 @@ pub(super) trait Screen {
     }
 }
 
-fn compact(text: &str) -> String {
+pub(super) fn compact(text: &str) -> String {
     zh::normalize(text)
         .split_whitespace()
         .collect::<String>()
@@ -104,7 +104,7 @@ fn green(pixels: &Pixels) -> bool {
         .is_some()
 }
 
-fn blobs(
+pub(super) fn blobs(
     pixels: &Pixels,
     region: Region,
     test: impl Fn([u8; 3]) -> bool,

@@ -1,5 +1,6 @@
 //! Select eligible fish at Glenn's Goods and stop for manual review.
 mod detail;
+pub(super) mod food;
 mod grid;
 mod plan;
 #[cfg(test)]

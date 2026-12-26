@@ -1,0 +1,204 @@
+use super::*;
+use crate::actions::claim::local_ocr::crop;
+use petit_task::{dish_amount, verify_prices};
+
+impl View<'_> {
+    pub(super) fn marked(&self, s: Slot) -> bool {
+        let mut cols = [false; 35];
+        let mut n = 0;
+        for (i, [b, g, r]) in patch(self.pixels(), [s.x - 2, s.y - 35, 35, 26]).enumerate() {
+            if r > 195 && g < 157 && b < 109 {
+                n += 1;
+                cols[i % 35] = true
+            }
+        }
+        n > 120 && cols.into_iter().filter(|&v| v).count() >= 14
+    }
+    fn quality(&self, s: Slot) -> (bool, bool) {
+        let buff = colors(self.pixels(), [s.x - 31, s.y - 31, 21, 21])
+            .filter(|&[h, s, v]| (33..=85).contains(&h) && s >= 85 && v >= 125)
+            .count()
+            > 80;
+        let cream = patch(self.pixels(), [s.x - 24, s.y + 10, 10, 8])
+            .filter(|&[b, g, r]| (150..=230).contains(&b) && g >= 212 && r >= 230)
+            .count();
+        let rim = patch(self.pixels(), [s.x - 30, s.y + 10, 20, 20])
+            .filter(|&[b, g, r]| r.saturating_sub(b) > 110 && g.saturating_sub(b) > 65)
+            .count();
+        (buff, cream > 24 && rim > 60)
+    }
+    fn bill(&self) -> Option<(usize, u64)> {
+        let mut reader = self.reader.borrow_mut();
+        let count = detail::slider(self.pixels(), &mut reader)?;
+        let mut badges = detail::blobs(self.pixels(), [600, 389, 265, 55], |[h, s, v]| {
+            (15..=32).contains(&h) && s >= 110 && v >= 150
+        })
+        .filter(|&([_, _, w, h], _)| w >= 44 && (22..=39).contains(&h));
+        let ([x, y, w, h], _) = badges.next()?;
+        if badges.next().is_some() {
+            return None;
+        }
+        let total = reader.line(&crop(self.frame.bgr(), [x + 25, y, w - 24, h]))?;
+        Some((count as usize, total.trim().parse().ok()?))
+    }
+    pub(super) fn panel(&self) -> bool {
+        patch(self.pixels(), [578, 250, 7, 74]).all(|p| p.iter().all(|&v| v > 170))
+    }
+    fn toast(&self) -> bool {
+        patch(self.pixels(), [510, 155, 260, 50])
+            .filter(|p| p.iter().all(|&v| v > 180))
+            .nth(230)
+            .is_some()
+    }
+    fn refused(&self) -> bool {
+        self.toast()
+            && self
+                .text([370, 111, 540, 125])
+                .is_some_and(|s| market_refusal(&s))
+    }
+    fn title(&self) -> Option<String> {
+        self.text([570, 187, 310, 60])
+            .filter(|s| s.chars().any(char::is_alphabetic))
+    }
+}
+
+fn market_refusal(text: &str) -> bool {
+    let text = detail::compact(text).replace(['\'', '’'], "");
+    (text.contains("todaysgreenmarket") && text.contains("cannotbesold"))
+        || (text.contains("今日菜市")
+            && ["无法", "不能", "不可", "暂不收购"]
+                .iter()
+                .any(|t| text.contains(t)))
+}
+
+impl Shop<'_> {
+    fn read_food(
+        &self,
+        mut dish: Dish,
+        s: Slot,
+        names: &RecipeNames,
+        target: Option<&Target>,
+    ) -> Result<Option<Dish>> {
+        let f = self.until(
+            |f| f.panel() && f.marked(s) || target.is_none() && !f.marked(s) && f.refused(),
+            "未看到料理详情",
+        )?;
+        if !f.marked(s) {
+            return Ok(None);
+        }
+        let title = f.title().ok_or("未读到料理名称")?;
+        let Some(name) = names.lookup(&title) else {
+            let second = self.capture()?;
+            if target.is_none() && second.marked(s) && second.title().as_deref() == Some(&title) {
+                return Ok(None);
+            }
+            return Err("未能核对料理名称");
+        };
+        dish.name = name.to_owned();
+        dish.stamina = f
+            .text([595, 276, 280, 50])
+            .as_deref()
+            .and_then(petit_hud::dish_stamina)
+            .filter(|&v| v > 0)
+            .ok_or("未读到料理力气")?;
+        let mut bill = f.bill();
+        if bill.is_none() {
+            self.until(
+                |fresh| {
+                    if !fresh.panel() || !fresh.marked(s) {
+                        return false;
+                    }
+                    bill = fresh.bill();
+                    bill.is_some()
+                },
+                "未识别到数量或售价",
+            )?;
+        }
+        let (count, total) = bill.ok_or("未识别到数量或售价")?;
+        if !(1..=99).contains(&count) || total == 0 {
+            return Err("数量或价格异常");
+        }
+        if let Some(t) = target {
+            let old = &t.dish;
+            if old.name != name
+                || old.stamina != dish.stamina
+                || old.buff != dish.buff
+                || old.perfect != dish.perfect
+            {
+                return Err("料理或品质发生变化");
+            }
+            verify_prices(&old.prices, count, total, None)?;
+            if t.keep.len() == count {
+                return Ok(Some(old.clone()));
+            }
+        }
+        dish.prices = if count == 1 {
+            vec![u32::try_from(total).map_err(|_| "单价异常")?]
+        } else {
+            self.pick(count, total, target)?
+        };
+        if let Some(t) = target {
+            let wanted = dish_amount(&dish.prices, &t.keep);
+            self.until(
+                |f| f.panel() && f.marked(s) && f.bill() == Some(wanted),
+                "勾选数量或价格不符",
+            )?;
+        }
+        Ok(Some(dish))
+    }
+    pub(super) fn inspect_food(
+        &self,
+        index: usize,
+        s: Slot,
+        before: &View<'_>,
+        names: &RecipeNames,
+        target: Option<&Target>,
+    ) -> Result<Option<Dish>> {
+        if before.marked(s) || before.picker() {
+            return Err("已有勾选或弹窗");
+        }
+        let (buff, perfect) = before.quality(s);
+        let dish = Dish {
+            slot: index,
+            name: String::new(),
+            buff,
+            perfect,
+            prices: vec![],
+            stamina: 0,
+        };
+        // A previous refusal is not evidence about the next slot.
+        if target.is_none() && before.refused() {
+            self.until(|f| !f.toast(), "请等待菜市提示消失")?;
+        }
+        self.click(s.x, s.y)?;
+        let result = self.read_food(dish, s, names, target);
+        if target.is_some_and(|t| t.keep.len() < t.dish.prices.len())
+            && matches!(result, Ok(Some(_)))
+        {
+            return result;
+        }
+        let frame = self.capture()?;
+        if !frame.picker() && frame.marked(s) && frame.panel() {
+            self.click(s.x + 15, s.y - 22)?;
+            self.until(|f| !f.marked(s) && !f.picker(), "未能取消勾选")?;
+        } else if matches!(result, Ok(Some(_))) {
+            return Err("请检查待售列表");
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refusal_requires_both_market_and_sale_denial() {
+        assert!(market_refusal("This crop cannot be sold at Glenn's Goods right now because Today's Greenmarket is purchasing it in bulk."));
+        assert!(market_refusal("今日菜市正在收购，暂时无法出售"));
+        assert!(!market_refusal(
+            "Today's Greenmarket is purchasing it in bulk"
+        ));
+        assert!(!market_refusal("This crop cannot be sold"));
+    }
+}
