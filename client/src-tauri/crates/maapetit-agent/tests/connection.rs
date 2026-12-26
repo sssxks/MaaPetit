@@ -135,7 +135,12 @@ fn runs_desktop_actions() -> Result<(), Box<dyn std::error::Error>> {
         .iter()
         .any(|name| name == "LogMessageAction"));
 
-    for file in ["common.json", "custom_movement.json"] {
+    for file in [
+        "common.json",
+        "custom_movement.json",
+        "exploration.json",
+        "game_keys.json",
+    ] {
         let pipeline = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../../../resource/pipeline")
             .join(file);
@@ -199,7 +204,27 @@ fn runs_desktop_actions() -> Result<(), Box<dyn std::error::Error>> {
         .post_task("MaaPetit_InspectUI", empty)?
         .wait()
         .succeeded());
-    check_stop(&tasker)?;
+    check_stop(
+        &tasker,
+        "MaaPetit_CustomMovement",
+        r#"{"MaaPetit_CustomMovement":{
+        "custom_action_param":{"movements":[["wait",30]]},
+        "next":["MaaPetit_Daily_Message"]
+    }}"#,
+    )?;
+    #[cfg(windows)]
+    {
+        // No bound game window. A configured resident task must wait without sending input.
+        check_stop(
+            &tasker,
+            "MaaPetit_Exploration",
+            r#"{
+            "MaaPetit_Assist_Dialogue":{"custom_action_param":{"value":false}},
+            "MaaPetit_Assist_AutoSprint":{"custom_action_param":{"value":true}},
+            "MaaPetit_Exploration":{"next":["MaaPetit_Daily_Message"]}
+        }"#,
+        )?;
+    }
     client.disconnect()?;
     process.wait_until(|child| Ok(child.try_wait()?.is_some()))?;
     assert!(process.0.wait()?.success());
@@ -279,7 +304,11 @@ fn check_replay(
     Ok(())
 }
 
-fn check_stop(tasker: &Tasker) -> Result<(), Box<dyn std::error::Error>> {
+fn check_stop(
+    tasker: &Tasker,
+    entry: &str,
+    options: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     let (tx, rx) = std::sync::mpsc::channel();
     let sink = tasker.add_context_sink(move |event, _| {
         if event == "Node.Action.Starting" {
@@ -287,20 +316,16 @@ fn check_stop(tasker: &Tasker) -> Result<(), Box<dyn std::error::Error>> {
         }
     })?;
     let marker_before = tasker.get_latest_node("MaaPetit_Daily_Message")?;
-    let route = r#"{"MaaPetit_CustomMovement":{
-        "custom_action_param":{"movements":[["wait",30]]},
-        "next":["MaaPetit_Daily_Message"]
-    }}"#;
-    let job = tasker.post_task("MaaPetit_CustomMovement", route)?;
+    let job = tasker.post_task(entry, options)?;
     rx.recv_timeout(Duration::from_secs(5))?;
     tasker.remove_context_sink(sink);
     // Let the remote callback enter its wait before requesting cancellation.
     std::thread::sleep(Duration::from_millis(100));
-    assert!(!job.status().done());
+    assert!(!job.status().done(), "{entry} returned before cancellation");
     tasker.post_stop()?;
     let deadline = Instant::now() + Duration::from_secs(3);
     while !job.status().done() {
-        assert!(Instant::now() < deadline, "movement ignored stop");
+        assert!(Instant::now() < deadline, "{entry} ignored stop");
         std::thread::sleep(Duration::from_millis(20));
     }
     // MaaFramework may mark a stopped task successful. The next action must
