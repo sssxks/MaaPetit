@@ -1,5 +1,4 @@
-use petit_task::{Cast, CastAction, CastObservation};
-use pyo3::{exceptions::PyValueError, prelude::*};
+use pyo3::prelude::*;
 
 #[pyclass]
 pub struct TargetLock(petit_game::Sightings);
@@ -32,96 +31,6 @@ impl TargetLock {
 
     fn reset(&mut self) {
         self.0.reset();
-    }
-}
-
-#[pyclass(frozen)]
-pub struct FishingHud(petit_hud::FishingObservation);
-
-#[pymethods]
-impl FishingHud {
-    #[new]
-    fn new(bgra: &[u8]) -> PyResult<Self> {
-        petit_hud::observe_fishing(bgra)
-            .map(Self)
-            .ok_or_else(|| PyValueError::new_err("expected a packed 1280x576 BGRA frame"))
-    }
-
-    #[getter]
-    fn ready(&self) -> bool {
-        self.0.ready
-    }
-
-    #[getter]
-    fn bite(&self) -> bool {
-        self.0.bite
-    }
-
-    #[getter]
-    fn reel(&self) -> bool {
-        self.0.reel
-    }
-
-    #[getter]
-    fn red(&self) -> bool {
-        self.0.red
-    }
-}
-
-#[pyclass]
-pub struct FishingCast(Cast);
-
-#[pymethods]
-impl FishingCast {
-    #[staticmethod]
-    fn aligned(ring: [f64; 2], fish: Vec<[f64; 2]>) -> bool {
-        petit_hud::aligned(ring, &fish)
-    }
-
-    #[staticmethod]
-    fn drag(point: [i32; 2], ring: [f64; 2], fish: Vec<[f64; 2]>) -> Option<(i32, i32)> {
-        petit_hud::drag(point, ring, &fish).map(Into::into)
-    }
-
-    #[new]
-    fn new() -> Self {
-        Self(Cast::default())
-    }
-
-    #[pyo3(signature = (now_ms, hud, held, since_input_ms, *, fish=false, hit=false))]
-    fn step(
-        &mut self,
-        now_ms: u64,
-        hud: &FishingHud,
-        held: bool,
-        since_input_ms: u64,
-        fish: bool,
-        hit: bool,
-    ) -> &'static str {
-        let obs = CastObservation {
-            ready: hud.0.ready,
-            line_out: hud.0.line_out,
-            bite: hud.0.bite,
-            reel: hud.0.reel,
-            red: hud.0.red,
-            fish,
-            hit,
-        };
-        match self.0.step(now_ms, obs, held, since_input_ms) {
-            CastAction::Aim => "aim",
-            CastAction::Adjust => "adjust",
-            CastAction::Release => "release",
-            CastAction::Wait => "wait",
-            CastAction::Hold => "hold",
-            CastAction::Rest => "rest",
-            CastAction::NotReady => "not_ready",
-            CastAction::NoFish => "no_fish",
-            CastAction::NoBite => "no_bite",
-            CastAction::Cancelled => "cancelled",
-            CastAction::NoReel => "no_reel",
-            CastAction::Finished => "finished",
-            CastAction::Timeout => "timeout",
-        }
     }
 }
 

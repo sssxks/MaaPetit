@@ -121,25 +121,27 @@ tar -xOf event-0.zip aim.txt
 
 整竿回放使用 `-e mode sequence`，输入目录是应用私有的 `files/coastal-sequence`，文件名为八位相对毫秒数，例如 `00000000.png`、`00001150.png`，每帧 1280×576。保留提竿后的获得提示和足够的尾帧供识别。此模式在虚拟时钟上执行与真机相同的决策流程，把触控写入测试输出，不连接系统截图或输入服务。回放不会修改首页的上次运行结果。
 
-### 电脑端 Python 对照入口
+### 电脑端 ADB 单竿对照
 
-在电脑仓库根目录运行。电脑需要 uv、FFmpeg、ADB 和项目的鱼影及准星模型。已验证小米 Civi 3、Android 15、2400×1080 横屏和默认按键布局。只连接一台已授权调试的手机，或用 `ANDROID_SERIAL` 指定设备。ADB 未加入 PATH 时给命令加 `--adb 路径`。
+在电脑仓库根目录运行。电脑需要 Rust、FFmpeg、ADB、项目的鱼影及准星模型和 ONNX Runtime。已验证小米 Civi 3、Android 15、2400×1080 横屏和默认按键布局。只连接一台已授权调试的手机，或用 `ANDROID_SERIAL` 指定设备。ADB 未加入 PATH 时给命令加 `--adb 路径`。
+
+Windows 默认从 `.build/native-dev/maafw` 加载 `onnxruntime_maa.dll`。已有 MaaFramework 时可设置 `MAAFW_BINARY_PATH`。也可以通过 `--runtime` 或 `ORT_DYLIB_PATH` 指定受信任的动态库文件，命令行参数优先。运行 `cargo test --locked -p petit-onnx --example coastal` 可离线验证视频、触控与单竿行为。
 
 先在手机上进入海岸，装备鱼竿，面朝水面，俯视让一条可抛到的鱼出现在画面中间。先观察一次，确认鱼影数量和鱼竿就绪状态。
 
 ```powershell
-uv run --frozen --inexact python -m android.coastal
+cargo run --locked --release -p petit-onnx --example coastal --
 ```
 
 加 `--cast` 会实际消耗游戏体力。运行期间请保持游戏在前台，避免同时操作。可选的 `--result` 把咬钩初期和收线后左侧获得提示的局部画面拼成一张 PNG，已有文件不会被覆盖。
 
 ```powershell
-uv run --frozen --inexact python -m android.coastal --cast --result "$env:TEMP\coastal-$([guid]::NewGuid()).png"
+cargo run --locked --release -p petit-onnx --example coastal -- --cast --result "$env:TEMP\coastal-$([guid]::NewGuid()).png"
 ```
 
-程序最多抛一次。准星未确认时松手也可能抛出，因此仍会等咬钩。等待超时或中断时请检查是否需要手动收竿。`finished` 表示卷线轮消失，`no_reel` 表示咬钩后两秒内没看到卷线轮，`timeout` 表示收线超过 30 秒。渔获以游戏获得提示为准。程序不会沿岸走动、补充体力或连续抛竿。
+程序最多抛一次。准星未确认时松手也可能抛出，因此仍会等咬钩。等待超时或中断时请检查是否需要手动收竿。`finished` 表示卷线轮消失，`no_reel` 表示咬钩后两秒内没看到卷线轮，`timeout` 表示收线超过 45 秒。渔获以游戏获得提示为准。程序不会沿岸走动、补充体力或连续抛竿。
 
-[ADB 适配](adb_phone.py) 采集视频并发送触控，[Python 对照入口](coastal.py) 在电脑上运行鱼影和准星模型，与手机端共用 [Rust 单竿流程](../src/native/task/src/coastal.rs) 和 [移动 HUD 检测](../src/native/hud/src/fishing.rs)。PC 正式任务和手机本地巡逻复用 [Rust 目标状态机](../src/native/task/src/target.rs)，具体差异见[共享核心说明](../src/native/README.md)。
+[ADB 适配](../src/native/onnx/examples/coastal/phone.rs) 采集视频并发送触控，[单竿命令](../src/native/onnx/examples/coastal/main.rs) 与桌面任务共用 [ONNX 模型](../src/native/onnx/src/model.rs)，与手机端共用 [Rust 单竿流程](../src/native/task/src/coastal.rs) 和 [移动 HUD 检测](../src/native/hud/src/fishing.rs)。PC 正式任务和手机本地巡逻复用 [Rust 目标状态机](../src/native/task/src/target.rs)，具体差异见[共享核心说明](../src/native/README.md)。
 
 ## 格连料理
 

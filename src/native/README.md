@@ -12,6 +12,7 @@ Windows 原生桌面 Agent 和 Android 都在本机运行 Rust。共享代码不
 | `audio` | 碰钩声检测、采样时钟与 Windows 音频采集 | [碰钩事件](audio/src/contact.rs)、[音频流](audio/src/wasapi/stream.rs) |
 | `hud` | 画面识别、布局与手势标定 | [海岸](hud/src/shore.rs)、 [建造界面](hud/src/flower.rs)、[卡片定位](hud/src/inventory.rs) |
 | `infer` | 离线校准、INT8 推理和算子分析 | [生成和验证模型](infer/README.md)、[运行会话](infer/src/session.rs) |
+| `onnx` | 电脑端鱼影、准星和水面模型 | [模型会话](onnx/src/model.rs)、[ADB 单竿](onnx/examples/coastal/main.rs) |
 | `python` | PyO3 扩展 `maapetit._native`，连接 NumPy 和同步输入回调 | [桌面任务](../maapetit/agent/action/flower_placement.py) |
 | `ffi` | 调用方持有内存的 C ABI、触屏坐标映射和 JVM 示例 | [C 头文件](ffi/petit_agent.h)、[Java](ffi/examples/FlowerPlan.java)、[Android 样例](../../android/README.md) |
 
@@ -26,7 +27,7 @@ Windows 原生桌面和手机环岛巡逻都驱动 [Run](task/src/coastal_run.rs
 | [原生桌面](../../client/src-tauri/crates/maapetit-agent/src/actions/angling/mod.rs) | `pnpm dev:native` 和 `scripts/build.ps1 -Action Native` 都经 [stage-native.ps1](../../scripts/stage-native.ps1) 从实际注册的动作筛选任务和选项。海岸和内陆调用 `Run::continuous`，桥边定点调用 `Run::stationary`。 |
 | [Android](../../android/src/debug/java/org/maapetit/agent/CoastalRun.java) | 手机本地采集和输入。JNA 经 [C ABI](ffi/src/run.rs) 驱动 [触屏适配](game/src/touch.rs)。环岛模式 `Run::island` 不限制时长、竿数和食物。命令行可以给测试加时间限制。 |
 | [Python 桌面](../maapetit/agent/action/coastal_fishing.py) | 保留巡逻和恢复流程，通过 PyO3 使用共享的目标状态、瞄准反馈、等待咬钩与收线决策。 |
-| [ADB 单竿对照](../../android/coastal.py) | 电脑取帧和推理，验证触屏单竿。完整巡逻的指标取自手机本地入口。 |
+| [ADB 单竿对照](onnx/examples/coastal/main.rs) | 电脑取帧和推理，验证触屏单竿。完整巡逻的指标取自手机本地入口。 |
 
 | 阶段 | 共享规则 | 平台处理 |
 | --- | --- | --- |
@@ -49,7 +50,7 @@ Windows 原生桌面和手机环岛巡逻都驱动 [Run](task/src/coastal_run.rs
 
 Windows 原生入口和 Python 入口仍有功能差异，例如码头绕障、断线恢复和可选通知。核对迁移时，对照打包目录里的 `interface.json` 和 `tasks/Fishing.json`，再沿注册动作检查实际调用。单个模块的单测或回放无法覆盖宿主的等待、输入和采集时序。
 
-修改规则后，使用 [三竿现场记录](task/tests/patrol_trace.rs) 回归动作序列，使用 [PC 单竿回归](../../tests/test_coastal_cast_session.py) 和 [触屏对照测试](../../tests/test_android_coastal.py) 检查宿主接线。现场记录是观测和动作的回放，验证模型推理还需在手机上做[画面回放](../../android/README.md)。
+修改规则后，使用 [三竿现场记录](task/tests/patrol_trace.rs) 回归动作序列，使用 [PC 单竿回归](../../tests/test_coastal_cast_session.py) 和 [触屏对照测试](onnx/examples/coastal/tests.rs) 检查宿主接线。现场记录是观测和动作的回放，验证模型推理还需在手机上做[画面回放](../../android/README.md)。
 
 [手机 HUD](hud/src/fishing.rs) 读取 1280×576 紧密排列的 BGRA。鱼影和准星模型使用中间的 1024×576 画面，[缩放](hud/src/viewport.rs) 到桌面模型的 1280×720 视口。游戏触点仍在 2400×1080 物理坐标中。卷线轮消失和咬钩后没有卷线轮均不直接代表捕获成功。
 

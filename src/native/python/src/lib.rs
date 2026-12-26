@@ -75,8 +75,6 @@ fn align_to_corners(
 
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    let [x, y] = petit_hud::ROD_BUTTON;
-    m.add("ROD_BUTTON", (x, y))?;
     m.add("RED_HOLD_S", petit_task::PULSE_MS as f64 / 1000.)?;
     m.add("RED_RELEASE_S", petit_task::RELEASE_MS as f64 / 1000.)?;
     desktop_cast::register(m)?;
@@ -95,8 +93,6 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<inference::CompiledModel>()?;
     m.add_class::<fishing::BiteWait>()?;
     m.add_class::<fishing::FishingReel>()?;
-    m.add_class::<fishing::FishingHud>()?;
-    m.add_class::<fishing::FishingCast>()?;
     m.add_class::<fishing::TargetLock>()?;
     m.add_function(wrap_pyfunction!(select_flower, m)?)?;
     desktop_navigation::register(m)?;

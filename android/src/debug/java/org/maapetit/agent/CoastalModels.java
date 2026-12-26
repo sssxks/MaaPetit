@@ -27,7 +27,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/** Coordinates use the 1280 by 720 center viewport from android/coastal.py. */
+/** Coordinates use the 1280 by 720 center viewport from petit_hud::desktop_view. */
 public final class CoastalModels implements AutoCloseable {
     private static final int W = 1280, H = 720;
     interface Agent extends Library {

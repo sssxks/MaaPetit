@@ -5,7 +5,6 @@ from typing import Literal, Protocol
 
 from maapetit.agent.coastal.models import FishShadow as _FishShadow
 
-ROD_BUTTON: tuple[int, int]
 RED_HOLD_S: float
 RED_RELEASE_S: float
 FISH_GLYPHS: str
@@ -185,17 +184,6 @@ class FishingReel:
         self, now: float, red: bool, held: float, pulse: float, heartbeat: float | None
     ) -> Literal["hold", "entry", "pulse", "heartbeat"]: ...
 
-class FishingHud:
-    def __init__(self, bgra: bytes) -> None: ...
-    @property
-    def ready(self) -> bool: ...
-    @property
-    def bite(self) -> bool: ...
-    @property
-    def reel(self) -> bool: ...
-    @property
-    def red(self) -> bool: ...
-
 type TargetAction = Literal[
     "aim", "reel", "eat", "refresh", "record", "adapt", "search",
     "save_loss", "lost", "done", "stop", "deadline",
@@ -293,27 +281,6 @@ class TargetLock:
     @property
     def pending(self) -> bool: ...
     def reset(self) -> None: ...
-
-class FishingCast:
-    @staticmethod
-    def aligned(ring: tuple[float, float], fish: list[tuple[float, float]]) -> bool: ...
-    @staticmethod
-    def drag(
-        point: tuple[int, int], ring: tuple[float, float], fish: list[tuple[float, float]]
-    ) -> tuple[int, int] | None: ...
-    def step(
-        self,
-        now_ms: int,
-        hud: FishingHud,
-        held: bool,
-        since_input_ms: int,
-        *,
-        fish: bool = False,
-        hit: bool = False,
-    ) -> Literal[
-        "aim", "adjust", "release", "wait", "hold", "rest",
-        "not_ready", "no_fish", "no_bite", "cancelled", "no_reel", "finished", "timeout",
-    ]: ...
 
 class PlacementError(Exception): ...
 class UnreadablePreview(PlacementError): ...
