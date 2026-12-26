@@ -38,9 +38,9 @@ struct CatalogSnapshot {
 }
 
 /// Persistent outcomes take precedence over catalog expiry.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-enum RecordStatus {
+pub enum RecordStatus {
     /// The account has claimed this reward.
     Redeemed,
     /// The game rejected this code.
@@ -694,11 +694,71 @@ fn build_state_response(
     response
 }
 
+/// Resolve the same catalog as the desktop panel, excluding expired codes.
+pub async fn active_redeem_codes(root: &Path, resources: &Path) -> Vec<String> {
+    let catalog = resolve_catalog(root, resources, false, "MaaPetit").await;
+    let now = Utc::now();
+    catalog
+        .codes
+        .into_iter()
+        .filter(|entry| !is_code_expired_at(&entry.expires_at, now))
+        .map(|entry| entry.code)
+        .collect()
+}
+
+/// A missing in-game UID never selects another account's saved current_uid.
+pub fn pending_redeem_codes(
+    root: &Path,
+    account: &str,
+    codes: &[String],
+) -> Result<Vec<String>, String> {
+    if account != "default" && !valid_account_key(account) {
+        return Err("无效的账号标识。".into());
+    }
+    let state = read_json(&root.join("config/account_state.json"))?.unwrap_or_default();
+    let accounts = &state["accounts"];
+    let mut records = extract_bucket_records(&accounts[account]);
+    if let Some(uid) = account.strip_prefix("CN:") {
+        records.extend(extract_bucket_records(&accounts[uid]));
+    }
+    let mut seen = BTreeSet::new();
+    Ok(codes
+        .iter()
+        .filter(|s| !records.contains_key(*s) && seen.insert(s.as_str()))
+        .cloned()
+        .collect())
+}
+
+enum Edit {
+    Manual(bool),
+    Game(RecordStatus),
+}
+
+/// Store a confirmed terminal result under the observed account. Keep OCR
+/// text out of the shared journal as it may include account identifiers.
+pub fn record_redeem_outcome(
+    root: &Path,
+    account: &str,
+    code: &str,
+    status: RecordStatus,
+) -> Result<(), String> {
+    write_status(root, Some(account.to_owned()), code, Edit::Game(status)).map(drop)
+}
+
 fn update_code_status_file(
     root: &Path,
     account_key: Option<String>,
     code: &str,
     redeemed: bool,
+) -> Result<String, String> {
+    write_status(root, account_key, code, Edit::Manual(redeemed))
+}
+
+fn write_status(
+    root: &Path,
+    account_key: Option<String>,
+    code: &str,
+    edit: Edit,
 ) -> Result<String, String> {
     let clean_code = code.trim();
     if clean_code.is_empty() || clean_code.len() > 64 || clean_code.chars().any(|c| c.is_control())
@@ -736,6 +796,9 @@ fn update_code_status_file(
     let state_obj = state
         .as_object_mut()
         .ok_or_else(|| "账号状态格式无效。".to_string())?;
+    if matches!(edit, Edit::Game(_)) && target_key.starts_with("CN:") {
+        state_obj.insert("current_uid".into(), json!(target_key));
+    }
     if !state_obj.get("accounts").is_some_and(Value::is_object) {
         state_obj.insert("accounts".to_string(), json!({}));
     }
@@ -800,15 +863,21 @@ fn update_code_status_file(
     }
 
     let now_iso = now_server_rfc3339();
-    if redeemed {
+    let record = match edit {
+        Edit::Manual(true) => Some((RecordStatus::Redeemed, "手动标记已兑换")),
+        Edit::Manual(false) => None,
+        Edit::Game(RecordStatus::Redeemed) => Some((RecordStatus::Redeemed, "游戏内已兑换")),
+        Edit::Game(RecordStatus::Invalid) => Some((RecordStatus::Invalid, "游戏内兑换码无效")),
+    };
+    if let Some((status, message)) = record {
         if !done_list.iter().any(|c| c == clean_code) {
             done_list.push(clean_code.to_string());
         }
         records_map.insert(
             clean_code.to_string(),
             json!({
-                "status": "redeemed",
-                "message": "手动标记已兑换",
+                "status": status,
+                "message": message,
                 "updated_at": now_iso,
             }),
         );
@@ -873,6 +942,37 @@ pub async fn set_redeem_code_status(
 mod tests {
     use super::*;
     use crate::make_temp_root;
+
+    #[test]
+    fn game_results_merge_legacy_records_and_never_follow_a_stale_active_uid() {
+        let root = make_temp_root("redeem-agent");
+        let path = root.join("config/account_state.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"current_uid":"CN:123456789","accounts":{"123456789":{"redeemed_codes":["OLD"],"daily":{"ok":true}}}}"#).unwrap();
+        let codes = ["OLD", "NEW", "NEW"].map(String::from);
+        assert_eq!(
+            pending_redeem_codes(&root, "default", &codes).unwrap(),
+            ["OLD", "NEW"]
+        );
+        assert_eq!(
+            pending_redeem_codes(&root, "CN:123456789", &codes).unwrap(),
+            ["NEW"]
+        );
+        record_redeem_outcome(&root, "CN:123456789", "NEW", RecordStatus::Invalid).unwrap();
+        assert!(pending_redeem_codes(&root, "CN:123456789", &codes)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            pending_redeem_codes(&root, "CN:987654321", &codes).unwrap(),
+            ["OLD", "NEW"]
+        );
+        let state = read_json(&path).unwrap().unwrap();
+        assert_eq!(state["accounts"]["123456789"]["daily"]["ok"], true);
+        assert_eq!(
+            state["accounts"]["CN:123456789"]["redeemed_records"]["NEW"]["status"],
+            "invalid"
+        );
+    }
 
     #[test]
     fn parses_api_and_legacy_catalog_payloads() {
@@ -985,7 +1085,9 @@ mod tests {
         assert!(accounts[active].get("redeemed_codes").is_none());
         assert!(accounts[active].get("redeemed_records").is_none());
         assert_eq!(accounts["CN:100000001"]["redeemed_codes"], json!(["NEW"]));
-        assert!(accounts["CN:100000001"]["redeemed_records"].get("OLD").is_none());
+        assert!(accounts["CN:100000001"]["redeemed_records"]
+            .get("OLD")
+            .is_none());
         std::fs::remove_dir_all(root).unwrap();
     }
 
