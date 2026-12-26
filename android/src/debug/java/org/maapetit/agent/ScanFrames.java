@@ -29,7 +29,7 @@ final class ScanFrames implements AutoCloseable {
     private Frame capture(CoastalCore core, boolean prefetched) {
         Trace.beginSection("MaaPetit.capture");
         try {
-            game.readScan(core);
+            game.read(core);
             return new Frame(core, game.timing(), now(), prefetched);
         } finally {
             Trace.endSection();

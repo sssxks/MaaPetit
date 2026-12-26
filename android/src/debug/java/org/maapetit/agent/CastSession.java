@@ -20,6 +20,8 @@ abstract class CastSession implements AutoCloseable {
         return current;
     }
 
+    void read(CoastalCore core) { core.read(frame()); }
+
     abstract Bitmap capture();
     abstract long now();
     abstract void delay(long millis);

@@ -324,6 +324,7 @@ public final class CoastalRun extends Instrumentation {
             byte[] map = null;
             boolean fast = false;
             long begin = SystemClock.elapsedRealtimeNanos();
+            long hudDone = 0;
             if (scan != null) {
                 flags = scan.core().hud();
                 // A scan without the gear selector only informs the task
@@ -337,9 +338,15 @@ public final class CoastalRun extends Instrumentation {
                     scene = null;
                 }
             } else {
-                Bitmap frame = game.frame();
-                if (request == NativeRun.Request.REEL) sheet.early(frame, game.now());
-                flags = core.observe(frame);
+                if (request == NativeRun.Request.REEL) {
+                    Bitmap frame = game.frame();
+                    sheet.early(frame, game.now());
+                    core.read(frame);
+                } else {
+                    game.read(core);
+                }
+                flags = core.hud();
+                if (timings) hudDone = SystemClock.elapsedRealtimeNanos();
                 // Only a held rod can have a reticle. Keep both fresh fish and
                 // gear checks before injecting the initial press.
                 scene = request == NativeRun.Request.AIM ? models.detect(core, game.held()) : null;
@@ -379,7 +386,8 @@ public final class CoastalRun extends Instrumentation {
             long held = game.held() ? now - game.changedAt() : 0;
             if (timings && request == NativeRun.Request.AIM) {
                 report("aimUs=" + (SystemClock.elapsedRealtimeNanos() - begin) / 1000
-                        + " heldMs=" + held + models.aimTimings() + " ageMs=" + age + motion);
+                        + " heldMs=" + held + models.aimTimings() + " ageMs=" + age + motion
+                        + " captureHudUs=" + (hudDone - begin) / 1000);
             }
             // The launcher discards the shell stream. Don't serialize every
             // scene or send 30 Binder reports per second to a closed consumer.
@@ -397,6 +405,9 @@ public final class CoastalRun extends Instrumentation {
             android.os.Trace.beginSection("MaaPetit.dispatch");
             try {
                 task.dispatch(input, game, core, scene);
+                if (timings && request == NativeRun.Request.AIM && input != NativeRun.Input.DELAY)
+                    report("touch=" + input + " completedMs=" + (game.changedAt() - start)
+                            + " commandMs=" + (now - start));
             } finally {
                 android.os.Trace.endSection();
             }
