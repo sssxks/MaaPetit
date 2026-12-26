@@ -216,6 +216,17 @@ impl Journal {
         self.watcher.between_casts(frame.bgr());
     }
 
+    /// Start the rate clock during the search. Reading the UID here also
+    /// avoids loading the account OCR model just as the line hits the water.
+    pub(super) fn searching(&mut self, frame: &Frame<'_>) -> Result {
+        self.between_casts(frame);
+        if let Some(ledger) = &mut self.ledger {
+            ledger.probe(frame, false)?;
+            ledger.session(CatchKind::Fishing)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn scope<T: AsRef<str>>(
         session: &super::input::Session<'_>,
         mode: &'static str,

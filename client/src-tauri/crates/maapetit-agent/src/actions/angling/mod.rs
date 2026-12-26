@@ -113,7 +113,7 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
             let red_pauses = run.red_pauses().unwrap_or_default();
             let command = match phase {
                 Request::Scan => {
-                    journal.between_casts(&frame);
+                    journal.searching(&frame)?;
                     let gear = if !ready() {
                         Gear::Unavailable
                     } else if !options.patrol_only && exhausted(&frame) {
@@ -273,7 +273,9 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
                     wait(session, 250)?;
                 }
                 Command::Eat => {
-                    let food = key::resolve(session.context, "food").ok_or("食物快捷键无效。")?;
+                    let food = key::resolve(session.context, "food")
+                        .filter(|binding| *binding == Binding::Key(b'Z'))
+                        .ok_or("自动吃食物需要 Z 快捷键。")?;
                     let fresh = session.capture().ok_or(INTERRUPTED)?;
                     if !exhausted(&fresh)
                         || !window.active()
