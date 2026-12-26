@@ -126,10 +126,15 @@ public final class CoastalModels implements AutoCloseable {
 
     synchronized Scan scan(CoastalCore core, CoastMask mask) throws OrtException {
         if (closed) throw new IllegalStateException("CoastalModels closed");
-        core.desktopView(pixels);
-        byte[] map = mask.segment(pixels);
-        long segmented = android.os.SystemClock.elapsedRealtimeNanos();
-        return new Scan(map, new Detection(detectFish(), null), segmented);
+        android.os.Trace.beginSection("MaaPetit.scan");
+        try {
+            core.desktopView(pixels);
+            byte[] map = mask.segment(pixels);
+            long segmented = android.os.SystemClock.elapsedRealtimeNanos();
+            return new Scan(map, new Detection(detectFish(), null), segmented);
+        } finally {
+            android.os.Trace.endSection();
+        }
     }
 
     String finishProfile() throws OrtException { return fish.session.endProfiling(); }
