@@ -187,6 +187,9 @@ int32_t maapetit_run_frame_v1(petit_run *run, uint64_t now, uint32_t flags,
  * Supply non-overlapping BGRA and output buffers. */
 int32_t maapetit_run_bite_hud_v1(petit_run *run, const uint8_t *bgra, uint32_t len,
     uint64_t elapsed_ms, int32_t *first_dip_ms);
+/* Stable bobber before the first dip, in the same 1280x720 space as AIM.
+ * Returns 1 for a confirmed center, 0 when unknown, -1 for invalid arguments. */
+int32_t maapetit_run_bobber_rest_v1(const petit_run *run, double center[2]);
 /* Live AIM while the rod is held. Supply count pairs of model coordinates.
  * age_ms is time from frame delivery. Omit the direction flags unless a
  * single fish is visible. The eight output integers use the frame layout. */

@@ -22,7 +22,7 @@ enum State {
     Seeking,
     Settling(Rest, u64),
     Watching(Rest, Option<u64>),
-    Observed(u64),
+    Observed(Rest, u64),
 }
 
 #[derive(Clone, Copy)]
@@ -42,6 +42,17 @@ impl Bobber {
             anchor,
             state: State::Seeking,
         })
+    }
+
+    /// Stable position before the first dip, in the reticle's coordinate system.
+    /// A splash or a single plausible patch is not a reference.
+    pub fn rest(&self) -> Option<Center> {
+        let rest = match self.state {
+            State::Watching(rest, _) | State::Observed(rest, _) => rest,
+            State::Seeking | State::Settling(..) => return None,
+        };
+        let [x, y] = rest.center;
+        Some([(x as f64 - 128.) / 0.8, y as f64 / 0.8])
     }
 
     /// Timestamp at image delivery, in milliseconds since the completed release.
@@ -83,7 +94,7 @@ impl Bobber {
                     && ms.saturating_sub(t) <= 145
                 {
                     if ms.saturating_sub(t) >= 24 {
-                        self.state = State::Observed(t);
+                        self.state = State::Observed(rest, t);
                         return Dip::Observed(t);
                     }
                 } else {
@@ -91,7 +102,7 @@ impl Bobber {
                 }
                 Dip::Watching
             }
-            State::Observed(t) => Dip::Observed(t),
+            State::Observed(_, t) => Dip::Observed(t),
         }
     }
 }
@@ -174,8 +185,10 @@ mod tests {
         let dip = float(6);
         for ms in [1020, 1080, 1710, 1770] {
             assert_eq!(tracker.observe(&up, ms), Dip::Unlocated);
+            assert_eq!(tracker.rest(), None);
         }
         assert_eq!(tracker.observe(&up, 1860), Dip::Watching);
+        assert_eq!(tracker.rest(), Some([650., 366.25]));
         assert_eq!(tracker.observe(&dip, 1930), Dip::Watching);
         assert_eq!(tracker.observe(&up, 1980), Dip::Watching);
         for ms in [2600, 2900, 2901] {
@@ -183,6 +196,7 @@ mod tests {
         }
         for ms in [2940, 3100, 3600] {
             assert_eq!(tracker.observe(&dip, ms), Dip::Observed(2900));
+            assert_eq!(tracker.rest(), Some([650., 366.25]));
         }
     }
 

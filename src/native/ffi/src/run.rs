@@ -333,6 +333,24 @@ pub unsafe extern "C" fn maapetit_run_bite_hud_v1(
     flags
 }
 
+/// Read the last confirmed float position until the next press.
+///
+/// # Safety
+/// Supply a live, idle session and two writable doubles disjoint from it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_run_bobber_rest_v1(p: *const Session, out: *mut f64) -> i32 {
+    if p.is_null() || out.is_null() {
+        return -1;
+    }
+    // SAFETY: the session is live and not being mutated during this call.
+    let Some(center) = (unsafe { &*p }).bobber_rest() else {
+        return 0;
+    };
+    // SAFETY: the caller owns two writable doubles.
+    unsafe { out.cast::<[f64; 2]>().write(center) };
+    1
+}
+
 /// Live held rod only. Age measures elapsed time since image delivery, using
 /// the same milliseconds as the time since the last actual touch event.
 ///

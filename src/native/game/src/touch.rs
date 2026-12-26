@@ -71,6 +71,10 @@ impl Session {
             .map_or(petit_hud::Dip::Unlocated, |b| b.observe(pixels, elapsed))
     }
 
+    pub fn bobber_rest(&self) -> Option<petit_hud::Center> {
+        self.bobber.as_ref()?.rest()
+    }
+
     pub fn input(&mut self, command: Command) -> Input {
         // Only a stationary approach starts a new contact. Let the game
         // register the thumb before moving it on the next fresh observation.
