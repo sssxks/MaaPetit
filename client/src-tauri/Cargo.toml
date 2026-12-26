@@ -4,6 +4,7 @@ members = [
     "crates/maapetit-app",
     "crates/maapetit-assets",
     "crates/maapetit-account",
+    "crates/maapetit-agent",
     "crates/maapetit-aggregator",
     "crates/maapetit-config",
     "crates/maapetit-core",

@@ -3080,6 +3080,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "maapetit-agent"
+version = "2.7.1-maapetit.36"
+dependencies = [
+ "chrono",
+ "log",
+ "maa-framework",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "windows 0.61.3",
+ "winsafe",
+]
+
+[[package]]
 name = "maapetit-aggregator"
 version = "2.7.1-maapetit.36"
 dependencies = [
