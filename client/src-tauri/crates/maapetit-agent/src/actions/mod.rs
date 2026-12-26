@@ -13,10 +13,10 @@ mod flower;
 mod glen;
 #[cfg(windows)]
 mod harvest;
-#[cfg(windows)]
-mod journal;
 mod input;
 mod inspect;
+#[cfg(windows)]
+mod journal;
 mod key;
 mod message;
 mod movement;
