@@ -60,6 +60,9 @@ CASES = {
         ("land", "sea", "pier"),
         64,
     ),
+    "inland_seg_v4": Case(
+        "inland/inland_seg_v4.onnx", "inland_seg_v6", (320, 192), INLAND[:3], 64
+    ),
     "inland_seg_v6": Case(
         "inland/inland_seg_v6.onnx", "inland_seg_v6", (480, 288), INLAND, 64
     ),
@@ -271,6 +274,10 @@ def verify(
                     stem.replace("/images/", "/masks/") + ".png",
                     cv2.IMREAD_GRAYSCALE,
                 )
+                if case.classes == INLAND[:3]:
+                    # v4 predates the dedicated soil class. Its background
+                    # includes all pixels other than white lines and water.
+                    mask[mask == INLAND.index("soil")] = INLAND.index("background")
                 if mask.max() >= len(case.classes):
                     raise ValueError(f"Unexpected mask class in {path}")
                 target = np.asarray(
