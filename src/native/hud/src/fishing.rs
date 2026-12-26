@@ -137,7 +137,7 @@ pub struct DesktopFishing<'a>(&'a [[u8; 3]]);
 
 impl<'a> DesktopFishing<'a> {
     pub fn new(bgr: &'a [u8]) -> Option<Self> {
-        (bgr.len() == WIDTH * 720 * 3).then(|| Self(bgr.as_chunks::<3>().0))
+        (bgr.len() == WIDTH * 720 * 3).then_some(Self(bgr.as_chunks::<3>().0))
     }
 
     pub fn bite(&self) -> bool {
