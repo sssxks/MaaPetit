@@ -58,7 +58,12 @@ pub(super) fn bubble(pixels: &Pixels) -> Option<Signature> {
                 && r >= b + 10
         })
         .count();
-    (cream * 100 >= 62 * 132 * 32).then(|| Signature::read(pixels, DIALOGUE, |p| value(p) < 175))
+    if cream * 100 < 62 * 132 * 32 {
+        return None;
+    }
+    let signature = Signature::read(pixels, DIALOGUE, |p| value(p) < 175);
+    let ink = signature.0.iter().map(|w| w.count_ones()).sum::<u32>();
+    (ink >= 50).then_some(signature)
 }
 
 fn strip(pixels: &Pixels, y: usize) -> &Pixels {

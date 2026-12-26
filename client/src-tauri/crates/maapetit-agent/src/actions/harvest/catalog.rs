@@ -138,33 +138,47 @@ pub(super) fn dialogue(raw: &str) -> Option<Event> {
         .any(|cue| text.contains(cue))
         || english.contains("my first")
         || english.contains("first time");
-    let (name, latin) = if EN_CUE.is_match(&english) {
-        (fold(&english), true)
-    } else {
-        let clause = match CUE.find_iter(&text).last() {
-            Some(m) => &text[m.end()..],
-            None if radiant => text.as_str(),
-            _ => return None,
-        };
-        if !clause
-            .trim_end_matches(['”', '’', '」', '』', '】', '》', '）', ')'])
-            .ends_with(['。', '！', '？', '!'])
-            && !clause.contains("焕彩个体")
-        {
-            return None;
+    if EN_CUE.is_match(&english) {
+        // Keep word boundaries so that an English species such as "Eel"
+        // cannot be recovered from the middle of "feeling".
+        let words: Vec<_> = english
+            .split(|ch: char| !ch.is_ascii_alphabetic())
+            .filter(|word| !word.is_empty())
+            .collect();
+        let mut best = None;
+        for start in 0..words.len() {
+            let mut candidate = String::new();
+            for word in &words[start..] {
+                candidate.push_str(word);
+                if candidate.len() > 64 {
+                    break;
+                }
+                if let Some(&species) = NAMES.get(&candidate) {
+                    if best.is_none_or(|(len, _)| candidate.len() > len) {
+                        best = Some((candidate.len(), species))
+                    }
+                }
+            }
         }
-        (fold(&RADIANT.replace(clause, "")), false)
+        return Some(event(best?.1, radiant, is_new));
+    }
+    let clause = match CUE.find_iter(&text).last() {
+        Some(m) => &text[m.end()..],
+        None if radiant => text.as_str(),
+        _ => return None,
     };
+    if !clause
+        .trim_end_matches(['”', '’', '」', '』', '】', '》', '）', ')'])
+        .ends_with(['。', '！', '？', '!'])
+        && !clause.contains("焕彩个体")
+    {
+        return None;
+    }
+    let name = fold(&RADIANT.replace(clause, ""));
     // Prefer a full long species over a shorter suffix such as 草鱼.
     let species = NAMES
         .iter()
-        .filter(|(alias, _)| {
-            if latin {
-                alias.is_ascii() && name.contains(alias.as_str())
-            } else {
-                !alias.is_ascii() && name.ends_with(alias.as_str())
-            }
-        })
+        .filter(|(alias, _)| !alias.is_ascii() && name.ends_with(alias.as_str()))
         .max_by_key(|(alias, _)| alias.len())?
         .1;
     Some(event(*species, radiant, is_new))
@@ -188,6 +202,7 @@ mod tests {
     }
     #[test]
     fn only_completed_catch_lines_and_exact_items() {
+        assert!(dialogue("I caught a Strawberry Crabapple!").is_none());
         for raw in [
             "第一次获得了海胆龙虾汤！",
             "第一次获得了独角仙米面包！",
