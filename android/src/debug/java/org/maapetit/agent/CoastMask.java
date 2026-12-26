@@ -8,7 +8,6 @@ import android.content.Context;
 import com.sun.jna.Library;
 import com.sun.jna.Native;
 import com.sun.jna.Pointer;
-import java.io.DataInputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -30,20 +29,28 @@ final class CoastMask implements AutoCloseable {
     }
     private static final Agent API = Native.load("petit_agent", Agent.class);
 
-    private final FloatBuffer input = tensorBuffer();
-    private final FloatBuffer logits = tensorBuffer();
+    private final FloatBuffer input, logits;
+    private final NativeModel compiled;
     private final OrtSession session;
     private final ExecutorService worker;
     private boolean closed;
 
-    String finishProfile() throws OrtException { return session.endProfiling(); }
+    String finishProfile() throws IOException, OrtException {
+        return compiled != null ? compiled.finishProfile() : session.endProfiling();
+    }
 
     private final ScanOptions.Shore provider;
 
-    String configuration() { return "shore=" + provider + " parallel=" + (worker != null); }
+    String configuration() { return "shore=" + (compiled != null ? "PETIT" : provider) + " parallel=" + (worker != null); }
 
     static CoastMask open(Context context, ScanOptions options, String profile) throws IOException, OrtException {
-        if (options.shore() != ScanOptions.Shore.AUTO) return new CoastMask(context, options, profile);
+        if (BuildConfig.PETIT_SHORE && options.shore() != ScanOptions.Shore.AUTO
+                && options.shore() != ScanOptions.Shore.CPU) {
+            throw new IllegalArgumentException("The compiled coast model requires CPU inference");
+        }
+        if (BuildConfig.PETIT_SHORE || options.shore() != ScanOptions.Shore.AUTO) {
+            return new CoastMask(context, options, profile);
+        }
         if (android.os.Build.VERSION.SDK_INT >= 29
                 && OrtEnvironment.getAvailableProviders().contains(ai.onnxruntime.OrtProvider.NNAPI)) {
             try {
@@ -66,14 +73,21 @@ final class CoastMask implements AutoCloseable {
 
     private CoastMask(Context context, ScanOptions tuning, String profile) throws IOException, OrtException {
         provider = tuning.shore();
-        try (var stream = new DataInputStream(context.getAssets().open("coastal_seg.onnx"));
-             var options = new OrtSession.SessionOptions()) {
-            // Android AssetInputStream reports the remaining asset length.
-            byte[] model = new byte[stream.available()];
-            stream.readFully(model);
-            if (profile != null) options.enableProfiling(profile);
-            tuning.configureShore(options);
-            session = OrtEnvironment.getEnvironment().createSession(model, options);
+        if (BuildConfig.PETIT_SHORE) {
+            input = logits = null;
+            session = null;
+            compiled = new NativeModel(CoastalModels.asset(context.getAssets(), "coastal_seg.petit"),
+                    NativeModel.COAST, tuning.shoreThreads() == 0 ? 2 : tuning.shoreThreads(), profile);
+        } else {
+            compiled = null;
+            input = tensorBuffer();
+            logits = tensorBuffer();
+            try (var options = new OrtSession.SessionOptions()) {
+                if (profile != null) options.enableProfiling(profile);
+                tuning.configureShore(options);
+                session = OrtEnvironment.getEnvironment().createSession(
+                        CoastalModels.asset(context.getAssets(), "coastal_seg.onnx"), options);
+            }
         }
         worker = tuning.parallel() ? Executors.newSingleThreadExecutor() : null;
     }
@@ -88,27 +102,33 @@ final class CoastMask implements AutoCloseable {
     /** Prepare the private input before handing the viewport to fish detection. */
     synchronized Future<Result> segment(int[] view) throws OrtException {
         if (closed) throw new IllegalStateException("CoastMask is closed");
-        input.clear();
-        logits.clear();
-        if (API.maapetit_coast_input_v1(view, view.length * Integer.BYTES,
-                Native.getDirectBufferPointer(input), input.capacity()) != 0) {
+        Pointer data = compiled == null ? Native.getDirectBufferPointer(input) : compiled.input(3 * AREA);
+        if (API.maapetit_coast_input_v1(view, view.length * Integer.BYTES, data, 3 * AREA) != 0) {
             throw new IllegalStateException("Invalid coast input buffers");
         }
         if (worker == null) return CompletableFuture.completedFuture(infer());
         return worker.submit(this::infer);
     }
 
-    private synchronized Result infer() throws OrtException {
-        if (closed) throw new IllegalStateException("CoastMask closed");
+    private Pointer run() throws OrtException {
+        if (compiled != null) return compiled.run(3 * AREA);
         var env = OrtEnvironment.getEnvironment();
-        android.os.Trace.beginSection("MaaPetit.segment");
+        input.clear();
+        logits.clear();
         try (var images = OnnxTensor.createTensor(env, input, SHAPE);
              var output = OnnxTensor.createTensor(env, logits, SHAPE);
              var result = session.run(Collections.singletonMap("images", images),
                      Collections.singletonMap("logits", output))) {
+            return Native.getDirectBufferPointer(logits);
+        }
+    }
+
+    private synchronized Result infer() throws OrtException {
+        if (closed) throw new IllegalStateException("CoastMask closed");
+        android.os.Trace.beginSection("MaaPetit.segment");
+        try {
             byte[] mask = new byte[AREA];
-            if (API.maapetit_coast_mask_v1(Native.getDirectBufferPointer(logits),
-                    logits.capacity(), mask, mask.length) != 0) {
+            if (API.maapetit_coast_mask_v1(run(), 3 * AREA, mask, mask.length) != 0) {
                 throw new IllegalStateException("Invalid coast output buffers");
             }
             return new Result(mask, android.os.SystemClock.elapsedRealtimeNanos());
@@ -121,6 +141,7 @@ final class CoastMask implements AutoCloseable {
         if (closed) return;
         closed = true;
         if (worker != null) worker.shutdown();
-        session.close();
+        if (compiled != null) compiled.close();
+        else session.close();
     }
 }
