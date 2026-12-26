@@ -153,7 +153,10 @@ Use a foreground Windows game window with a Chinese UI and a 16:9 aspect ratio. 
 - Tasks include game startup and shutdown, custom movement, mail, events, footprints, encyclopedia, daily bazaar rewards, star visits, code redemption, opening meteors, selecting fish at Glenn’s shop, scanning shop items and the developer UI inspector. Flower placement is available in the workbench.
 - Review the selected fish and sell them manually. The default quota reads today's fishing records in the active data directory. The separate development home does not import the regular build's records. Providing a publishing identity enables automatic publication of shop scans. Leave it blank to skip publication.
 - Resident assists cover dialogue, pickup, jump, sprint, quick food on Z, reeling after a manual cast, shore and bug catches within range, cooking and crafting animations, fertilizer reminders and visible footprint and collection rewards. Start cooking and crafting manually.
-- Full fishing routes, automated gathering and cooking, harvest statistics and rhythm challenges still require the regular build.
+- Automatic fishing requires a 1280×720 recognition frame. Stand by the water, keep the game in focus and release the keyboard and mouse. The Agent can equip the rod from the default Tab wheel. For a first run, set a one-fish coastal target and check the cast, reel and catch record.
+- Coast and inland lake tasks follow the current shoreline. On the bazaar bridge, face the water at a fixed spot. With competition avoidance enabled, the task stops if another player’s line or float is confirmed before or during aiming.
+- Resident assist can log fish, shore catches and insects. Automatic fishing has its own recording switch per task. With recording off, it still identifies catches for the stop condition. Only confirmed catches count toward the target.
+- The regular build is still needed for multi-stop bridge navigation, inland line following, multi-pond routes, automated gathering and cooking, and rhythm challenges.
 
 To test the latest staged Agent and DLLs, open a fresh PowerShell session at the repository root. These tests use simulated windows and recorded frames and do not require the game.
 
