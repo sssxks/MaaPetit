@@ -208,6 +208,91 @@ def quantize(paths, candidate, *, spatial=False):
     print(Counter(n.op_type for n in model.graph.node))
 
 
+def build_search_model(model):
+    """Shrink the moving scan, retaining the original input and decoded coordinates."""
+    graph = model.graph
+    # The touch adapter accepts x in [195, 1085], y in [90, 410] at most.
+    # In the padded 640x384 tensor this fits inside [64,576) x [0,288).
+    left, width, height = 64, 512, 288
+    w, h = 320, 192
+    anchors, strides = [], []
+    for stride in (8, 16, 32):
+        y, x = np.indices((h // stride, w // stride)).reshape(2, -1)
+        # The head decodes xywh in grid units before multiplying by stride.
+        anchors.append(np.stack([x + 0.5 + left * w / width / stride, y + 0.5]))
+        strides.extend([stride] * len(x))
+    count = len(strides)
+    constants = {v.name: v for v in graph.initializer}
+
+    def replace(name, data):
+        tensor = constants[name]
+        dtype = onnx.numpy_helper.to_array(tensor).dtype
+        tensor.CopyFrom(onnx.numpy_helper.from_array(np.asarray(data, dtype), name))
+
+    for level, divisor in ((10, 16), (13, 8)):
+        base = f"/model.{level}/Resize"
+        rows, cols = h // divisor, w // divisor
+        y, x = np.indices((rows, cols))
+        replace(f"{base}/nearest", (y // 2) * (cols // 2) + x // 2)
+        replace(f"{base}/shape", [1, 16 * divisor, rows, cols])
+    for index in (12, 13):
+        replace(
+            f"/model.22/Constant_{index}_output_0",
+            np.concatenate(anchors, axis=1)[None],
+        )
+    replace("/model.22/Constant_15_output_0", [strides])
+    replace("/model.22/dfl/Constant_output_0", [1, 4, 16, count])
+    replace("/model.22/dfl/Constant_1_output_0", [1, 4, count])
+
+    def constant(name, data, dtype=np.int64):
+        graph.initializer.append(
+            onnx.numpy_helper.from_array(np.asarray(data, dtype), name)
+        )
+        return name
+
+    node = onnx.helper.make_node
+    crop = node(
+        "Slice",
+        [
+            "images",
+            constant("top", [0, left]),
+            constant("end", [height, left + width]),
+            constant("axes", [2, 3]),
+        ],
+        ["crop"],
+    )
+    resize = node(
+        "Resize",
+        ["crop", "", "", constant("size", [1, 3, h, w])],
+        ["sample"],
+        mode="linear",
+        coordinate_transformation_mode="half_pixel",
+    )
+    (reader,) = (n for n in graph.node if "images" in n.input)
+    join = graph.node[-1]
+    if (
+        reader.input[0] != "images"
+        or join.name != "/model.22/Concat_3"
+        or join.output[0] != "output0"
+    ):
+        raise ValueError("Expected the spatial INT8 fish detector")
+    reader.input[0] = "sample"
+    join.output[0] = "small"
+    ratio = np.array([width / w, height / h, width / w, height / h, 1, 1]).reshape(
+        1, 6, 1
+    )
+    scale = node("Mul", ["small", constant("ratio", ratio, np.float32)], ["scaled"])
+    # Keep the C decoder ABI. Padded anchors have zero confidence.
+    pad = node(
+        "Pad", ["scaled", constant("pad", [0, 0, 0, 0, 0, 5040 - count])], ["output0"]
+    )
+    graph.node.insert(0, resize)
+    graph.node.insert(0, crop)
+    graph.node.extend([scale, pad])
+    del graph.value_info[:]
+    onnx.checker.check_model(model, full_check=True)
+
+
 def skip_empty_boxes(model):
     """Preserve scores. Below 0.10 no supported coastal decoder uses coordinates."""
     graph = model.graph
@@ -367,7 +452,15 @@ def compare_boxes(original, candidate):
 
 
 def decisions(
-    dll, threads, calibration, validation, candidate, *, reference=None, gated=False
+    dll,
+    threads,
+    calibration,
+    validation,
+    candidate,
+    *,
+    reference=None,
+    gated=False,
+    baseline=SOURCE,
 ):
     # Use the same NMS, score gates and nearest-first order as CoastalModels.
     decode = ctypes.CDLL(str(dll.resolve())).maapetit_fish_boxes_v1
@@ -375,7 +468,7 @@ def decisions(
     decode.argtypes = [array, ctypes.c_uint32, array, ctypes.c_uint32]
     decode.restype = ctypes.c_int32
     boxes = np.empty((5040, 6), np.float32)
-    runtimes = [session(m, threads) for m in (SOURCE, candidate)]
+    runtimes = [session(m, threads) for m in (baseline, candidate)]
     plain = session(reference, threads) if reference else None
     report = {}
     for split, images in (("validation", validation), ("calibration", calibration)):
@@ -431,13 +524,29 @@ def main():
         action="store_true",
         help="Build a separate CPU experiment from an existing INT8 candidate. Skip regression below score 0.10.",
     )
+    parser.add_argument(
+        "--search",
+        action="store_true",
+        help="Build a mobile patrol search model from the existing spatial INT8 model",
+    )
     args = parser.parse_args()
+    if args.search and args.skip_empty_boxes:
+        parser.error("Search and conditional regression are separate experiments")
     if {p.resolve() for p in args.calibration} & {p.resolve() for p in args.validation}:
         parser.error("Calibration and validation paths overlap")
     directory = OUT.with_name("spatial") if args.spatial_gather else OUT
     candidate = directory / SOURCE.name
     reference = None
-    if args.skip_empty_boxes:
+    baseline = SOURCE
+    if args.search:
+        baseline = OUT.with_name("spatial") / SOURCE.name
+        candidate = OUT.with_name("search") / "fish_search.onnx"
+        if not args.reuse:
+            model = onnx.load(baseline)
+            build_search_model(model)
+            candidate.parent.mkdir(exist_ok=True)
+            onnx.save(model, candidate)
+    elif args.skip_empty_boxes:
         reference = candidate
         candidate = directory.with_name(directory.name + "-gated") / SOURCE.name
         if not args.reuse:
@@ -456,6 +565,7 @@ def main():
         candidate,
         reference=reference,
         gated=args.skip_empty_boxes,
+        baseline=baseline,
     )
     # Bound memory and trace size even for long recordings. Check every frame above.
     sample_indices = np.linspace(
@@ -465,7 +575,7 @@ def main():
         args.threads,
         [tensor(args.validation[i]) for i in sample_indices],
         candidate,
-        reference if args.skip_empty_boxes else SOURCE,
+        reference if args.skip_empty_boxes else baseline,
     )
 
 
