@@ -23,19 +23,30 @@ if (lookupModels.present) {
         from({ zipTree(configurations.ortHeaders.singleFile) }) { include 'headers/onnxruntime_c_api.h' }
         into layout.buildDirectory.dir('generated/ort')
     }
+    def kernel = tasks.register('compileLookup', Exec) {
+        def src = file('src/debug/rust/lookup.rs')
+        def obj = layout.buildDirectory.file('generated/ortKernel/lookup.o').get().asFile
+        inputs.file src
+        outputs.file obj
+        doFirst {
+            obj.parentFile.mkdirs()
+            commandLine 'rustc', '--edition=2024', '--crate-type=lib', '--target=aarch64-linux-android',
+                '-Cpanic=abort', '-Copt-level=3', '-Crelocation-model=pic', '--emit=obj', src, '-o', obj
+        }
+    }
     def lookup = tasks.register('buildLookup', Exec) {
-        dependsOn headers
+        dependsOn headers, kernel
         def src = file('src/debug/c/lookup.c')
         def library = lookupLibs.get().file('arm64-v8a/libpetit_lookup.so').asFile
         inputs.file ndkClang
         inputs.file src
-        inputs.files headers
+        inputs.files headers, kernel
         outputs.file library
         doFirst {
             library.parentFile.mkdirs()
             commandLine ndkClang.get(), '--target=aarch64-linux-android28', '-O3', '-Wall', '-Werror',
                 '-shared', '-fPIC', '-Wl,-z,max-page-size=16384', '-Wl,-soname,libpetit_lookup.so',
-                "-I${headers.get().destinationDir}/headers", src, '-o', library
+                "-I${headers.get().destinationDir}/headers", src, kernel.get().outputs.files.singleFile, '-Wl,--no-undefined', '-o', library
         }
     }
     tasks.matching { it.name == 'preDebugBuild' }.configureEach { dependsOn lookup }

@@ -1,5 +1,5 @@
 // ONNX Runtime custom op for the optional, pre-fused Android fish models.
-#include <arm_neon.h>
+#include <stdint.h>
 #include <onnxruntime_c_api.h>
 #include <pthread.h>
 
@@ -12,29 +12,13 @@ typedef struct {
     size_t count;
 } Lookup;
 
-// Each TBL/TBX can address 64 bytes. Subtracting 64 wraps previously
-// handled indices out of range, where TBX preserves the earlier result.
+extern void petit_lookup(const uint8_t *src, const uint8_t *table, uint8_t *dst, size_t len);
+
 static void lookup(void *data, size_t chunk) {
     const Lookup *v = data;
-    size_t i = chunk * CHUNK;
-    const size_t end = v->count - i < CHUNK ? v->count : i + CHUNK;
-    const uint8x16x4_t a = vld1q_u8_x4(v->table);
-    const uint8x16x4_t b = vld1q_u8_x4(v->table + 64);
-    const uint8x16x4_t c = vld1q_u8_x4(v->table + 128);
-    const uint8x16x4_t d = vld1q_u8_x4(v->table + 192);
-    const uint8x16_t step = vdupq_n_u8(64);
-    for (; end - i >= 16; i += 16) {
-        uint8x16_t x = vld1q_u8(v->src + i);
-        uint8x16_t y = vqtbl4q_u8(a, x);
-        x = vsubq_u8(x, step);
-        y = vqtbx4q_u8(y, b, x);
-        x = vsubq_u8(x, step);
-        y = vqtbx4q_u8(y, c, x);
-        x = vsubq_u8(x, step);
-        y = vqtbx4q_u8(y, d, x);
-        vst1q_u8(v->dst + i, y);
-    }
-    for (; i < end; ++i) v->dst[i] = v->table[v->src[i]];
+    const size_t start = chunk * CHUNK;
+    const size_t remaining = v->count - start;
+    petit_lookup(v->src + start, v->table, v->dst + start, remaining < CHUNK ? remaining : CHUNK);
 }
 
 static OrtStatus *create(const OrtCustomOp *op, const OrtApi *api,
