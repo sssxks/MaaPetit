@@ -32,6 +32,7 @@ public final class CoastalModels implements AutoCloseable {
     private static final int W = 1280, H = 720;
     interface Agent extends Library {
         int maapetit_fish_boxes_v1(float[] input, int length, float[] out, int capacity);
+        int maapetit_fish_heading_v1(int[] bgra, int length, int width, int height);
         int maapetit_reticle_decide_v1(int state, int label, double confidence);
     }
 
@@ -39,6 +40,7 @@ public final class CoastalModels implements AutoCloseable {
     private static final int BOX_FIELDS = 6;
     private float[] boxes = new float[BOX_FIELDS * 16];
     private final int[] pixels = new int[W * H];
+    private int[] crop;
     enum Search { FULL, AUTO, FAST }
     private final Fish fish, search;
     private final ReticleClassifier reticle;
@@ -204,7 +206,7 @@ public final class CoastalModels implements AutoCloseable {
     }
 
     /** Boxes are nearest first. A missing reticle is null. */
-    record Detection(List<Box> fish, Reticle reticle) {
+    record Detection(List<Box> fish, Reticle reticle, int heading) {
         JSONObject json() throws JSONException {
             JSONArray boxes = new JSONArray();
             for (Box box : fish) boxes.put(box.json());
@@ -213,7 +215,7 @@ public final class CoastalModels implements AutoCloseable {
         }
     }
 
-    private long fishNs, finderNs, labelNs;
+    private long fishNs, finderNs, labelNs, headingNs;
     private int proposals;
 
     synchronized int proposals() { return proposals; }
@@ -251,8 +253,27 @@ public final class CoastalModels implements AutoCloseable {
             if (pending != null) ring = pending.join();
         }
         if (reticle && pending == null) ring = detectReticle(pixels);
-        return new Detection(targets, ring);
+        long headingStart = SystemClock.elapsedRealtimeNanos();
+        int heading = reticle && targets.size() == 1 ? heading(targets.get(0)) : 0;
+        headingNs = SystemClock.elapsedRealtimeNanos() - headingStart;
+        return new Detection(targets, ring, heading);
     }
+
+    // Crop the very same inference frame. Never send another full frame
+    // across JNA or request a new capture while the rod is held.
+    private int heading(Box box) {
+        if (box.gold()) return 0;
+        int x = (int) Math.rint(box.x()), y = (int) Math.rint(box.y());
+        int w = (int) Math.rint(box.w()), h = (int) Math.rint(box.h());
+        if (w < 1 || h < 1 || x < 0 || y < 0 || w > 192 || h > 160 || x > W - w || y > H - h) return 0;
+        if (crop == null) crop = new int[192 * 160];
+        for (int i = 0; i < h; ++i) {
+            System.arraycopy(pixels, (y + i) * W + x, crop, i * w, w);
+        }
+        return API.maapetit_fish_heading_v1(crop, w * h * Integer.BYTES, w, h);
+    }
+
+    synchronized long headingUs() { return headingNs / 1000; }
 
     synchronized String aimTimings() {
         return " fishUs=" + fishNs / 1000 + " finderUs=" + finderNs / 1000 + " labelUs=" + labelNs / 1000;
@@ -279,7 +300,7 @@ public final class CoastalModels implements AutoCloseable {
             Detection detection;
             android.os.Trace.beginSection(fast ? "MaaPetit.search" : "MaaPetit.fish");
             try {
-                detection = new Detection(detectFish(fast ? search : fish), null);
+                detection = new Detection(detectFish(fast ? search : fish), null, 0);
             } finally {
                 android.os.Trace.endSection();
             }

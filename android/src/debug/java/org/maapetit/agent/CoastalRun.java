@@ -355,6 +355,7 @@ public final class CoastalRun extends Instrumentation {
             if (scene != null && CoastalCore.aligned(scene)) flags |= CoastalCore.HIT;
             if (scene != null && scene.reticle() != null) flags |= CoastalCore.RETICLE;
             boolean aiming = request == NativeRun.Request.AIM && game.held() && scans != null;
+            if (aiming) flags |= scene.heading();
             long age = aiming && game instanceof TouchGame live ? Math.max(0,
                     (SystemClock.elapsedRealtimeNanos() - live.timing().delivered()) / 1_000_000) : 0;
             var input = aiming ? task.aim(game, age, flags, scene)
@@ -387,7 +388,8 @@ public final class CoastalRun extends Instrumentation {
             if (timings && request == NativeRun.Request.AIM) {
                 report("aimUs=" + (SystemClock.elapsedRealtimeNanos() - begin) / 1000
                         + " heldMs=" + held + models.aimTimings() + " ageMs=" + age + motion
-                        + " captureHudUs=" + (hudDone - begin) / 1000);
+                        + " captureHudUs=" + (hudDone - begin) / 1000
+                        + " headingUs=" + models.headingUs());
             }
             // The launcher discards the shell stream. Don't serialize every
             // scene or send 30 Binder reports per second to a closed consumer.
