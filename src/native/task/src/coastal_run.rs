@@ -197,6 +197,17 @@ impl Run {
         &self.report
     }
 
+    /// A forced release far from a lost target can be recovered once the
+    /// line is visible. Ignore stale reports and leave single casts alone.
+    pub fn missed_release(&mut self, now: u64) {
+        if self.mode == Mode::Patrol
+            && let Phase::Fishing(Cast::Waiting { start, wait }) = &mut self.phase
+            && now == *start
+        {
+            wait.missed_release();
+        }
+    }
+
     /// A mouse cast can be withdrawn onto dry land. Hosts with this control
     /// call this before submitting an unconfirmed aim frame, then verify
     /// cancellation and wait for the rod selector to reappear.
@@ -513,6 +524,12 @@ impl Run {
         }
         let waiting = matches!(cast, Cast::Waiting { .. });
         let action = cast.step_with(now, obs, held, since_input, self.timing);
+        if let Cast::Waiting { start, wait } = cast
+            && wait.retract_stray(now.saturating_sub(*start), can_retract)
+        {
+            self.phase = Phase::Retracting { start: now };
+            return Some(Command::Retract);
+        }
         if waiting && action == Action::Hold {
             if let Cast::Reeling { reel, .. } = cast {
                 reel.heartbeat = self.heartbeat;
@@ -898,6 +915,70 @@ mod tests {
         assert_eq!(run.report().bites, 0);
         assert!(run.report().catches.is_empty());
         assert!(matches!(scan(&mut run, 1800), Command::Walk(..)));
+    }
+
+    #[test]
+    fn only_a_confirmed_stray_line_retracts_early_and_bites_win() {
+        let lost = |reported_at| {
+            let mut run = Run::island();
+            face(&mut run, 0);
+            let ready = Observation {
+                ready: true,
+                fish: true,
+                ..Default::default()
+            };
+            assert_eq!(run.frame(50, ready, false, 0), Some(Command::Aim));
+            for i in 1..10 {
+                assert_eq!(
+                    run.frame(100 * i, Observation::default(), true, 50),
+                    Some(Command::Adjust)
+                );
+            }
+            assert_eq!(
+                run.frame(1000, Observation::default(), true, 50),
+                Some(Command::Release)
+            );
+            run.missed_release(reported_at);
+            run
+        };
+        let line = || Observation {
+            line_out: true,
+            ..Default::default()
+        };
+        let mut run = lost(1000);
+        for t in [4900, 4999, 5000, 5199] {
+            assert_eq!(run.frame(t, line(), false, t - 1000), Some(Command::Wait));
+        }
+        assert_eq!(
+            run.frame(5200, Observation::default(), false, 4200),
+            Some(Command::Wait)
+        );
+        for t in [5310, 6000, 6185] {
+            assert_eq!(run.frame(t, line(), false, t - 1000), Some(Command::Wait));
+        }
+        assert_eq!(run.frame(6200, line(), false, 5200), Some(Command::Retract));
+        assert_eq!(run.frame(6980, line(), false, 780), Some(Command::Wait));
+        let ready = Observation {
+            ready: true,
+            ..Default::default()
+        };
+        assert_eq!(run.frame(7460, ready, false, 1260), Some(Command::Settle));
+        assert_eq!(run.request(), Request::Scan);
+        assert_eq!(run.report().bites, 0);
+
+        for reported_at in [999, 1000] {
+            let mut run = lost(reported_at);
+            assert_eq!(run.frame(5100, line(), false, 4100), Some(Command::Wait));
+            if reported_at == 999 {
+                assert_eq!(run.frame(5350, line(), false, 4350), Some(Command::Wait));
+            }
+            let bite = Observation {
+                bite: true,
+                ..line()
+            };
+            assert_eq!(run.frame(5450, bite, false, 4450), Some(Command::Hold));
+            assert_eq!(run.report().bites, 1);
+        }
     }
 
     #[test]

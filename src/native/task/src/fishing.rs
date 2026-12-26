@@ -6,6 +6,13 @@
 pub struct BiteWait {
     timeout_s: f64,
     idle_frames: u8,
+    line: Line,
+}
+
+enum Line {
+    Normal,
+    Stray,
+    Checking(u64),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -21,7 +28,30 @@ impl BiteWait {
         Self {
             timeout_s,
             idle_frames: 0,
+            line: Line::Normal,
         }
+    }
+
+    pub(crate) fn missed_release(&mut self) {
+        self.line = Line::Stray;
+    }
+
+    /// Keep checking for bites until two clear line observations agree.
+    /// A camera stall or ambiguous HUD invalidates the first sighting.
+    pub(crate) fn retract_stray(&mut self, elapsed_ms: u64, clear: bool) -> bool {
+        if matches!(self.line, Line::Normal) || elapsed_ms < 4000 {
+            return false;
+        }
+        if !clear {
+            self.line = Line::Stray;
+        } else if let Line::Checking(first) = self.line
+            && elapsed_ms.saturating_sub(first) <= 600
+        {
+            return elapsed_ms.saturating_sub(first) >= 200;
+        } else {
+            self.line = Line::Checking(elapsed_ms);
+        }
+        false
     }
 
     pub fn idle_frames(&self) -> u8 {
