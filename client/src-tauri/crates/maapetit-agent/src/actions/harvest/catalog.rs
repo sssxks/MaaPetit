@@ -2,7 +2,7 @@
 use super::{CatchKind, Event, Rarity};
 use maapetit_account::Catch;
 use petit_task::{
-    creature::{compact, Catalog, Creature, Kind},
+    creature::{compact, normalize_english, Catalog, Creature, Kind},
     FishRarity,
 };
 use regex::Regex;
@@ -104,7 +104,7 @@ static EN_CUE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 pub(super) fn dialogue(raw: &str) -> Option<Event> {
-    let english = raw.to_ascii_lowercase().replace(['’', '\''], "");
+    let english = normalize_english(raw);
     let text = super::super::zh::normalize(raw)
         .split_whitespace()
         .collect::<String>();
@@ -118,16 +118,17 @@ pub(super) fn dialogue(raw: &str) -> Option<Event> {
         || english.contains("my first")
         || english.contains("first time");
     if EN_CUE.is_match(&english) {
-        // Keep word boundaries so that an English species such as "Eel"
-        // cannot be recovered from the middle of "feeling".
-        let words: Vec<_> = english
+        // Desktop OCR can split a word. Keep the longest joined phrase
+        // with whole word boundaries, so "decoding" cannot yield "Cod".
+        let mut words = english
             .split(|ch: char| !ch.is_ascii_alphabetic())
             .filter(|word| !word.is_empty())
-            .collect();
+            .peekable();
         let mut best = None;
-        for start in 0..words.len() {
-            let mut candidate = String::new();
-            for word in &words[start..] {
+        let mut candidate = String::new();
+        while words.peek().is_some() {
+            candidate.clear();
+            for word in words.clone() {
                 candidate.push_str(word);
                 if candidate.len() > 64 {
                     break;
@@ -138,6 +139,7 @@ pub(super) fn dialogue(raw: &str) -> Option<Event> {
                     }
                 }
             }
+            words.next();
         }
         return Some(event(best?.1, radiant, is_new));
     }
@@ -188,6 +190,17 @@ mod tests {
         assert_eq!(crab.kind, CatchKind::Shore);
         assert_eq!(crab.catch.name.as_deref(), Some("草莓蟹"));
         assert!(crab.catch.radiant);
+        assert_eq!(
+            toast("ＳＴＲＡＷＢＥＲＲＹ ＣＲＡＢ", None),
+            dialogue("I caught a Straw berry Crab!")
+        );
+        assert_eq!(
+            dialogue("I caught a ＳＴＲＡＷＢＥＲＲＹ ＣＲＡＢ!")
+                .unwrap()
+                .catch
+                .name,
+            crab.catch.name
+        );
         assert_eq!(toast("獨角仙 ×1", None).unwrap().kind, CatchKind::Insect);
         assert_eq!(toast("椰子螺", None).unwrap().catch.rarity, Rarity::Gold);
     }

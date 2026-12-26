@@ -102,13 +102,13 @@ fn simplify(text: &str) -> Cow<'_, str> {
 
 /// Join OCR pieces after desktop UI translation.
 pub fn compact(text: &str) -> String {
-    text.chars()
+    text.nfkc()
         .filter(|c| c.is_alphanumeric())
         .map(|c| c.to_ascii_lowercase())
         .collect()
 }
 
-fn english(text: &str) -> String {
+pub fn normalize_english(text: &str) -> String {
     let mut result = String::with_capacity(text.len());
     let mut space = false;
     for c in text.nfkc().flat_map(char::to_lowercase) {
@@ -155,7 +155,9 @@ pub fn harvest_aliases() -> &'static AliasesByLanguage {
                 aliases.traditional.insert(tw.clone(), name);
                 aliases.chinese.insert(simplify(tw).into_owned(), name);
             }
-            aliases.english.insert(english(&entry.names["en"]), name);
+            aliases
+                .english
+                .insert(normalize_english(&entry.names["en"]), name);
         }
         aliases.chinese.extend(aliases.traditional.clone());
         aliases.chinese.insert("酢浆灰蝶".into(), "酢漿灰蝶");
@@ -196,7 +198,7 @@ impl Catalog {
                 let fish = FishSpecies::lookup(&name)
                     .or_else(|| FishSpecies::lookup(&simplify(&name)))
                     .or_else(|| {
-                        let key = english(&name);
+                        let key = normalize_english(&name);
                         FishSpecies::lookup(&key).filter(|_| key.is_ascii())
                     });
                 if let Some(intrinsic) = fish.and_then(|f| f.rarity)
@@ -218,6 +220,7 @@ impl Catalog {
         for e in handbook() {
             let name = e.names["zh-CN"].as_str();
             entries.insert(name.to_owned(), (e.kind, tier(e.rank)));
+            joined.insert(normalize_english(&e.names["en"]), name);
             for spelling in e.names.values() {
                 let key = compact(&simplify(spelling));
                 if !key.is_empty() {
@@ -292,10 +295,12 @@ impl Catalog {
             return Some(entry);
         }
         if raw.is_ascii() && raw.bytes().all(|b| b.is_ascii_lowercase()) {
-            return english_target(raw).and_then(|n| self.get(n));
+            return self.english_target(raw).and_then(|n| self.get(n));
         }
         if !raw.chars().all(is_cjk)
-            && let Some(entry) = english_target(&english(raw)).and_then(|n| self.get(n))
+            && let Some(entry) = self
+                .english_target(&normalize_english(raw))
+                .and_then(|n| self.get(n))
         {
             return Some(entry);
         }
@@ -419,7 +424,7 @@ impl Catalog {
     /// Match non-overlapping whole phrases, longest first at each start.
     /// A filtered or unavailable phrase still consumes all of its words.
     pub fn in_english(&self, text: &str, allow: impl Fn(Kind) -> bool) -> Option<Creature<'_>> {
-        let normalized = english(text);
+        let normalized = normalize_english(text);
         let mut rest = normalized.as_str();
         let mut best = None;
         while !rest.is_empty() {
@@ -429,7 +434,7 @@ impl Catalog {
                     break;
                 }
                 let phrase = &rest[..end];
-                if let Some(target) = english_target(phrase) {
+                if let Some(target) = self.english_target(phrase) {
                     matched = Some((end, target));
                 }
             }
@@ -444,17 +449,16 @@ impl Catalog {
         }
         best
     }
-}
-
-fn english_target(key: &str) -> Option<&'static str> {
-    if !key.is_ascii() {
-        return None;
+    fn english_target(&self, key: &str) -> Option<&'static str> {
+        if !key.is_ascii() {
+            return None;
+        }
+        self.joined
+            .get(key)
+            .or_else(|| harvest_aliases().english.get(key))
+            .copied()
+            .or_else(|| FishSpecies::lookup(key).map(|f| f.name))
     }
-    harvest_aliases()
-        .english
-        .get(key)
-        .copied()
-        .or_else(|| FishSpecies::lookup(key).map(|f| f.name))
 }
 
 fn max_phrase() -> usize {
@@ -507,6 +511,10 @@ mod tests {
             "黄金突额隆头鱼"
         );
         let book = Catalog::desktop();
+        assert_eq!(
+            book.lookup("Sheepshead Wrasse").unwrap().name,
+            "金黄突额隆头鱼"
+        );
         assert_eq!(book.lookup("海伦娜闪蝶").unwrap().name, "光明女神闪蝶");
         assert_eq!(
             book.lookup("ＳＴＲＡＷＢＥＲＲＹ-crab").unwrap().name,
