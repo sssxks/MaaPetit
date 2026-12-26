@@ -28,6 +28,7 @@ from typing import Final, Protocol
 import numpy as np
 import numpy.typing as npt
 
+from maapetit import _native
 from maapetit.agent.game_audio import SAMPLE_RATE, AudioReader, GameAudioCapture
 
 #: A cast with no knock for this many seconds is treated as out of bite range.
@@ -36,23 +37,8 @@ KNOCK_SILENCE_SECONDS: Final = 8.0
 #: timer starts once the bobber has landed and the splash sound is over.
 KNOCK_IGNORE_AFTER_RELEASE_S: Final = 0.9
 
-_BAND_LOW_HZ: Final = 2500.0
-_BAND_HIGH_HZ: Final = 6000.0
-_HIGH_FRACTION_MIN: Final = 0.30
-_Z_MIN: Final = 8.0
-_BOUNCE_MIN: Final = 0.40
-_MIN_DURATION_MS: Final = 8.0
-_REFRACTORY_S: Final = 0.06
-_BASELINE_FRAMES: Final = 200  # 1 s of 5 ms hops
-_HOP_S: Final = 0.005
-_WINDOW_S: Final = 0.010
-# The shape check needs [centre - 30 ms, centre + 80 ms]; wait for that future
-# audio before judging a frame so streaming blocks and offline replay behave
-# identically (80 ms delay is irrelevant for a multi-second silence gate).
-_LOOKAHEAD_S: Final = 0.08
 #: Loopback RMS above which the system audio counts as audible.
 _SIGNAL_RMS_MIN: Final = 1e-5
-_RING_SECONDS: Final = 0.30
 #: Grace on top of landing delay + silence window for audio-activity checks.
 _SIGNAL_GRACE_S: Final = 1.0
 
@@ -80,142 +66,29 @@ class KnockDetector:
     """
 
     def __init__(self, sample_rate: int) -> None:
-        if sample_rate <= 0:
-            raise ValueError("sample_rate must be positive")
+        self._detector = _native.KnockDetector(sample_rate)
         self.sample_rate = sample_rate
-        self._hop = max(1, int(round(sample_rate * _HOP_S)))
-        self._win = max(self._hop * 2, int(round(sample_rate * _WINDOW_S)))
-        self._lookahead = max(1, int(round(sample_rate * _LOOKAHEAD_S)))
-        self._window = np.hanning(self._win).astype(np.float32)
-        freqs = np.fft.rfftfreq(self._win, 1.0 / float(sample_rate))
-        self._band = (freqs >= _BAND_LOW_HZ) & (freqs < _BAND_HIGH_HZ)
-        self._history: list[float] = []
-        self._pending = np.zeros(0, dtype=np.float32)
-        self._pending_start = 0
-        self._total = 0
-        self._ring_len = max(self._win * 2, int(round(sample_rate * _RING_SECONDS)))
-        self._ring = np.zeros(self._ring_len, dtype=np.float32)
-        self._ring_pos = 0
-        self._ring_filled = 0
-        self._last_event_sample = -10**9
 
-    # -- public -----------------------------------------------------------
+    @property
+    def _win(self) -> int:
+        return self._detector._win
+
+    @property
+    def _lookahead(self) -> int:
+        return self._detector._lookahead
+
+    @property
+    def _pending_start(self) -> int:
+        return self._detector._pending_start
+
+    @property
+    def _total(self) -> int:
+        return self._detector._total
+
     def feed(self, samples: npt.NDArray[np.float32] | npt.NDArray[np.float64]) -> list[int]:
         if samples.size == 0:
             return []
-        chunk = np.asarray(samples, dtype=np.float32).reshape(-1)
-        # The ring only keeps the recent audio; a very large chunk would be
-        # pushed wholesale and its early frames would fail the shape check.
-        # Process oversized chunks in slices short enough to stay in the ring.
-        max_chunk = max(self._win * 4, int(self.sample_rate * 0.1))
-        if chunk.size > max_chunk:
-            events: list[int] = []
-            for start in range(0, chunk.size, max_chunk):
-                events.extend(self.feed(chunk[start : start + max_chunk]))
-            return events
-        self._push_ring(chunk)
-        self._total += int(chunk.size)
-        if self._pending.size:
-            self._pending = np.concatenate((self._pending, chunk))
-        else:
-            self._pending = chunk.copy()
-        events: list[int] = []
-        while self._pending.size >= self._win:
-            frame_start = self._pending_start
-            centre = frame_start + self._win // 2
-            # Wait for [centre + lookahead] to arrive before judging, so a
-            # frame is judged on the same audio regardless of feed chunking.
-            if centre + self._lookahead > self._total:
-                break
-            frame = self._pending[: self._win]
-            self._pending = self._pending[self._hop :]
-            self._pending_start += self._hop
-            if self._is_knock(frame, centre):
-                events.append(centre)
-            self._history.append(self._frame_energy(frame))
-            if len(self._history) > _BASELINE_FRAMES:
-                del self._history[: len(self._history) - _BASELINE_FRAMES]
-        return events
-
-    # -- internals --------------------------------------------------------
-    def _push_ring(self, chunk: npt.NDArray[np.float32]) -> None:
-        take = chunk[-self._ring_len :]
-        n = take.size
-        if n == self._ring_len:
-            self._ring[:] = take
-            self._ring_pos = 0
-            self._ring_filled = self._ring_len
-            return
-        first = min(n, self._ring_len - self._ring_pos)
-        self._ring[self._ring_pos : self._ring_pos + first] = take[:first]
-        rest = n - first
-        if rest:
-            self._ring[:rest] = take[first:]
-        self._ring_pos = (self._ring_pos + n) % self._ring_len
-        self._ring_filled = min(self._ring_len, self._ring_filled + n)
-
-    def _ring_snapshot(self) -> npt.NDArray[np.float32]:
-        if self._ring_filled < self._ring_len:
-            return self._ring[: self._ring_filled].copy()
-        return np.concatenate((self._ring[self._ring_pos :], self._ring[: self._ring_pos]))
-
-    def _frame_energy(self, frame: npt.NDArray[np.float32]) -> float:
-        spectrum = np.fft.rfft(frame * self._window)
-        return float(np.sqrt(np.sum(np.abs(spectrum[self._band]) ** 2)))
-
-    def _is_knock(self, frame: npt.NDArray[np.float32], centre: int) -> bool:
-        if len(self._history) < 12:
-            return False
-        spectrum = np.fft.rfft(frame * self._window)
-        power = np.abs(spectrum) ** 2
-        band_power = float(power[self._band].sum())
-        total_power = float(power.sum()) + 1e-30
-        if band_power / total_power < _HIGH_FRACTION_MIN:
-            return False
-        energy = float(np.sqrt(band_power))
-        arr = np.asarray(self._history, dtype=np.float32)
-        median = float(np.median(arr))
-        mad = float(np.median(np.abs(arr - median))) + 1e-12
-        if (energy - median) / (1.4826 * mad) < _Z_MIN:
-            return False
-        if (centre - self._last_event_sample) / self.sample_rate < _REFRACTORY_S:
-            return False
-        if not self._shape_ok(centre):
-            return False
-        self._last_event_sample = centre
-        return True
-
-    def _shape_ok(self, centre: int) -> bool:
-        ring = self._ring_snapshot()
-        tail_start = self._total - ring.size
-        if centre < tail_start or ring.size < self._win:
-            return False
-        lo = max(0, centre - tail_start - int(self.sample_rate * 0.03))
-        hi = min(ring.size, centre - tail_start + int(self.sample_rate * 0.08))
-        segment = ring[lo:hi].astype(np.float64)
-        if segment.size < int(self.sample_rate * 0.02):
-            return False
-        spectrum = np.fft.rfft(segment)
-        freqs = np.fft.rfftfreq(segment.size, 1.0 / self.sample_rate)
-        spectrum[(freqs < _BAND_LOW_HZ) | (freqs >= _BAND_HIGH_HZ)] = 0.0
-        filtered = np.fft.irfft(spectrum, segment.size)
-        hop = max(1, int(round(self.sample_rate * 0.001)))
-        count = filtered.size // hop
-        if count < 8:
-            return False
-        env = np.sqrt(np.mean(filtered[: count * hop].reshape(count, hop) ** 2, axis=1))
-        peak_index = int(np.argmax(env))
-        peak = float(env[peak_index])
-        if peak <= 0.0:
-            return False
-        after = env[peak_index:]
-        if float(np.sum(after > 0.2 * peak)) < _MIN_DURATION_MS:
-            return False
-        second_lo = peak_index + 3
-        second_hi = min(env.size, peak_index + 26)
-        if second_hi <= second_lo:
-            return False
-        return float(env[second_lo:second_hi].max()) / peak >= _BOUNCE_MIN
+        return self._detector.feed(np.asarray(samples, dtype=np.float32).reshape(-1))
 
 
 class KnockMonitor:

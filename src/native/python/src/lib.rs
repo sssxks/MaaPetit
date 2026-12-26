@@ -1,3 +1,4 @@
+mod audio;
 mod desktop_cast;
 mod desktop_navigation;
 mod dishes;
@@ -73,6 +74,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("RED_RELEASE_S", petit_task::RELEASE_MS as f64 / 1000.)?;
     desktop_cast::register(m)?;
     dishes::register(m)?;
+    m.add_class::<audio::KnockDetector>()?;
     m.add_class::<inference::CompiledModel>()?;
     m.add_class::<fishing::BiteWait>()?;
     m.add_class::<fishing::FishingReel>()?;
