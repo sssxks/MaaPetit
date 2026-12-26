@@ -5,7 +5,8 @@ use crate::op::Depthwise;
 fn block<const N: usize>(c: &Depthwise, channel: usize, pixels: &[&[u8]; 9], out: &mut [u8]) {
     let mut sums = [0i32; N];
     sums.copy_from_slice(&c.bias[channel..channel + N]);
-    for (&src, weights) in pixels.iter().zip(c.weights.chunks_exact(c.bias.len())) {
+    for (tap, &src) in pixels.iter().enumerate() {
+        let weights = &c.weights[tap * c.bias.len()..];
         // Missing pixels represent real zero and contribute nothing.
         if src.is_empty() {
             continue;
@@ -23,7 +24,14 @@ fn block<const N: usize>(c: &Depthwise, channel: usize, pixels: &[&[u8]; 9], out
 }
 
 #[inline(always)]
-fn rows(c: &Depthwise, src: &[u8], dims: &[usize], start: usize, dst: &mut [u8]) {
+fn rows(
+    c: &Depthwise,
+    src: &[u8],
+    dims: &[usize],
+    start: usize,
+    dst: &mut [u8],
+    process: impl Fn(&Depthwise, &[&[u8]; 9], &mut [[u8; 16]]),
+) {
     let (h, w, channels) = (dims[1], dims[2], dims[3]);
     let output_width = w.div_ceil(c.stride);
     for (i, out) in dst.chunks_exact_mut(channels).enumerate() {
@@ -39,28 +47,138 @@ fn rows(c: &Depthwise, src: &[u8], dims: &[usize], start: usize, dst: &mut [u8])
             &src[index..index + channels]
         });
         let (blocks, tail) = out.as_chunks_mut::<16>();
-        for (j, row) in blocks.iter_mut().enumerate() {
-            block::<16>(c, j * 16, &pixels, row);
+        process(c, &pixels, blocks);
+        let base = blocks.len() * 16;
+        let (middle, rest) = tail.as_chunks_mut::<8>();
+        if let Some(row) = middle.first_mut() {
+            block::<8>(c, base, &pixels, row);
         }
-        for (j, row) in tail.chunks_mut(1).enumerate() {
-            block::<1>(c, j + blocks.len() * 16, &pixels, row);
+        for (j, row) in rest.chunks_mut(1).enumerate() {
+            block::<1>(c, j + base + middle.len() * 8, &pixels, row);
         }
     }
 }
 
 pub(crate) fn depthwise(c: &Depthwise, src: &[u8], dims: &[usize], start: usize, dst: &mut [u8]) {
+    // All SIMD lanes correspond to channels within one pixel. Check all
+    // backing arrays once, including when testing a kernel outside a session.
+    let channels = dims[3];
+    assert_eq!(
+        (c.bias.len(), c.weights.len(), c.scale.len()),
+        (channels, 9 * channels, channels)
+    );
+    #[cfg(target_arch = "aarch64")]
+    if std::arch::is_aarch64_feature_detected!("neon") {
+        return rows(c, src, dims, start, dst, |c, p, b| {
+            // SAFETY: verified NEON and channel bounds, rows supplies full blocks.
+            unsafe { neon(c, p, b) }
+        });
+    }
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx512bw") && is_x86_feature_detected!("avx512f") {
+        return rows(c, src, dims, start, dst, |c, p, b| {
+            // SAFETY: verified ISA and channel bounds, rows supplies full blocks.
+            unsafe { avx512(c, p, b) }
+        });
+    }
     #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("avx2") {
         // SAFETY: runtime dispatch verified AVX2. All memory accesses are checked.
         return unsafe { avx2(c, src, dims, start, dst) };
     }
-    rows(c, src, dims, start, dst)
+    rows(c, src, dims, start, dst, portable)
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 fn avx2(c: &Depthwise, src: &[u8], dims: &[usize], start: usize, dst: &mut [u8]) {
-    rows(c, src, dims, start, dst)
+    rows(c, src, dims, start, dst, portable)
+}
+
+#[inline(always)]
+fn portable(c: &Depthwise, pixels: &[&[u8]; 9], blocks: &mut [[u8; 16]]) {
+    for (j, row) in blocks.iter_mut().enumerate() {
+        block::<16>(c, j * 16, pixels, row);
+    }
+}
+
+// SAFETY: the dispatcher checks CPU features and passes only complete blocks.
+// For tap t the weights contain channels bytes, as does each non-empty pixel.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f,avx512bw")]
+unsafe fn avx512(c: &Depthwise, pixels: &[&[u8]; 9], blocks: &mut [[u8; 16]]) {
+    use std::arch::x86_64::*;
+    let input = _mm512_set1_epi32(c.input_zero as i32);
+    let zero = _mm512_set1_epi32(c.zero as i32);
+    for (i, out) in blocks.iter_mut().enumerate() {
+        let channel = i * 16;
+        // SAFETY: see the enclosing function's tile contract.
+        unsafe {
+            let mut sum = _mm512_loadu_si512(c.bias.as_ptr().add(channel).cast());
+            for (tap, &src) in pixels.iter().enumerate() {
+                if src.is_empty() {
+                    continue;
+                }
+                let x = _mm_loadu_si128(src.as_ptr().add(channel).cast());
+                let w =
+                    _mm_loadu_si128(c.weights.as_ptr().add(tap * c.bias.len() + channel).cast());
+                let v = _mm512_sub_epi32(_mm512_cvtepu8_epi32(x), input);
+                sum = _mm512_add_epi32(sum, _mm512_mullo_epi32(v, _mm512_cvtepi8_epi32(w)));
+            }
+            let scale = _mm512_loadu_ps(c.scale.as_ptr().add(channel));
+            let v = _mm512_mul_ps(_mm512_cvtepi32_ps(sum), scale);
+            let clipped = _mm512_min_ps(
+                _mm512_set1_ps(255.),
+                _mm512_max_ps(_mm512_set1_ps(-255.), v),
+            );
+            let rounded = _mm512_cvt_roundps_epi32::<
+                { _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC },
+            >(clipped);
+            let q = _mm512_max_epi32(_mm512_setzero_si512(), _mm512_add_epi32(rounded, zero));
+            _mm_storeu_si128(out.as_mut_ptr().cast(), _mm512_cvtusepi32_epi8(q));
+        }
+    }
+}
+
+// SAFETY: same complete-block contract as the AVX-512 kernel.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn neon(c: &Depthwise, pixels: &[&[u8]; 9], blocks: &mut [[u8; 16]]) {
+    use core::arch::aarch64::*;
+    let z = vdup_n_u8(c.input_zero);
+    let zero = vdupq_n_s32(c.zero as i32);
+    for (i, out) in blocks.iter_mut().enumerate() {
+        let channel = i * 16;
+        // SAFETY: all loads and stores stay within sixteen validated channels.
+        unsafe {
+            let mut s = vld1q_s32_x4(c.bias.as_ptr().add(channel));
+            for (tap, &src) in pixels.iter().enumerate() {
+                if src.is_empty() {
+                    continue;
+                }
+                let x = vld1q_u8(src.as_ptr().add(channel));
+                let w = vld1q_s8(c.weights.as_ptr().add(tap * c.bias.len() + channel).cast());
+                let lo = vreinterpretq_s16_u16(vsubl_u8(vget_low_u8(x), z));
+                let hi = vreinterpretq_s16_u16(vsubl_u8(vget_high_u8(x), z));
+                let a = vmovl_s8(vget_low_s8(w));
+                let b = vmovl_high_s8(w);
+                s.0 = vmlal_s16(s.0, vget_low_s16(lo), vget_low_s16(a));
+                s.1 = vmlal_high_s16(s.1, lo, a);
+                s.2 = vmlal_s16(s.2, vget_low_s16(hi), vget_low_s16(b));
+                s.3 = vmlal_high_s16(s.3, hi, b);
+            }
+            let narrow = |v, j| {
+                let scale = vld1q_f32(c.scale.as_ptr().add(channel + j));
+                vqmovn_s32(vqaddq_s32(
+                    zero,
+                    vcvtnq_s32_f32(vmulq_f32(vcvtq_f32_s32(v), scale)),
+                ))
+            };
+            let a = vqmovun_s16(vcombine_s16(narrow(s.0, 0), narrow(s.1, 4)));
+            let b = vqmovun_s16(vcombine_s16(narrow(s.2, 8), narrow(s.3, 12)));
+            vst1q_u8(out.as_mut_ptr(), vcombine_u8(a, b));
+        }
+    }
 }
 
 #[test]
@@ -85,5 +203,32 @@ fn image_edges_and_channel_tails_use_real_zero() {
         assert_eq!(y[mid], 96);
         assert_eq!(y[mid + 18], 92);
         assert_eq!(*y.last().unwrap(), 98);
+    }
+}
+
+#[test]
+fn all_block_sizes_preserve_signed_products_at_borders() {
+    for channels in [3, 8, 17, 24, 32, 47, 96] {
+        for stride in [1, 2] {
+            let c = Depthwise {
+                stride,
+                input_zero: 173,
+                zero: 117,
+                weights: (0..9 * channels).map(|i| (i * 157) as u8).collect(),
+                bias: (0..channels).map(|i| i as i32 - 87).collect(),
+                scale: (0..channels).map(|i| (i + 1) as f32 * 0.0002).collect(),
+            };
+            let x: Vec<_> = (0..13 * 7 * channels)
+                .map(|i| (i * 137 + 29) as u8)
+                .collect();
+            let dims = [1, 13, 7, channels];
+            let mut actual = vec![0; 13usize.div_ceil(stride) * 7usize.div_ceil(stride) * channels];
+            let mut expected = actual.clone();
+            rows(&c, &x, &dims, 0, &mut expected, portable);
+            for (i, p) in actual.chunks_mut(5 * channels).enumerate() {
+                depthwise(&c, &x, &dims, i * 5, p);
+            }
+            assert_eq!(actual, expected);
+        }
     }
 }
