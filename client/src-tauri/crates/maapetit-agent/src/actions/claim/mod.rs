@@ -4,7 +4,7 @@ mod encyclopedia;
 mod events;
 mod footprints;
 #[cfg(windows)]
-mod local_ocr;
+pub(super) mod local_ocr;
 mod mail;
 mod markers;
 #[cfg(windows)]

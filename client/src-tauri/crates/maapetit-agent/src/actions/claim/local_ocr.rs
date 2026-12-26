@@ -1,6 +1,6 @@
 use image::{
     imageops::{resize, FilterType},
-    GrayImage,
+    GrayImage, Luma,
 };
 use ort::{session::Session, value::Tensor};
 use std::{
@@ -8,13 +8,47 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) struct Reader {
+pub(in crate::actions) struct Reader {
     session: Session,
     labels: Vec<String>,
 }
 
+pub(in crate::actions) fn crop(pixels: &[u8], [x, y, w, h]: [usize; 4]) -> GrayImage {
+    GrayImage::from_fn(w as u32, h as u32, |col, row| {
+        let i = ((y + row as usize) * 1280 + x + col as usize) * 3;
+        let [b, g, r] = [pixels[i], pixels[i + 1], pixels[i + 2]].map(u32::from);
+        Luma([((29 * b + 150 * g + 77 * r + 128) >> 8) as u8])
+    })
+}
+
+fn uid(text: &str) -> Option<String> {
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    let upper = compact.to_ascii_uppercase();
+    let digits = upper
+        .strip_prefix("UID")?
+        .trim_start_matches([':', '：', '.', '-', ';']);
+    (digits.len() == 9 && digits.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| format!("CN:{digits}"))
+}
+
 impl Reader {
-    pub(super) fn load() -> Option<Self> {
+    pub(in crate::actions) fn account(&mut self, pixels: &[u8]) -> Option<String> {
+        if pixels.len() != 1280 * 720 * 3 {
+            return None;
+        }
+        for roi in [
+            [1140, 700, 140, 20],
+            [1140, 705, 140, 15],
+            [1150, 701, 126, 19],
+        ] {
+            if let Some(key) = self.line(&crop(pixels, roi)).and_then(|line| uid(&line)) {
+                return Some(key);
+            }
+        }
+        None
+    }
+
+    pub(in crate::actions) fn load() -> Option<Self> {
         let sdk = env::var_os("MAAFW_BINARY_PATH")
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
@@ -45,7 +79,7 @@ impl Reader {
         Some(Self { session, labels })
     }
 
-    pub(super) fn line(&mut self, line: &GrayImage) -> Option<String> {
+    pub(in crate::actions) fn line(&mut self, line: &GrayImage) -> Option<String> {
         if line.is_empty() {
             return None;
         }
@@ -112,5 +146,18 @@ mod tests {
             .unwrap()
             .into_luma8();
         assert_eq!(reader.line(&label).as_deref(), Some("前往拜访"));
+    }
+}
+#[test]
+fn never_guess_a_missing_or_truncated_account() {
+    assert!(uid("UID: 123456789").is_some());
+    assert!(uid("uid：123 456 789").is_some());
+    for input in [
+        "123456789",
+        "UID: 12345678",
+        "UID:1234567890",
+        "UID:123?56789",
+    ] {
+        assert!(uid(input).is_none());
     }
 }
