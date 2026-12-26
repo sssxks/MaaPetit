@@ -163,7 +163,39 @@ mod tests {
         assert_eq!(atlas.icon_count(), tables.names.len() * 2);
         crate::Digits::new(&tables.digits, &tables.labels).unwrap();
         assert!(ui.pixels("plant", &[45, 24]).is_err());
-        assert!(ui.pixels("labels", &[tables.labels.len()]).is_err());
         assert!(ui.pixels("missing", &[1]).is_err());
+    }
+
+    #[test]
+    fn narrowing_never_creates_valid_labels() {
+        use npyz::WriterBuilder;
+        fn decode(values: &[f64]) -> Result<Vec<u8>> {
+            let mut bytes = Vec::new();
+            let mut writer = npyz::WriteOptions::new()
+                .default_dtype()
+                .shape(&[values.len() as u64])
+                .writer(&mut bytes)
+                .begin_nd()
+                .unwrap();
+            writer.extend(values.iter().copied()).unwrap();
+            writer.finish().unwrap();
+            labels(NpyFile::new(bytes.as_slice()).unwrap())
+        }
+        assert_eq!(decode(&[9., 0., 9.]).unwrap(), [9, 0, 9]);
+        for bad in [-1., 0.5, 256., f64::NAN] {
+            assert!(decode(&[bad]).is_err());
+        }
+    }
+
+    #[test]
+    fn duplicate_samples_cannot_replace_a_digit_or_hide_an_extra_label() {
+        let samples = [0; 11 * 12 * 8];
+        let mut values = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 3];
+        assert!(crate::digits::validate(&samples, &values).is_ok());
+        values[10] = 10;
+        assert!(crate::digits::validate(&samples, &values).is_err());
+        values[10] = 3;
+        values[9] = 8;
+        assert!(crate::digits::validate(&samples, &values).is_err());
     }
 }
