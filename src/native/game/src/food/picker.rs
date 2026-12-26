@@ -18,52 +18,50 @@ fn aligned(a: &[Vec<Serving>], b: &[Vec<Serving>], drift: usize) -> bool {
 }
 
 impl FoodShop<'_> {
-    fn wait_rows(&mut self, initial: u32) -> Result<Rows> {
+    fn wait_rows(&mut self, remaining: usize, first: bool) -> Result<Rows> {
         let mut last = vec![];
-        for k in 0..16 {
-            self.capture(if k == 0 { initial } else { 61 })?;
-            let f = view(&self.frame);
-            if f.picker() {
-                let rows = f.servings();
-                if !rows.is_empty()
-                    && aligned(&last, &rows, 1)
-                    && checkmarks(&last) == checkmarks(&rows)
-                {
-                    return Ok(rows);
-                }
-                last = rows;
-            } else {
+        let size = remaining.min(14);
+        if !self.wait(850, |f| {
+            if !f.picker() {
                 last.clear();
+                return false;
             }
+            let rows = f.servings();
+            let complete = rows.len() == size.div_ceil(7)
+                && rows[0].len() == size.min(7)
+                && rows.iter().map(Vec::len).sum::<usize>() == size;
+            let ready = complete
+                && (!first || rows[0][0].coin[1].abs_diff(227) <= 1)
+                && aligned(&last, &rows, 1)
+                && checkmarks(&last) == checkmarks(&rows);
+            last = rows;
+            ready
+        })? {
+            return Err(format!(
+                "应显示 {size} 份，实际各行 {:?}",
+                last.iter().map(Vec::len).collect::<Vec<_>>()
+            ));
         }
-        Err("未识别到稳定的逐份价格列表".into())
+        Ok(last)
     }
 
     fn adjust(&mut self, rows: &[Vec<Serving>], wanted: &[bool]) -> Result<()> {
-        let mut changed = false;
-        for (item, &check) in rows.iter().flatten().zip(wanted) {
-            if item.checked != check {
-                if changed {
-                    self.capture(52)?;
-                    let f = view(&self.frame);
-                    if !f.picker() || !aligned(rows, &f.servings(), 8) {
-                        return Err("勾选期间列表移动".into());
-                    }
-                }
-                self.tap(item.center)?;
-                changed = true;
+        let mut expected = checkmarks(rows);
+        for (i, (item, &check)) in rows.iter().flatten().zip(wanted).enumerate() {
+            if item.checked == check {
+                continue;
             }
-        }
-        if changed
-            && !self.wait(115, |f| {
+            expected[i] = check;
+            self.tap(item.center)?;
+            if !self.wait(460, |f| {
                 if !f.picker() {
                     return false;
                 }
-                let current = f.servings();
-                aligned(rows, &current, 8) && checkmarks(&current) == wanted
-            })?
-        {
-            return Err("未能核对逐份勾选状态".into());
+                let fresh = f.servings();
+                aligned(rows, &fresh, 8) && checkmarks(&fresh) == expected
+            })? {
+                return Err("未能核对逐份勾选状态".into());
+            }
         }
         Ok(())
     }
@@ -75,19 +73,10 @@ impl FoodShop<'_> {
         target: Option<&Target>,
     ) -> Result<Vec<u32>> {
         let mut out = Vec::with_capacity(count);
-        let mut rows = self.wait_rows(260)?;
+        let mut rows = self.wait_rows(count, true)?;
         loop {
             let left = count - out.len();
             let len = left.min(14);
-            if rows.len() != len.div_ceil(7)
-                || rows[0].len() != len.min(7)
-                || rows.iter().map(Vec::len).sum::<usize>() != len
-            {
-                return Err(format!(
-                    "应显示 {len} 份，实际各行 {:?}",
-                    rows.iter().map(Vec::len).collect::<Vec<_>>()
-                ));
-            }
             // All new rows start checked. The previous swipe must carry
             // exactly the tagged row forward, even with identical prices.
             let mut wanted = vec![true; len];
@@ -128,7 +117,7 @@ impl FoodShop<'_> {
                 .filter(|d| (46..=148).contains(d))
                 .ok_or("翻页距离异常")?;
             self.send([627, 335], [627, 335 - distance], 240, 250)?;
-            rows = self.wait_rows(113)?;
+            rows = self.wait_rows(count - out.len(), false)?;
         }
         verify_prices(&out, count, total, target.map(|t| t.dish.prices.as_slice()))?;
         Ok(out)
@@ -150,7 +139,7 @@ impl FoodShop<'_> {
         // read-only scans, all errors and all full stacks use Cancel.
         let apply = result.is_ok() && target.is_some_and(|t| !t.keep.is_empty());
         self.tap(if apply { [744, 456] } else { [538, 456] })?;
-        if !self.wait(211, |f| f.shop() && f.details() && !f.picker())? {
+        if !self.wait(780, |f| f.shop() && f.details() && !f.picker())? {
             return Err("未能返回料理详情".into());
         }
         result

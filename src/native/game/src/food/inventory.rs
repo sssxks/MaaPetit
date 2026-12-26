@@ -33,13 +33,13 @@ impl FoodShop<'_> {
     pub(super) fn first_page(&mut self) -> Result<FoodGrid> {
         if !view(&self.frame).consumables() {
             self.tap([1227, 155])?;
-            if !self.wait(220, |f| f.shop() && f.consumables() && f.empty())? {
+            if !self.wait(800, |f| f.shop() && f.consumables() && f.empty())? {
                 return Err("未能切换到消耗品".into());
             }
         }
         if !view(&self.frame).filter() {
             self.tap([976, 541])?;
-            if !self.wait(150, |f| f.shop() && f.filter())? {
+            if !self.wait(800, |f| f.shop() && f.filter())? {
                 return Err("未能打开筛选菜单".into());
             }
         }

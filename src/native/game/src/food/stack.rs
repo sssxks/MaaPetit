@@ -12,7 +12,7 @@ impl FoodShop<'_> {
                 return Err("请检查待售列表，未能确认选中标记".into());
             }
             self.tap([x + 12, y - 21])?;
-            if self.wait(124, |f| f.shop() && !f.filter() && !f.selected(slot))? {
+            if self.wait(245, |f| f.shop() && !f.filter() && !f.selected(slot))? {
                 return Ok(());
             }
         }
@@ -37,7 +37,7 @@ impl FoodShop<'_> {
         let mut bill = None;
         for trial in 0..3 {
             if trial > 0 {
-                self.capture(87)?;
+                self.capture(12)?;
             }
             self.details(slot)?;
             let f = view(&self.frame);
@@ -79,7 +79,7 @@ impl FoodShop<'_> {
             let mut matches = false;
             for trial in 0..4 {
                 if trial > 0 {
-                    self.capture(89)?
+                    self.capture(12)?
                 }
                 self.details(slot)?;
                 if view(&self.frame).bill(self.reader) == Some(wanted) {
@@ -116,7 +116,7 @@ impl FoodShop<'_> {
             return Err("背包或选择状态已变化".into());
         }
         self.tap(slot.center)?;
-        if !self.wait(215, |f| f.shop() && f.selected(slot) && f.details())? {
+        if !self.wait(660, |f| f.shop() && f.selected(slot) && f.details())? {
             let f = view(&self.frame);
             if target.is_none() && f.shop() && f.empty() && !f.selected(slot) {
                 return Ok(None);

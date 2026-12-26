@@ -112,14 +112,23 @@ impl<'a> FoodShop<'a> {
         Ok(())
     }
 
-    fn wait(&mut self, initial: u32, ready: impl Fn(FoodView<'_>) -> bool) -> Result<bool> {
-        for i in 0..13 {
-            self.capture(if i == 0 { initial } else { 50 })?;
+    // The capture host discards queued frames at every input boundary.
+    // Follow fresh frames to a positive cue instead of predicting animation length.
+    fn wait(
+        &mut self,
+        timeout_ms: u64,
+        mut ready: impl FnMut(FoodView<'_>) -> bool,
+    ) -> Result<bool> {
+        let start = std::time::Instant::now();
+        loop {
+            self.capture(0)?;
             if ready(view(&self.frame)) {
                 return Ok(true);
             }
+            if start.elapsed().as_millis() >= u128::from(timeout_ms) {
+                return Ok(false);
+            }
         }
-        Ok(false)
     }
 
     fn send(&mut self, from: [usize; 2], to: [usize; 2], duration: u32, hold: u32) -> Result<()> {
