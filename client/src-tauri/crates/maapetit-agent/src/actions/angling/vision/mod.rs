@@ -213,10 +213,19 @@ impl Vision {
         Ok(fish)
     }
 
-    pub(in crate::actions::angling) fn fish(&mut self, frame: &Frame<'_>) -> Result<Vec<Fish>> {
+    /// Both detectors must see the same capture. Convert BGR to the
+    /// model view once, even during a held cast with a visible ring.
+    pub(super) fn aim(
+        &mut self,
+        frame: &Frame<'_>,
+        held: bool,
+    ) -> Result<(Vec<Fish>, Option<ReticleCandidate>)> {
         self.prepare(frame)?;
-        self.shadows()
+        let fish = self.shadows()?;
+        let ring = if held { self.locate()? } else { None };
+        Ok((fish, ring))
     }
+
     pub(in crate::actions::angling) fn scan(&mut self, frame: &Frame<'_>) -> Result<Scan> {
         self.prepare(frame)?;
         self.observe(Scene::Coast)

@@ -145,12 +145,8 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
                 }
                 Request::Aim => {
                     sample.ready = mouse.held() || ready();
-                    sample.fish = aim.follow(&models.fish(&frame)?, options.gold_only);
-                    let ring = if mouse.held() {
-                        models.reticle(&frame)?
-                    } else {
-                        None
-                    };
+                    let (shadows, ring) = models.aim(&frame, mouse.held())?;
+                    sample.fish = aim.follow(&shadows, options.gold_only);
                     if options.avoid_competition
                         && competition::occupied(
                             session,
