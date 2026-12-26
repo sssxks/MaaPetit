@@ -14,7 +14,8 @@ pub use pc::flick::{
     FlickModel, FlickMotion, FlickObservation, FlickReport, FlickSample, FlickSkip, FlickTrial,
 };
 pub use pc::servo::{
-    Correction, GainObservation, ReticleCalibration, ReticleControl, reticle_chunks,
+    Correction, GainObservation, ReticleCalibration, ReticleControl, ReticleResponse,
+    reticle_chunks,
 };
 pub use pc::steering::{
     Bend, Course, LandmarkMatch, Pace, Progress, StraightTicks, Turn, Water, motion_stall,

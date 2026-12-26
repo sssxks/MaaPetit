@@ -129,12 +129,7 @@ class _ReticleServo:
         if sample is None or (self._sample_consumed and not include_consumed):
             return None
         dx, dy, rx, ry = sample
-        ex, ey = dx / max(self.gain_x, 0.1), dy / max(self.gain_y, 0.1)
-        travel = math.hypot(ex, ey)
-        if travel < 10.0:
-            return None
-        progress = (rx * ex + ry * ey) / travel
-        return travel, math.hypot(rx, ry), progress
+        return ReticleControl.response((self.gain_x, self.gain_y), (dx, dy), (rx, ry))
 
     def awaiting_response(
         self,
@@ -146,9 +141,7 @@ class _ReticleServo:
         sample = self.response(ret, bg_shift=bg_shift)
         if sample is None:
             return False
-        travel, _, progress = sample
-        threshold = min(4.0, travel * 0.25) if near else min(8.0, travel * 0.35)
-        return progress < threshold
+        return ReticleControl.awaiting(sample, near)
 
     def response_detail(
         self,
@@ -202,15 +195,7 @@ class _ReticleServo:
         prev = self._history.prev_ret
         if sample is None or prev is None:
             return False
-        travel, actual, progress = sample
-        # Camera jitter can inflate world distance at the boundary. Require
-        # both a stationary screen ring and insufficient forward progress.
-        raw = math.hypot(ret.cx - prev.cx, ret.cy - prev.cy)
-        if self.near_move and progress >= min(4.0, travel * 0.25):
-            return False
-        return actual < min(6.0, travel * 0.25) or (
-            raw < 6.0 and progress < min(6.0, travel * 0.15)
-        )
+        return ReticleControl.clamped(sample, self.near_move, math.hypot(ret.cx - prev.cx, ret.cy - prev.cy))
 
     def has_motion_sample(self, ret: CastReticle) -> bool:
         return self._history.motion_sample(ret) is not None

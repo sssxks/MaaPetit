@@ -197,9 +197,63 @@ impl ReticleControl {
     }
 }
 
+/// Ring travel along the commanded direction in reference pixels. The
+/// caller subtracts background motion before projecting the observed step.
+#[derive(Clone, Copy, Debug)]
+pub struct ReticleResponse {
+    pub expected: f64,
+    pub actual: f64,
+    pub progress: f64,
+}
+
+impl ReticleResponse {
+    pub fn measure(gain: [f64; 2], sent: [i32; 2], travel: [i32; 2]) -> Option<Self> {
+        let x = f64::from(sent[0]) / gain[0].max(0.1);
+        let y = f64::from(sent[1]) / gain[1].max(0.1);
+        let expected = x.hypot(y);
+        if expected < 10. {
+            return None;
+        }
+        let [rx, ry] = travel.map(f64::from);
+        Some(Self {
+            expected,
+            actual: rx.hypot(ry),
+            progress: (rx * x + ry * y) / expected,
+        })
+    }
+
+    pub fn awaiting(self, near: bool) -> bool {
+        self.progress
+            < if near {
+                4_f64.min(self.expected * 0.25)
+            } else {
+                8_f64.min(self.expected * 0.35)
+            }
+    }
+
+    pub fn clamped(self, near: bool, screen_distance: f64) -> bool {
+        if near && !self.awaiting(true) {
+            return false;
+        }
+        self.actual < 6_f64.min(self.expected * 0.25)
+            || (screen_distance < 6. && self.progress < 6_f64.min(self.expected * 0.15))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn perpendicular_motion_cannot_acknowledge_a_mouse_move() {
+        let step = |d| ReticleResponse::measure([4.; 2], [160, 0], d).unwrap();
+        assert!(step([0, -50]).awaiting(false));
+        assert!(step([0, -50]).clamped(false, 0.));
+        assert!(!step([0, -50]).clamped(false, 50.));
+        assert!(!step([4, 0]).awaiting(true));
+        assert!(step([4, 0]).awaiting(false));
+        assert!(!step([4, 0]).clamped(true, 4.));
+    }
 
     #[test]
     fn direct_sweep_respects_observed_axes_bank_margin_and_time() {

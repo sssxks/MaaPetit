@@ -1,6 +1,8 @@
 use std::num::NonZeroU32;
 
-use petit_game::{Escape, GainObservation, ReticleCalibration, Verify, reticle_chunks};
+use petit_game::{
+    Escape, GainObservation, ReticleCalibration, ReticleResponse, Verify, reticle_chunks,
+};
 use petit_task::{Reporting, Target, TargetAction, TargetOutcome};
 use pyo3::{buffer::PyBuffer, exceptions::PyValueError, prelude::*};
 
@@ -207,6 +209,38 @@ impl Control {
     #[staticmethod]
     fn direct_confidence(error: (f64, f64), confidence: (u8, u8)) -> u8 {
         petit_game::ReticleControl::direct_confidence(error.into(), confidence.into())
+    }
+
+    #[staticmethod]
+    fn response(
+        gains: (f64, f64),
+        sent: (i32, i32),
+        travel: (i32, i32),
+    ) -> Option<(f64, f64, f64)> {
+        let r = ReticleResponse::measure(gains.into(), sent.into(), travel.into())?;
+        Some((r.expected, r.actual, r.progress))
+    }
+
+    #[staticmethod]
+    fn awaiting(sample: (f64, f64, f64), near: bool) -> bool {
+        let (expected, actual, progress) = sample;
+        ReticleResponse {
+            expected,
+            actual,
+            progress,
+        }
+        .awaiting(near)
+    }
+
+    #[staticmethod]
+    fn clamped(sample: (f64, f64, f64), near: bool, screen: f64) -> bool {
+        let (expected, actual, progress) = sample;
+        ReticleResponse {
+            expected,
+            actual,
+            progress,
+        }
+        .clamped(near, screen)
     }
 
     fn limits(&self, x: i32, y: i32) -> (i32, i32) {
