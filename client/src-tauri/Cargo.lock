@@ -3174,6 +3174,7 @@ dependencies = [
  "maapetit-account",
  "maapetit-aggregator",
  "maapetit-diagnostic-images",
+ "maapetit-hdr",
  "npyz",
  "ort",
  "petit-flower",

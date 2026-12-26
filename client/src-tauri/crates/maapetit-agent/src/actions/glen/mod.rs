@@ -25,6 +25,7 @@ use std::{cell::RefCell, path::Path, time::Duration};
 use workflow::{Control, Result, Ui};
 
 struct Shop<'a> {
+    stream: RefCell<Option<food::Frames>>,
     session: &'a Session<'a>,
     reader: RefCell<Reader>,
     node: &'a str,
@@ -110,6 +111,12 @@ impl Ui for Shop<'_> {
 
 impl Shop<'_> {
     fn capture_game(&self) -> Result<Frame<'_>> {
+        if self.session.stopping() {
+            return Err(INTERRUPTED);
+        }
+        if let Some(frame) = self.stream_frame()? {
+            return Ok(frame);
+        }
         let frame = self.session.capture().ok_or(INTERRUPTED)?;
         if (frame.width(), frame.height()) != (1280, 720) {
             return Err("格连自动勾选仅支持 16:9 画面。");
@@ -151,6 +158,7 @@ impl Shop<'_> {
 fn select(session: &Session<'_>, args: &ActionArgs<'_>) -> Result<String> {
     let config = serde_json::from_str::<Config>(args.param).map_err(|_| "格连勾选参数无效。")?;
     let shop = Shop {
+        stream: RefCell::default(),
         session,
         node: args.node_name,
         reader: RefCell::new(Reader::load().ok_or("无法加载本地识别模型。")?),

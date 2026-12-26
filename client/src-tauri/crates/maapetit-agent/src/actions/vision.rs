@@ -13,6 +13,17 @@ pub(super) struct Frame<'a> {
 }
 
 impl Session<'_> {
+    pub(super) fn frame_bgr(&self, pixels: &[u8], width: i32, height: i32) -> Option<Frame<'_>> {
+        if pixels.len() != width as usize * height as usize * 3 {
+            return None;
+        }
+        let mut image = MaaImageBuffer::new().ok()?;
+        image.set(pixels, width, height).ok()?;
+        Some(Frame {
+            session: self,
+            image,
+        })
+    }
     pub(super) fn capture(&self) -> Option<Frame<'_>> {
         if self.stopping() {
             return None;

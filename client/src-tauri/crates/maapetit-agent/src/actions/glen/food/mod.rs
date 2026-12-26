@@ -87,7 +87,66 @@ fn save(file: &str, data: Value) -> Result {
     write().map_err(|_| "无法保存格连料理记录")
 }
 
+pub(super) struct Frames {
+    reader: maapetit_hdr::FrameReader,
+    pixels: Vec<u8>,
+    count: usize,
+    quiet: usize,
+}
+
+impl Drop for Frames {
+    fn drop(&mut self) {
+        eprintln!("Glenn WGC frames={} quiet={}", self.count, self.quiet);
+    }
+}
+
 impl Shop<'_> {
+    fn subscribe(&self) {
+        let connect = || {
+            let controller = self.session.tasker.controller()?;
+            let info = controller.info().ok()?;
+            let name = info.get("frame_stream")?.as_str()?;
+            let source = controller.resolution().ok()?;
+            let reader = maapetit_hdr::FrameReader::subscribe(name, source, (1280, 720))
+                .map_err(|e| eprintln!("Glenn WGC subscribe: {e}"))
+                .ok()?;
+            Some(Frames {
+                reader,
+                pixels: vec![],
+                count: 0,
+                quiet: 0,
+            })
+        };
+        *self.stream.borrow_mut() = connect();
+        if self.stream.borrow().is_none() {
+            eprintln!("Glenn WGC unavailable, using controller snapshots");
+        }
+    }
+    pub(super) fn stream_frame(&self) -> Result<Option<super::Frame<'_>>> {
+        let mut stream = self.stream.borrow_mut();
+        let Some(frames) = stream.as_mut() else {
+            return Ok(None);
+        };
+        match frames.reader.snapshot(&mut frames.pixels) {
+            Ok(true) => {
+                frames.count += 1;
+                self.session
+                    .frame_bgr(&frames.pixels, 1280, 720)
+                    .map(Some)
+                    .ok_or(INTERRUPTED)
+            }
+            Ok(false) => {
+                frames.quiet += 1;
+                Ok(None)
+            }
+            Err(e) => {
+                eprintln!("Glenn WGC disconnected: {e}");
+                *stream = None;
+                Ok(None)
+            }
+        }
+    }
+
     fn pause(&self, ms: u64) -> Result {
         (self.session.wait(Duration::from_millis(ms)) && self.session.foreground().is_some())
             .then_some(())
@@ -116,6 +175,9 @@ impl Shop<'_> {
             UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
         };
         let (_, window) = self.session.foreground().ok_or(INTERRUPTED)?;
+        if let Some(stream) = self.stream.borrow_mut().as_mut() {
+            stream.reader.after_input().map_err(|_| INTERRUPTED)?;
+        }
         let mut rect = RECT::default();
         let mut actual = POINT::default();
         // SAFETY: the handle was checked against the active game. All
@@ -243,6 +305,7 @@ impl Shop<'_> {
         if !start.empty() {
             return Err("请先清空待售列表");
         }
+        self.subscribe();
         let uid = self.uid()?;
         let plan = if let Some(sell) = sell {
             let data = fs::read(crate::data_dir().join("config/glenn-food.json"))
@@ -278,6 +341,7 @@ pub(in crate::actions) fn run(context: &Context, args: &ActionArgs<'_>) -> bool 
         let result = (|| {
             let params = serde_json::from_value(raw).map_err(|_| "料理任务参数无效")?;
             let shop = Shop {
+                stream: RefCell::default(),
                 session,
                 node: args.node_name,
                 reader: RefCell::new(Reader::load().ok_or("无法加载料理识别模型")?),
