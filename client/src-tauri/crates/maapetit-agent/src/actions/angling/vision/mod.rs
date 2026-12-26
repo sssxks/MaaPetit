@@ -20,9 +20,8 @@ const TEMPLATE_ERROR: &str = "无法读取抛竿准星模板。";
 
 pub(in crate::actions::angling) struct Scan {
     pub(in crate::actions::angling) fish: Vec<Fish>,
-    pub(in crate::actions::angling) coast: Option<hud::Coast>,
     /// 0 land, 1 water, 2 pier or bridge. Row-major, 320×192.
-    pub(in crate::actions::angling) mask: Vec<u8>,
+    mask: Vec<u8>,
 }
 
 pub(in crate::actions::angling) fn point(fish: &Fish) -> [f32; 3] {
@@ -36,7 +35,7 @@ impl Scan {
         self.fish.iter().map(point).collect()
     }
     pub(in crate::actions::angling) fn shore(&self) -> Option<petit_task::Shore> {
-        self.coast.as_ref().map(|c| petit_task::Shore {
+        hud::measure_shore(&self.mask).map(|c| petit_task::Shore {
             normal: c.normal,
             distance: c.distance,
             pier_offset: c.pier_offset,
@@ -79,7 +78,6 @@ fn unobstructed(bgra: &[u8], fish: &Fish) -> bool {
 }
 
 fn scan(mut fish: Vec<Fish>, mask: Vec<u8>, scene: Scene) -> Scan {
-    let coast = hud::measure_shore(&mask);
     fish.retain(|fish| {
         let [x, y, d] = point(fish);
         if !(0.0..1280.).contains(&x) || !(0.0..720.).contains(&y) {
@@ -105,7 +103,7 @@ fn scan(mut fish: Vec<Fish>, mask: Vec<u8>, scene: Scene) -> Scan {
             }
         }
     });
-    Scan { fish, mask, coast }
+    Scan { fish, mask }
 }
 
 pub(in crate::actions::angling) struct Vision {
