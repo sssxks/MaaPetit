@@ -54,13 +54,20 @@ pub fn aligned_boxes(ring: Center, fish: &[[f64; 4]]) -> bool {
 /// apply the calibrated drag in physical touch coordinates. Keep the last
 /// point when either detection is missing, so release preserves the aim.
 pub fn drag(point: [i32; 2], ring: Center, fish: &[Center]) -> Option<[i32; 2]> {
-    let ([dx, dy], _) = nearest(ring, points(fish))?;
-    Some([
+    aim_offset(ring, fish).map(|offset| drag_offset(point, offset))
+}
+
+pub fn aim_offset(ring: Center, fish: &[Center]) -> Option<Center> {
+    Some(nearest(ring, points(fish))?.0)
+}
+
+pub fn drag_offset(point: [i32; 2], [dx, dy]: Center) -> [i32; 2] {
+    [
         (f64::from(point[0]) + dx * 0.59)
             .round()
             .clamp(1910., 2350.) as i32,
         (f64::from(point[1]) + dy * 0.61).round().clamp(530., 971.) as i32,
-    ])
+    ]
 }
 
 #[cfg(test)]

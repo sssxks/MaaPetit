@@ -13,7 +13,7 @@ mod targets;
 mod tensor;
 mod viewport;
 
-pub use aim::{Center, ROD_BUTTON, aligned, aligned_boxes, drag};
+pub use aim::{Center, ROD_BUTTON, aim_offset, aligned, aligned_boxes, drag, drag_offset};
 pub use catch::{
     BAND_LEN, Reader as CatchReader, TOAST_WIDTH, WIDE_BAND_LEN, bounds as catch_bounds,
     line_input as catch_input,

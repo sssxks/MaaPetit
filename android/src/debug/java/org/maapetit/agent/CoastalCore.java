@@ -73,7 +73,7 @@ final class CoastalCore {
         return point;
     }
 
-    private static double[] centers(CoastalModels.Detection scene) {
+    static double[] centers(CoastalModels.Detection scene) {
         double[] centers = new double[scene.fish().size() * 2];
         int i = 0;
         for (var fish : scene.fish()) {

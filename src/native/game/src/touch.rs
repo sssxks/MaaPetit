@@ -1,4 +1,5 @@
 //! Game-specific coordinates and timing for the touch layout.
+mod aim;
 mod approach;
 mod camera;
 
@@ -12,6 +13,7 @@ pub struct Session {
     walk_start: Option<(u64, Option<f32>)>,
     stick: Option<[i32; 2]>,
     press: Option<u64>,
+    aim: aim::Aim,
     approach: Option<Approach>,
     camera: camera::Camera,
     continuous: bool,
@@ -27,6 +29,7 @@ impl Session {
             walk_start: None,
             stick: None,
             press: None,
+            aim: aim::Aim::default(),
             approach: None,
             camera: camera::Camera::default(),
             continuous: false,
@@ -108,7 +111,10 @@ impl Session {
         }
         let command = self.task.frame(now, observation, held, since_input)?;
         match command {
-            Command::Aim => self.press = Some(now),
+            Command::Aim => {
+                self.press = Some(now);
+                self.aim = aim::Aim::default();
+            }
             Command::Adjust | Command::Release | Command::Stop => self.press = None,
             _ => {}
         }
@@ -270,6 +276,7 @@ pub enum Input {
     },
     Aim(u32),
     Adjust(u32),
+    Drag([i32; 2], u32),
     Release,
     Hold,
     Rest,

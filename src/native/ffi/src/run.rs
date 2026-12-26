@@ -185,6 +185,7 @@ fn encode(input: Input) -> [i32; 8] {
         }
         Input::Aim(ms) => (2, ms),
         Input::Adjust(ms) => (3, ms),
+        Input::Drag([x, y], ms) => return [3, ms as i32, x, y, 0, 0, 0, 0],
         Input::Release => (4, 0),
         Input::Hold => (5, 0),
         Input::Rest => (6, 0),
@@ -264,6 +265,50 @@ pub unsafe extern "C" fn maapetit_run_frame_v1(
     };
     // SAFETY: caller provides eight writable i32 slots.
     unsafe { out.cast::<[i32; 8]>().write(encode(s.input(command))) };
+    0
+}
+
+/// Live held rod only. Age measures elapsed time since image delivery, using
+/// the same milliseconds as the time since the last actual touch event.
+///
+/// # Safety
+/// Supply an exclusive continuous session, count readable center pairs and
+/// eight writable output integers. The buffers must not overlap.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_run_aim_v1(
+    p: *mut Session,
+    now: u64,
+    since: u64,
+    age: u64,
+    flags: u32,
+    rx: f64,
+    ry: f64,
+    centers: *const f64,
+    count: u32,
+    out: *mut i32,
+) -> i32 {
+    if p.is_null()
+        || out.is_null()
+        || flags > 255
+        || count > 4096
+        || (count != 0 && centers.is_null())
+    {
+        return -1;
+    }
+    let fish = if count == 0 {
+        &[][..]
+    } else {
+        // SAFETY: valid center pairs for this call, checked non-null above.
+        unsafe { slice::from_raw_parts(centers.cast::<[f64; 2]>(), count as usize) }
+    };
+    let ring = (flags & 128 != 0).then_some([rx, ry]);
+    // SAFETY: caller holds the only live reference to this handle.
+    let s = unsafe { &mut *p };
+    let Some(input) = s.aim(now, since, age, flags & 32 != 0, ring, fish) else {
+        return -1;
+    };
+    // SAFETY: caller supplies eight writable integers.
+    unsafe { out.cast::<[i32; 8]>().write(encode(input)) };
     0
 }
 

@@ -25,6 +25,8 @@ final class NativeRun implements AutoCloseable {
         int maapetit_run_request_v1(Pointer p);
         int maapetit_run_frame_v1(Pointer p, long now, int flags, int held, long since,
                 int[] image, int bytes, byte[] mask, int len, float[] fish, int count, int[] out);
+        int maapetit_run_aim_v1(Pointer p, long now, long since, long age, int flags, double rx,
+                double ry, double[] centers, int count, int[] out);
         int maapetit_run_landed_v1(Pointer p, long now, byte[] name, int len, int[] out);
         int maapetit_run_result_v1(Pointer p, byte[] output, int capacity);
     }
@@ -81,6 +83,14 @@ final class NativeRun implements AutoCloseable {
         return input(status);
     }
 
+    Input aim(CastSession game, long age, int flags, CoastalModels.Detection scene) {
+        var ring = scene.reticle();
+        long now = game.now();
+        return input(API.maapetit_run_aim_v1(handle, now, now - game.changedAt(), age, flags,
+                ring == null ? 0 : ring.cx(), ring == null ? 0 : ring.cy(),
+                scene.fish().isEmpty() ? null : CoastalCore.centers(scene), scene.fish().size(), out));
+    }
+
     Input evidence(long now, String name) {
         byte[] fish = name == null ? null : name.getBytes(StandardCharsets.UTF_8);
         return input(API.maapetit_run_landed_v1(handle, now, fish, fish == null ? 0 : fish.length, out));
@@ -94,6 +104,7 @@ final class NativeRun implements AutoCloseable {
     boolean tracking() { return out[0] == Input.MOVE.ordinal() && out[7] == 1; }
 
     String motion(Input input) {
+        if (input == Input.ADJUST && out[2] != 0) return " dragTo=" + out[2] + "," + out[3];
         if (input == Input.PAN) return " stick=" + out[2] + "," + out[3] + " camera=" + out[4] + "," + out[5];
         return input == Input.MOVE || input == Input.SWIPE
                 ? " delta=" + (out[4] - out[2]) + "," + (out[5] - out[3]) + " settleMs=" + out[1]
@@ -106,7 +117,10 @@ final class NativeRun implements AutoCloseable {
             case MOVE -> game.move(out[2], out[3], out[4], out[5], out[6]);
             case SWIPE -> game.swipe(out[2], out[3], out[4], out[5], out[6], out[7]);
             case AIM -> { game.beforeCast(core); game.hold(); }
-            case ADJUST -> game.adjust(scene);
+            case ADJUST -> {
+                if (out[2] != 0) game.dragTo(out[2], out[3]);
+                else game.adjust(scene);
+            }
             case RELEASE, REST, STOP -> game.release();
             case HOLD -> game.hold();
             case DELAY -> {}

@@ -50,12 +50,16 @@ abstract class CastSession implements AutoCloseable {
     }
 
     void adjust(CoastalModels.Detection scene) {
-        if (!held) throw new IllegalStateException("Drag without touch");
         int[] point = CoastalCore.drag(x, y, scene);
-        if (point == null || (x == point[0] && y == point[1])) return;
+        if (point != null) dragTo(point[0], point[1]);
+    }
+
+    void dragTo(int toX, int toY) {
+        if (!held) throw new IllegalStateException("Drag without touch");
+        if (x == toX && y == toY) return;
         requireGame();
-        x = point[0];
-        y = point[1];
+        x = toX;
+        y = toY;
         send(MotionEvent.ACTION_MOVE);
     }
 

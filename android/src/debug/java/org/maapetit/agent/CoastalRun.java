@@ -338,7 +338,11 @@ public final class CoastalRun extends Instrumentation {
             if (scene != null && !scene.fish().isEmpty()) flags |= CoastalCore.FISH;
             if (scene != null && CoastalCore.aligned(scene)) flags |= CoastalCore.HIT;
             if (scene != null && scene.reticle() != null) flags |= CoastalCore.RETICLE;
-            var input = task.frame(game, flags, scan != null ? scan.core().pixels() : null, map, scene);
+            boolean aiming = request == NativeRun.Request.AIM && game.held() && scans != null;
+            long age = aiming && game instanceof TouchGame live ? Math.max(0,
+                    (SystemClock.elapsedRealtimeNanos() - live.timing().delivered()) / 1_000_000) : 0;
+            var input = aiming ? task.aim(game, age, flags, scene)
+                    : task.frame(game, flags, scan != null ? scan.core().pixels() : null, map, scene);
             if (scan != null) {
                 long end = SystemClock.elapsedRealtimeNanos();
                 if (!input.moving()) scans.stopMoving();
@@ -363,7 +367,8 @@ public final class CoastalRun extends Instrumentation {
             }
             if (timings && request == NativeRun.Request.AIM) {
                 report("aimUs=" + (SystemClock.elapsedRealtimeNanos() - begin) / 1000
-                        + " heldMs=" + (game.held() ? game.now() - game.changedAt() : 0) + models.aimTimings());
+                        + " heldMs=" + (game.held() ? game.now() - game.changedAt() : 0) + models.aimTimings()
+                        + " ageMs=" + age + task.motion(input));
             }
             if (trace != null) {
                 trace.sample(game.now() - start, request, input, flags, task,
