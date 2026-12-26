@@ -92,45 +92,86 @@ impl Shop<'_> {
         if !(300..=1245).contains(&x) || !(48..625).contains(&y) && (x, y) != (948, 680) {
             return Err("点击超出料理操作区域");
         }
-        self.session
-            .click(x as i32, y as i32)
-            .then_some(())
-            .ok_or(INTERRUPTED)
+        self.pointer(x as i32, y as i32, Some(0))
     }
     fn hover(&self, x: i32, y: i32) -> Result {
-        let (ctrl, _) = self.session.foreground().ok_or(INTERRUPTED)?;
-        // SAFETY: controller borrowed for this callback. No mouse button is held.
-        let hover =
-            unsafe { maa_framework::sys::MaaControllerPostTouchMove(ctrl.raw(), 0, x, y, 0) };
-        if !ctrl.wait(hover).succeeded() {
-            return Err(INTERRUPTED);
-        }
-        Ok(())
+        self.pointer(x, y, None)
     }
     fn wheel(&self, x: i32, y: i32, ticks: i32) -> Result {
-        self.hover(x, y)?;
-        self.pause(55)?;
+        self.pointer(x, y, Some(ticks))
+    }
+
+    // Foreground-only, feedback-driven controls. Match the desktop scan's
+    // atomic down/up pair instead of holding each Maa click for 50 ms.
+    fn pointer(&self, x: i32, y: i32, wheel: Option<i32>) -> Result {
+        use windows::Win32::{
+            Foundation::{POINT, RECT},
+            Graphics::Gdi::ClientToScreen,
+            UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+        };
         let (_, window) = self.session.foreground().ok_or(INTERRUPTED)?;
-        // Maa 6.0 does not forward scroll reliably through the agent IPC.
-        // Send a single wheel impulse under the already positioned pointer.
-        use windows::Win32::UI::Input::KeyboardAndMouse::*;
-        let input = INPUT {
+        let mut rect = RECT::default();
+        let mut actual = POINT::default();
+        // SAFETY: the handle was checked against the active game. All
+        // output pointers refer to live stack variables for these calls.
+        unsafe {
+            GetClientRect(window.0, &mut rect).map_err(|_| INTERRUPTED)?;
+            if rect.right <= 0
+                || rect.bottom <= 0
+                || (rect.right * 9 - rect.bottom * 16).abs() > 16
+                || GetAsyncKeyState(1) < 0
+                || GetAsyncKeyState(2) < 0
+            {
+                return Err(INTERRUPTED);
+            }
+            let mut p = POINT {
+                x: (x * rect.right + 640) / 1280,
+                y: (y * rect.bottom + 360) / 720,
+            };
+            if !ClientToScreen(window.0, &mut p).as_bool()
+                || SetCursorPos(p.x, p.y).is_err()
+                || GetCursorPos(&mut actual).is_err()
+                || actual.x != p.x
+                || actual.y != p.y
+                || WindowFromPoint(actual) != window.0
+                || !window.active()
+            {
+                return Err(INTERRUPTED);
+            }
+        }
+        let Some(ticks) = wheel else { return Ok(()) };
+        let event = |flags, data| INPUT {
             r#type: INPUT_MOUSE,
             Anonymous: INPUT_0 {
                 mi: MOUSEINPUT {
-                    dwFlags: MOUSEEVENTF_WHEEL,
-                    mouseData: (ticks * 120) as u32,
+                    dwFlags: flags,
+                    mouseData: data,
                     ..Default::default()
                 },
             },
         };
-        if !window.active() {
+        let size = std::mem::size_of::<INPUT>() as i32;
+        if self.session.stopping() || !window.active() {
             return Err(INTERRUPTED);
         }
-        // SAFETY: the union holds the MOUSEINPUT declared by the tag.
-        (unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) } == 1)
-            .then_some(())
-            .ok_or("滚动失败")
+        // SAFETY: each event is tagged INPUT_MOUSE. Balance a partial pair
+        // even if foreground ownership changed after the press.
+        unsafe {
+            if ticks != 0 {
+                return (SendInput(&[event(MOUSEEVENTF_WHEEL, (ticks * 120) as u32)], size) == 1)
+                    .then_some(())
+                    .ok_or("滚动失败");
+            }
+            let up = event(MOUSEEVENTF_LEFTUP, 0);
+            match SendInput(&[event(MOUSEEVENTF_LEFTDOWN, 0), up], size) {
+                2 => Ok(()),
+                1 => {
+                    SendInput(&[up], size);
+                    Err(INTERRUPTED)
+                }
+                _ => Err(INTERRUPTED),
+            }
+        }
     }
     fn until(
         &self,
