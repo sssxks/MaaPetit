@@ -220,7 +220,12 @@ impl Patrol {
         self.leave_spot = false;
         let side = if self.reverse { -1. } else { 1. };
         // Move along the tangent with a bounded correction towards the water.
-        let correction = if self.recovering || (self.circle && pier_ahead) {
+        let correction = if self.recovering && self.circle {
+            // At a headland the usual near-water correction can already
+            // point 25 degrees inland. Step clear of the collision first,
+            // retaining a forward component along the same route.
+            -1.8
+        } else if self.recovering || (self.circle && pier_ahead) {
             -0.42
         } else {
             ((shore.distance - 0.15) * 4.).clamp(-0.48, 1.)
@@ -308,6 +313,25 @@ mod tests {
             );
         }
         assert_eq!(p.next(true, Some(s), None, true), Blocked);
+    }
+
+    #[test]
+    fn island_unsticks_from_shallow_water_by_cutting_across_the_tangent() {
+        let mut p = Patrol::island();
+        let mut s = coast().unwrap();
+        s.normal = [-0.276, -0.961];
+        s.distance = 0.078;
+        let Walk {
+            direction: [x, y],
+            short: true,
+        } = p.next(true, Some(s), None, true)
+        else {
+            panic!("expected a short escape")
+        };
+        assert!(x < 0. && y > 3. * x.abs());
+        assert!(
+            matches!(p.next(true,coast(),None,false),Walk{direction:[x,_],short:false} if x<0.)
+        );
     }
 
     #[test]
