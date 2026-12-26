@@ -169,6 +169,21 @@ fn runs_desktop_actions() -> Result<(), Box<dyn std::error::Error>> {
     let tasker = Tasker::new()?;
     tasker.bind_resource(&resource)?;
     tasker.bind_controller(&controller)?;
+    #[cfg(windows)]
+    {
+        // The workbench launches this pipeline directly, outside the staged
+        // task list. An unregistered action also fails, but cannot report
+        // the original request back to the workbench.
+        let invalid = r#"{"MaaPetit_GlennFood":{"custom_action_param":{"request":"shop-test"}}}"#;
+        assert!(tasker
+            .post_task("MaaPetit_GlennFood", invalid)?
+            .wait()
+            .failed());
+        let error: serde_json::Value =
+            serde_json::from_slice(&fs::read(data.path().join("config/glenn-food-error.json"))?)?;
+        assert_eq!(error["request"], "shop-test");
+        assert!(!data.path().join("config/glenn-food.json").exists());
+    }
     let marker = r#"{
         "MaaPetit_Daily_Action":{"next":["MaaPetit_UITemplate"],"timeout":1000},
         "MaaPetit_UITemplate":{"custom_recognition_param":{
