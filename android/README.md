@@ -106,3 +106,32 @@ adb install -r android/build/outputs/apk/debug/MaaPetitFlower-debug.apk
 - C 或 C++ 可直接用 [头文件](../src/native/ffi/petit_agent.h) 和 `src/native/target/aarch64-linux-android/release/libpetit_agent.so`。
 - Kotlin 或 Java 可复用 [FlowerPlan](../src/native/ffi/examples/FlowerPlan.java) 与 Gradle 中的 JNA AAR 依赖。图鉴在 `android/build/generated/flowerAtlas`。
 - Android 的 [FlowerActivity](src/main/java/org/maapetit/agent/FlowerActivity.java) 只演示单张图片解码和本地交互。要接入实机，还需要提供实时取帧、手机 HUD 定位、镜头与翻页检测、触点保持与取消、暂停及进度恢复。具体输入后端由各宿主决定。
+
+### 连续巡逻和性能分析
+
+普通沿岸移动会保持摇杆按下，在下一帧截图和推理期间继续行走。看到候选鱼影后先松开摇杆，再停步复核。短步脱困、转镜头和瞄准仍使用有界手势。没有收到新的移动指令时，独立计时器会在 900 ms 后取消触摸。离开游戏会中断任务。
+
+用已有的 1280×576 回放帧测量巡逻。设置 $runner 为上文的 instrumentation 组件名。在 PowerShell 中分开运行普通计时和算子分析。
+
+```powershell
+$runner = 'org.maapetit.flower.preview/org.maapetit.agent.CoastalRun'
+adb shell am instrument -w -e mode replay -e scan yes -e threads 2 $runner
+adb shell am instrument -w -e mode replay -e scan yes -e threads 2 -e operators yes $runner
+```
+
+第一轮的 hudUs、shoreUs、detectUs 分别覆盖 HUD、共享视口转换及海岸分割、鱼影检测。第二轮会输出 fishProfile 和 shoreProfile 路径。用 adb exec-out run-as org.maapetit.flower.preview cat 加上对应路径取回 JSON。按 Node 类别下以 _kernel_time 结尾的事件聚合 args.op_name 和 dur，单位为微秒。算子跟踪有额外开销，单独记录。实机巡逻加 -e timings yes 会记录 captureMs 和 processMs，实际操作会消耗体力。
+
+### 试验性 INT8 模型
+
+默认构建保留原权重。鱼影和海岸模型均接受相同的 FP32 张量。准备互不重叠的校准和验证游戏截图，使用默认布局的横屏完整画面。下面从仓库根目录运行，$cal 和 $val 为两个 PowerShell 路径数组。鱼影验证使用桌面动态库，其他系统用 --dll 指定对应路径。
+
+```powershell
+cargo build --manifest-path src/native/Cargo.toml -p petit-agent
+uv run --no-project tools/quantize_fish.py --calibration @cal --validation @val --threads 2
+uv run --no-project tools/quantize_coast.py --calibration @cal --validation @val
+$pair = "$PWD/.build/riir-android/q8/mixed"
+gradle -p android assembleDebug "-PfishModel=$pair/fish_det.onnx" "-PcoastModel=$pair/coastal_seg.onnx"
+$env:MAAPETIT_COASTAL_INT8_DIR = $pair
+```
+
+最后一行只影响从此终端新启动的桌面 CPU 任务。重启 Agent 以清空已缓存的会话。DirectML 继续使用原权重。关闭试验时清除该环境变量，Android 重新用默认参数构建。切换前应核对鱼影框、金边、海岸方向与码头判定，尤其是置信度接近阈值的目标。
