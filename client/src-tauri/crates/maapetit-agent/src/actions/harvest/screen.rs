@@ -1,6 +1,7 @@
 use super::super::vision::TextHit;
 use super::{catalog, Event, Rarity};
 use image::{GrayImage, Luma};
+use petit_task::harvest::{self, Hit};
 
 pub(super) const STACK: [i32; 4] = [64, 326, 450, 128];
 pub(super) const DIALOGUE: [i32; 4] = [370, 536, 530, 136];
@@ -175,32 +176,11 @@ impl Toast {
         self.flags == other.flags && self.signature.same(&other.signature)
     }
     pub(super) fn rows(&self, hits: &[TextHit]) -> [Option<Row>; 2] {
-        std::array::from_fn(|slot| {
-            let (friend, badge) = self.flags[slot];
-            let mut parts: Vec<_> = hits
-                .iter()
-                .filter(|h| {
-                    let (x, y) = center(h);
-                    (64..514).contains(&x)
-                        && (326..454).contains(&y)
-                        && usize::from(y >= 382) == slot
-                        && h.rect.height < 44
-                        && h.score >= 0.35
-                        && !h.text.trim().is_empty()
-                })
-                .collect();
-            parts.sort_by_key(|h| h.rect.x);
-            let main = parts.iter().find(|h| h.score >= 0.72)?;
-            let y = center(main).1;
-            let line = parts
-                .iter()
-                .filter(|h| h.score >= 0.72 && center(h).1.abs_diff(y) <= 10)
-                .map(|h| h.text.trim())
-                .collect::<Vec<_>>()
-                .join(" ");
-            let other = parts
-                .iter()
-                .any(|h| center(h).1.abs_diff(y) > 10 && h.rect.x < 130);
+        let lines = harvest::desktop_lines(&ocr_hits(hits), STACK);
+        let mut flags = self.flags.into_iter();
+        lines.map(|row| {
+            let (friend, badge) = flags.next().unwrap();
+            let (line, other) = row?;
             if friend || other {
                 return Some(Row {
                     key: format!("friend:{line}"),
@@ -217,25 +197,20 @@ impl Toast {
     }
 }
 
-fn center(h: &TextHit) -> (i32, i32) {
-    (h.rect.x + h.rect.width / 2, h.rect.y + h.rect.height / 2)
+fn ocr_hits(hits: &[TextHit]) -> Vec<Hit<'_>> {
+    hits.iter()
+        .map(|h| Hit {
+            text: &h.text,
+            score: h.score,
+            rect: [h.rect.x, h.rect.y, h.rect.width, h.rect.height],
+        })
+        .collect()
 }
 pub(super) struct Row {
     pub(super) key: String,
     pub(super) event: Option<Event>,
 }
 
-pub(super) fn dialogue(mut hits: Vec<TextHit>) -> Option<Event> {
-    hits.retain(|h| {
-        let (x, y) = center(h);
-        h.score >= 0.65 && (370..900).contains(&x) && (536..672).contains(&y) && h.rect.height < 90
-    });
-    hits.sort_by_key(|h| (center(h).1 / 12, h.rect.x));
-    catalog::dialogue(
-        &hits
-            .iter()
-            .map(|h| h.text.as_str())
-            .collect::<Vec<_>>()
-            .join(" "),
-    )
+pub(super) fn dialogue(hits: &[TextHit]) -> Option<Event> {
+    catalog::dialogue(&harvest::desktop_dialogue(&ocr_hits(hits), DIALOGUE))
 }

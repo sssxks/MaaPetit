@@ -89,7 +89,7 @@ impl Watcher {
             {
                 if let Some(hits) = read(screen::DIALOGUE) {
                     let has_text = hits.iter().any(|h| h.score >= 0.65 && !h.text.is_empty());
-                    if let Some(event) = screen::dialogue(hits) {
+                    if let Some(event) = screen::dialogue(&hits) {
                         self.annotate(event, now, &mut events);
                     }
                     if has_text {

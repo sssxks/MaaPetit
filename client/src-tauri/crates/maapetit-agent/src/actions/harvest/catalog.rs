@@ -1,11 +1,11 @@
 //! Desktop and mobile catches share the handbook's canonical ledger names.
 use super::{CatchKind, Event, Rarity};
 use maapetit_account::Catch;
+use petit_task::harvest::{Desktop, Observation};
 use petit_task::{
-    creature::{compact, normalize_english, Catalog, Creature, Kind},
+    creature::{compact, Catalog, Kind},
     FishRarity,
 };
-use regex::Regex;
 use serde::Deserialize;
 use std::{collections::HashSet, sync::LazyLock};
 
@@ -39,16 +39,13 @@ static MATERIALS: LazyLock<HashSet<String>> = LazyLock::new(|| {
         .collect()
 });
 
-static PREFIX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(?:(?:恭喜)?(?:获得|钓到|钓上|抓到|捕到|捉到|夹到|捕获|捡到|拾到)了?|[+＋]\s*\d+|(?:obtained|received|caught|captured|found)\s*:?\s+)").unwrap()
-});
-static QUANTITY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:[xX×*＋+]\s*\d+|\d+\s*[条尾个只份])\s*$").unwrap());
-static RADIANT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:的?焕彩(?:个体)?|[（(\[【]\s*radiant\s*[）)\]】])").unwrap()
-});
-
-fn event(species: Creature<'_>, radiant: bool, is_new: bool) -> Event {
+fn event(
+    Observation {
+        species,
+        radiant,
+        is_new,
+    }: Observation<'_>,
+) -> Event {
     Event {
         kind: match species.kind {
             Kind::Fish => CatchKind::Fishing,
@@ -70,97 +67,27 @@ fn event(species: Creature<'_>, radiant: bool, is_new: bool) -> Event {
     }
 }
 
-pub(super) fn toast(line: &str, badge: Option<Rarity>) -> Option<Event> {
-    let text = super::super::zh::normalize(line.trim());
-    let name = PREFIX.replace(&text, "");
-    let name = RADIANT.replace(&name, "");
-    let name = QUANTITY.replace(&name, "");
-    // Match the complete row after joining OCR fragments. In particular,
-    // "海胆" + "龙虾汤" is a dish, not a sea urchin.
-    let key = compact(&name);
-    let species = BOOK.lookup(&key).or_else(|| {
-        if MATERIALS.contains(&key) {
-            return None;
-        }
-        let tier = badge.map(|b| match b {
-            Rarity::Gold => FishRarity::Gold,
-            Rarity::Purple => FishRarity::Purple,
-            Rarity::Normal => FishRarity::Normal,
-        });
-        BOOK.clipped(&key, tier, |_| true)
-    })?;
-    let mut result = event(species, RADIANT.is_match(&text), false);
-    if result.catch.rarity == Rarity::Normal {
-        result.catch.rarity = badge.unwrap_or(Rarity::Normal);
+fn recognizer() -> Desktop<'static> {
+    Desktop {
+        catalog: &BOOK,
+        materials: &MATERIALS,
     }
-    Some(result)
 }
 
-static CUE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?:第一次(?:钓到|钓上|抓到|捕到|捉到|夹到|拾到|捡到|发现|找到|获得|捕获)了?|钓到了|钓上了|抓到了|捕到了|捉到了|夹到了|捕获了|是少见的|上钩了|……是)").unwrap()
-});
-static EN_CUE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b(?:my first|caught a radiant variant of|i(?:ve)? (?:just )?(?:caught|captured|found|collected)|what a catch|a catch|got you|new radiant glow)\b").unwrap()
-});
+pub(super) fn toast(line: &str, badge: Option<Rarity>) -> Option<Event> {
+    let tier = badge.map(|b| match b {
+        Rarity::Gold => FishRarity::Gold,
+        Rarity::Purple => FishRarity::Purple,
+        Rarity::Normal => FishRarity::Normal,
+    });
+    let text = super::super::zh::normalize(line.trim());
+    recognizer().toast(&text, tier).map(event)
+}
 
 pub(super) fn dialogue(raw: &str) -> Option<Event> {
-    let english = normalize_english(raw);
-    let text = super::super::zh::normalize(raw)
-        .split_whitespace()
-        .collect::<String>();
-    let radiant = RADIANT.is_match(&text)
-        || text.contains("焕发了新光彩")
-        || english.contains("radiant variant")
-        || english.contains("new radiant glow");
-    let is_new = ["第一次", "首次", "初次", "新图鉴"]
-        .iter()
-        .any(|cue| text.contains(cue))
-        || english.contains("my first")
-        || english.contains("first time");
-    if EN_CUE.is_match(&english) {
-        // Desktop OCR can split a word. Keep the longest joined phrase
-        // with whole word boundaries, so "decoding" cannot yield "Cod".
-        let mut words = english
-            .split(|ch: char| !ch.is_ascii_alphabetic())
-            .filter(|word| !word.is_empty())
-            .peekable();
-        let mut best = None;
-        let mut candidate = String::new();
-        while words.peek().is_some() {
-            candidate.clear();
-            for word in words.clone() {
-                candidate.push_str(word);
-                if candidate.len() > 64 {
-                    break;
-                }
-                if let Some(species) = BOOK.lookup(&candidate) {
-                    if best.is_none_or(|(len, _)| candidate.len() > len) {
-                        best = Some((candidate.len(), species))
-                    }
-                }
-            }
-            words.next();
-        }
-        return Some(event(best?.1, radiant, is_new));
-    }
-    let clause = match CUE.find_iter(&text).last() {
-        Some(m) => &text[m.end()..],
-        None if radiant => text.as_str(),
-        _ => return None,
-    };
-    if !clause
-        .trim_end_matches(['”', '’', '」', '』', '】', '》', '）', ')'])
-        .ends_with(['。', '！', '？', '!'])
-        && !clause.contains("焕彩个体")
-    {
-        return None;
-    }
-    let name = compact(&RADIANT.replace(clause, ""));
-    // English requires a word boundary and a matching cue above.
-    if name.ends_with(|c: char| c.is_ascii()) {
-        return None;
-    }
-    Some(event(BOOK.tail(&name, |_| true)?, radiant, is_new))
+    recognizer()
+        .dialogue(raw, &super::super::zh::normalize(raw))
+        .map(event)
 }
 
 #[cfg(test)]

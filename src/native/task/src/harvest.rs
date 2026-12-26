@@ -77,7 +77,7 @@ impl Materials {
         };
         let canonical =
             pattern.replace_all(key, |m: &regex::Captures<'_>| self.aliases[&m[0]].as_str());
-        self.names.contains(canonical.as_ref())
+        self.names.contains(&*canonical)
     }
 }
 
