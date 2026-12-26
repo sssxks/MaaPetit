@@ -107,6 +107,14 @@ uv run --frozen --inexact python -m android.coastal --cast --result "$env:TEMP\c
 
 [ADB 适配](adb_phone.py) 采集视频并发送触控，[Python 对照入口](coastal.py) 在电脑上运行鱼影和准星模型，与手机端共用 [Rust 单竿流程](../src/native/task/src/coastal.rs) 和 [移动 HUD 检测](../src/native/hud/src/fishing.rs)。PC 正式任务和手机本地巡逻复用 [Rust 目标状态机](../src/native/task/src/target.rs)，具体差异见[共享核心说明](../src/native/README.md)。
 
+## 格连料理
+
+1. 连接 Shizuku 后，在游戏中打开格连商店的「出售」页，清空待售列表。回到 MaaPetit，打开「更多 → 格连料理」，点「去游戏扫描」。请保持游戏在前台。
+2. 扫描后切回 MaaPetit，按性价比或力气储备调整计划，也可以保留增益料理、奇迹盛宴或手动改份数。扫描中断会保留上次完整记录，留意扫描时间。
+3. 在格连出售页清空待售列表后，点「在游戏里勾选」。应用会复核账号、料理、份数和价格。**最后由你在游戏中核对并点击出售。** 中途停止后请检查是否有残留勾选。
+
+两端共用 [Rust 背包遍历与误读恢复](../src/native/task/src/dishes/inventory.rs)、[逐份翻页与价格核对](../src/native/task/src/dishes/picker.rs) 和[预览方案](../client/src/utils/dishPlan.ts)。桌面用滚轮翻整页，触屏保留一行，借助临时勾选标记确认新旧页的对应关系。手机目前按 2400×1080 横屏的默认布局适配。
+
 ## 花田 Android 演练版
 
 这个 APK 可以离线排一块 5×5 花田，读取选中的仓库截图，并逐格演练摆花。它直接加载仓库里的 [Rust 共享核心](../src/native/README.md)。安装包只含 arm64-v8a，最低 Android 9。包名为 `org.maapetit.flower.preview`。
@@ -122,7 +130,7 @@ uv run --frozen --inexact python -m android.coastal --cast --result "$env:TEMP\c
 
 ## 构建
 
-已在 Windows 上使用 JDK 21、Gradle 8.8、Android SDK Platform 35、Build Tools 35.0.0、NDK r27d、仓库指定的 Rust 和 uv 构建。Gradle 通过 uv 在构建机上导出仓库中的花卉图鉴与数字模板，手机无需 Python。指定 SDK 根目录和实际的 NDK 版本目录后，在仓库根目录运行以下命令。
+已在 Windows 上使用 JDK 21、Gradle 8.8、Android SDK Platform 35、Build Tools 35.0.0、NDK r27d、仓库指定的 Rust、uv 和 Node.js 22.23 构建。调试包通过 Node.js 的 `stripTypeScriptTypes` 打包桌面端的料理规划逻辑。Gradle 通过 uv 在构建机上导出仓库中的花卉图鉴与数字模板，手机无需 Python。指定 SDK 根目录和实际的 NDK 版本目录后，在仓库根目录运行以下命令。
 
 ```powershell
 $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
