@@ -369,16 +369,13 @@ public final class CoastalRun extends Instrumentation {
             report("cache/" + file);
         }
         long saved = SystemClock.elapsedRealtimeNanos();
-        try (CatchReader reader = new CatchReader(getTargetContext().getAssets())) {
-            long ready = SystemClock.elapsedRealtimeNanos();
-            String name = sheet.read(reader);
-            if (timings) {
-                long end = SystemClock.elapsedRealtimeNanos();
-                report("sampleUs=" + (sampled - start) / 1000 + " saveUs=" + (saved - sampled) / 1000
-                        + " readerUs=" + (ready - saved) / 1000 + " ocrUs=" + (end - ready) / 1000);
-            }
-            return name;
+        var result = sheet.read(getTargetContext().getAssets());
+        if (timings) {
+            long end = SystemClock.elapsedRealtimeNanos();
+            report("sampleUs=" + (sampled - start) / 1000 + " saveUs=" + (saved - sampled) / 1000
+                    + " readerUs=" + (result.readyNs() - saved) / 1000 + " ocrUs=" + (end - result.readyNs()) / 1000);
         }
+        return result.name();
     }
 
     private String replayCatches() throws Exception {

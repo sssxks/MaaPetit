@@ -1,5 +1,7 @@
 package org.maapetit.agent;
 
+import ai.onnxruntime.OrtException;
+import android.content.res.AssetManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Rect;
@@ -9,6 +11,9 @@ import java.io.IOException;
 
 /** Transient crops only. Some fish show the toast without ever showing a reel. */
 final class CatchSheet implements AutoCloseable {
+    // Allocate the recognizer only on the first landing, then retain it
+    // for this run. CatchReader resets the native votes for every sheet.
+    private CatchReader reader;
     private final Bitmap image = Bitmap.createBitmap(CatchReader.WIDTH, 18 * 90, Bitmap.Config.ARGB_8888);
     private final Canvas canvas = new Canvas(image);
     private final Rect source = new Rect(0, 285, CatchReader.WIDTH, 375);
@@ -41,8 +46,12 @@ final class CatchSheet implements AutoCloseable {
         canvas.drawBitmap(frame, source, new Rect(0, row * 90, CatchReader.WIDTH, (row + 1) * 90), null);
     }
 
-    String read(CatchReader reader) throws ai.onnxruntime.OrtException {
-        return reader.read(image);
+    record Result(String name, long readyNs) {}
+
+    Result read(AssetManager assets) throws IOException, OrtException {
+        if (reader == null) reader = new CatchReader(assets);
+        long ready = android.os.SystemClock.elapsedRealtimeNanos();
+        return new Result(reader.read(image), ready);
     }
 
     void save(File path) throws IOException {
@@ -53,5 +62,8 @@ final class CatchSheet implements AutoCloseable {
         }
     }
 
-    @Override public void close() { image.recycle(); }
+    @Override public void close() throws OrtException {
+        image.recycle();
+        if (reader != null) reader.close();
+    }
 }
