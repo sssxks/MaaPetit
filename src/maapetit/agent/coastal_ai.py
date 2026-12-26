@@ -164,10 +164,27 @@ def _load_onnx_net(
     """
     if not model_path.is_file():
         return None
+    model_id = _model_id_from_path(model_path)
+    # Experimental CPU pair. Keep the baseline available for DML and OpenCV.
+    candidate_dir = os.environ.get("MAAPETIT_COASTAL_INT8_DIR")
+    if (
+        candidate_dir and prefer_ort and model_path in (FISH_MODEL_PATH, COASTAL_SEG_MODEL_PATH)
+        and not _dml_enabled()
+    ):
+        candidate = Path(candidate_dir) / model_path.name
+        if candidate.is_file():
+            try:
+                session = create_ort_session(
+                    candidate.read_bytes(), warmup_shape=warmup_shape, model_id=model_id,
+                    intra_op_threads=_cpu_threads_for_model(model_id),
+                )
+            except OSError:
+                session = None
+            if session is not None:
+                return session
     raw = model_path.read_bytes()
     if not raw:
         return None
-    model_id = _model_id_from_path(model_path)
     if prefer_ort:
         ort_sess = create_ort_session(
             raw, warmup_shape=warmup_shape, model_id=model_id,

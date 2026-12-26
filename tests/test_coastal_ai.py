@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import os
 import sys
 import threading
@@ -152,6 +154,29 @@ class _PierRun:
 
 
 class TestCoastalAIHelpers(unittest.TestCase):
+    def test_cpu_candidate_can_fall_back_without_passing_int8_to_opencv(self):
+        with TemporaryDirectory() as temp:
+            original = Path(temp) / "fish_det.onnx"
+            original.write_bytes(b"baseline")
+            candidate = Path(temp) / "experimental"
+            candidate.mkdir()
+            (candidate / original.name).write_bytes(b"int8")
+            for dml, accepted, expected in (
+                (False, True, [b"int8"]),
+                (False, False, [b"int8", b"baseline"]),
+                (True, True, [b"baseline"]),
+            ):
+                session = object()
+                with (
+                    patch.dict(os.environ, MAAPETIT_COASTAL_INT8_DIR=str(candidate)),
+                    patch.object(ai_mod, "FISH_MODEL_PATH", original),
+                    patch.object(ai_mod, "_dml_enabled", return_value=dml),
+                    patch.object(ai_mod, "create_ort_session", side_effect=[session] if accepted else [None, session]) as create,
+                ):
+                    result = ai_mod._load_onnx_net(original, warmup_shape=(1, 3, 384, 640))
+                    self.assertIs(result, session)
+                    self.assertEqual([call.args[0] for call in create.call_args_list], expected)
+
     def test_fish_detection_keeps_water_between_actual_quest_glyphs(self) -> None:
         if not hasattr(cv_mod.cv2, "rectangle"):
             self.skipTest("requires real OpenCV runtime")
