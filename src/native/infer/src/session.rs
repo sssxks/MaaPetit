@@ -292,14 +292,22 @@ fn dispatch(
                 },
             );
         }
-        Op::Resize { height, width } => kernels::resize(
-            x.words(0),
-            x.dims(0),
-            *height,
-            *width,
-            x.model.fused_resize,
-            out,
-        ),
+        Op::Resize { height, width } => {
+            let chunk = 4096
+                .max(n.div_ceil(frame.threads() * 4))
+                .next_multiple_of(*width);
+            frame.chunks(out, chunk, |offset, dst, _| {
+                kernels::resize(
+                    x.words(0),
+                    x.dims(0),
+                    *height,
+                    *width,
+                    x.model.fused_resize,
+                    offset / width,
+                    dst,
+                )
+            });
+        }
         Op::Softmax(axis) => kernels::softmax(x.words(0), dims, *axis, out),
         Op::Sigmoid => {
             for (&v, y) in x.words(0).iter().zip(out) {

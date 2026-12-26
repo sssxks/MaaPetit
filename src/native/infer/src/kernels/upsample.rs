@@ -37,6 +37,6 @@ fn half_pixel_edges_and_ties_match_float_interpolation() {
         upsample(&x, &[1, 2, 3, 1], i * 5, dst);
     }
     let mut f = [0f32; 24];
-    super::resize(&x.map(f32::from), &[1, 1, 2, 3], 4, 6, false, &mut f);
+    super::resize(&x.map(f32::from), &[1, 1, 2, 3], 4, 6, false, 0, &mut f);
     assert_eq!(out, f.map(|v| v.round_ties_even() as u8))
 }

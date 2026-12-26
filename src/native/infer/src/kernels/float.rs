@@ -40,31 +40,46 @@ fn interpolate([tl, tr, bl, br]: [f32; 4], [a, b, c, d]: [f32; 4], fused: bool) 
     }
 }
 
-pub(crate) fn resize(x: &[f32], dims: &[usize], h: usize, w: usize, fused: bool, y: &mut [f32]) {
+pub(crate) fn resize(
+    x: &[f32],
+    dims: &[usize],
+    h: usize,
+    w: usize,
+    fused: bool,
+    start: usize,
+    y: &mut [f32],
+) {
     let (from_h, from_w) = (dims[2], dims[3]);
-    for (src, dst) in x
-        .chunks_exact(from_h * from_w)
-        .zip(y.chunks_exact_mut(h * w))
-    {
-        for (i, row) in dst.chunks_exact_mut(w).enumerate() {
-            let (top, bottom, dy) = coordinate(i, from_h, h);
-            for (j, v) in row.iter_mut().enumerate() {
-                let (left, right, dx) = coordinate(j, from_w, w);
-                *v = interpolate(
-                    [
-                        src[top * from_w + left],
-                        src[top * from_w + right],
-                        src[bottom * from_w + left],
-                        src[bottom * from_w + right],
-                    ],
-                    [
-                        (1. - dy) * (1. - dx),
-                        (1. - dy) * dx,
-                        dy * (1. - dx),
-                        dy * dx,
-                    ],
-                    fused,
-                );
+    for (i, row) in y.chunks_exact_mut(w).enumerate() {
+        let offset = (start + i) / h * from_h * from_w;
+        let (top, bottom, dy) = coordinate((start + i) % h, from_h, h);
+        let a = &x[offset + top * from_w..][..from_w];
+        let b = &x[offset + bottom * from_w..][..from_w];
+        let blend = |l: usize, r: usize, dx: f32| {
+            interpolate(
+                [a[l], a[r], b[l], b[r]],
+                [
+                    (1. - dy) * (1. - dx),
+                    (1. - dy) * dx,
+                    dy * (1. - dx),
+                    dy * dx,
+                ],
+                fused,
+            )
+        };
+        // Adjacent source pixels share four output points in a 4x decoder.
+        // Handle clamped boundaries exactly as the general half-pixel rule.
+        if w == 4 * from_w {
+            let first = blend(0, 0, 0.);
+            row[..2].fill(first);
+            for (col, block) in row[2..w - 2].as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                *block = [0.125, 0.375, 0.625, 0.875].map(|dx| blend(col, col + 1, dx));
+            }
+            row[w - 2..].fill(blend(from_w - 1, from_w - 1, 0.));
+        } else {
+            for (j, val) in row.iter_mut().enumerate() {
+                let (l, r, dx) = coordinate(j, from_w, w);
+                *val = blend(l, r, dx);
             }
         }
     }
@@ -183,4 +198,37 @@ fn half_integer_resize_matches_both_reference_paths() {
     let weights = [0.125, 0.125, 0.375, 0.375];
     assert_eq!(interpolate(values, weights, false).to_bits(), 0x3d28a8aa);
     assert_eq!(interpolate(values, weights, true).to_bits(), 0x3d28a8a9);
+}
+
+#[test]
+fn fourfold_resize_handles_chunks_crossing_channel_boundaries() {
+    let x = [1., 3., 5., 7., 8., 6., 4., 2.];
+    for fused in [true, false] {
+        let mut rows = [0.; 128];
+        for (j, part) in rows.chunks_mut(8 * 3).enumerate() {
+            resize(&x, &[1, 2, 2, 2], 8, 8, fused, j * 3, part);
+        }
+        for (i, &value) in rows.iter().enumerate() {
+            let offset = i / 64 * 4;
+            let (top, bottom, dy) = coordinate(i / 8 % 8, 2, 8);
+            let (left, right, dx) = coordinate(i % 8, 2, 8);
+            let at = |y, x0| x[offset + y * 2 + x0];
+            let expected = interpolate(
+                [
+                    at(top, left),
+                    at(top, right),
+                    at(bottom, left),
+                    at(bottom, right),
+                ],
+                [
+                    (1. - dy) * (1. - dx),
+                    (1. - dy) * dx,
+                    dy * (1. - dx),
+                    dy * dx,
+                ],
+                fused,
+            );
+            assert_eq!(value, expected);
+        }
+    }
 }
