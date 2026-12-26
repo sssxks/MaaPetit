@@ -189,3 +189,50 @@ fn invalid_updates_and_nonpositive_intercepts_leave_the_fit_untouched() {
     assert_eq!(r.error, Some(FlickFitError::ZeroDivision));
     assert_eq!(model.axes[0], FlickAxis::default());
 }
+
+#[test]
+fn confidence_requires_mass_and_uses_distinct_error_boundaries() {
+    let mut axis = FlickAxis {
+        weight: 4.,
+        weight_sq: 4.,
+        accepted_casts: 4,
+        b: 4.,
+        residual_scale: 0.2,
+        ..Default::default()
+    };
+    // At z=0 uncertainty is residual_scale / 2.
+    assert_eq!(axis.confidence(0.), 1);
+    axis.residual_scale = 0.2_f64.next_down();
+    assert_eq!(axis.confidence(0.), 2);
+    axis.residual_scale = 0.5;
+    assert_eq!(axis.confidence(0.), 1);
+    axis.residual_scale = 0.5_f64.next_up();
+    assert_eq!(axis.confidence(0.), 0);
+
+    let mut light = sample(800, 0.25, 0.);
+    light.quality_override = Some(0.1 * light.quality());
+    let mut axis = FlickAxis::default();
+    for _ in 0..10 {
+        axis.update(&light, 0., Y).unwrap();
+    }
+    close(axis.effective(), 10.);
+    assert_eq!(axis.confidence(0.), 0);
+    axis.update(&light, 0., Y).unwrap();
+    assert_eq!(axis.confidence(0.), 1);
+}
+
+#[cfg(target_env = "msvc")]
+#[test]
+fn windows_power_rounding_keeps_a_near_two_effective_count_cold() {
+    // UCRT pow(w,2) rounds below w*w for this pair of equal weights.
+    let axis = FlickAxis {
+        weight: 1.4401617127955282,
+        weight_sq: 1.0370328795010748,
+        accepted_casts: 2,
+        b: 0.36,
+        residual_scale: 0.01,
+        ..Default::default()
+    };
+    assert_eq!(axis.effective(), 1.9999999999999996);
+    assert_eq!(axis.confidence(0.), 0);
+}
