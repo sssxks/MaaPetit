@@ -4,7 +4,7 @@ mod jump;
 mod pickup;
 mod regions;
 mod sprint;
-mod template;
+use super::color_template as template;
 
 use maa_framework::{context::Context, custom::ActionArgs};
 use serde::Deserialize;

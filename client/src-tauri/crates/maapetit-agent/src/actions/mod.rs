@@ -4,7 +4,11 @@ mod claim;
 #[cfg(windows)]
 mod close_game;
 #[cfg(windows)]
+mod color_template;
+#[cfg(windows)]
 mod flower;
+#[cfg(windows)]
+mod glen;
 mod input;
 mod inspect;
 mod key;
