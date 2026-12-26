@@ -122,16 +122,25 @@ public final class CoastalModels implements AutoCloseable {
     }
 
     // Segmentation and fish detection consume the exact same viewport.
-    record Scan(byte[] mask, Detection detection, long segmentedAtNs) {}
+    record Scan(byte[] mask, Detection detection, long segmentedAtNs, long detectNs) {}
 
-    synchronized Scan scan(CoastalCore core, CoastMask mask) throws OrtException {
+    synchronized Scan scan(CoastalCore core, CoastMask mask) throws Exception {
         if (closed) throw new IllegalStateException("CoastalModels closed");
         android.os.Trace.beginSection("MaaPetit.scan");
         try {
             core.desktopView(pixels);
-            byte[] map = mask.segment(pixels);
-            long segmented = android.os.SystemClock.elapsedRealtimeNanos();
-            return new Scan(map, new Detection(detectFish(), null), segmented);
+            var pending = mask.segment(pixels);
+            long start = android.os.SystemClock.elapsedRealtimeNanos();
+            Detection fish;
+            android.os.Trace.beginSection("MaaPetit.fish");
+            try {
+                fish = new Detection(detectFish(), null);
+            } finally {
+                android.os.Trace.endSection();
+            }
+            long detectNs = android.os.SystemClock.elapsedRealtimeNanos() - start;
+            var result = pending.get();
+            return new Scan(result.mask(), fish, result.completedNs(), detectNs);
         } finally {
             android.os.Trace.endSection();
         }

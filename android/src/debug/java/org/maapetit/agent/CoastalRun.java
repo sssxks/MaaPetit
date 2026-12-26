@@ -146,7 +146,7 @@ public final class CoastalRun extends Instrumentation {
                     var result = scene.json();
                     result.put("hudUs", (hud - start) / 1000);
                     if (mask != null) result.put("shoreUs", (coast - hud) / 1000);
-                    result.put("detectUs", (end - coast) / 1000);
+                    result.put("detectUs", (scan != null ? scan.detectNs() : end - coast) / 1000);
                     if (scene.reticle() != null && scene.reticle().state() == CoastalModels.State.MISS) {
                         int[] point = CoastalCore.rodButton();
                         int[] drag = CoastalCore.drag(point[0], point[1], scene);

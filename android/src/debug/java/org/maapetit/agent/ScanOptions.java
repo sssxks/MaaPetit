@@ -7,7 +7,7 @@ import android.os.Bundle;
 import java.util.EnumSet;
 
 /** Device-specific ORT settings. The task sees only the resulting observations. */
-record ScanOptions(int fishThreads, int shoreThreads, boolean spin, Shore shore) {
+record ScanOptions(int fishThreads, int shoreThreads, boolean spin, Shore shore, boolean parallel) {
     enum Shore { CPU, NNAPI, NNAPI_FP16 }
 
     static ScanOptions parse(String mode, Bundle args) {
@@ -21,7 +21,8 @@ record ScanOptions(int fishThreads, int shoreThreads, boolean spin, Shore shore)
             case "nnapi16" -> Shore.NNAPI_FP16;
             default -> throw new IllegalArgumentException("Expected cpu, nnapi or nnapi16");
         };
-        return new ScanOptions(fish, test ? count(args, "shoreThreads", 2) : 2, spin, shore);
+        return new ScanOptions(fish, test ? count(args, "shoreThreads", 2) : 2, spin, shore,
+                "yes".equals(args.getString("parallel")));
     }
 
     private static int count(Bundle args, String key, int fallback) {

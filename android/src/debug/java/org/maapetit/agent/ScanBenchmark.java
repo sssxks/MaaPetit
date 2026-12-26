@@ -17,7 +17,9 @@ final class ScanBenchmark {
                 long begin = now();
                 frame.core().hud();
                 long hud = now();
-                long shore = captureOnly ? hud : models.scan(frame.core(), mask).segmentedAtNs();
+                var scan = captureOnly ? null : models.scan(frame.core(), mask);
+                long shore = scan == null ? hud : scan.segmentedAtNs();
+                long fish = scan == null ? 0 : scan.detectNs();
                 long end = now();
                 long cpuEnd = Process.getElapsedCpuTime();
                 if (i >= 0) {
@@ -25,7 +27,7 @@ final class ScanBenchmark {
                     rows.append("bench");
                     for (long ns : new long[]{t.checked()-t.start(), t.acquired()-t.checked(),
                             t.scaled()-t.acquired(), t.readable()-t.scaled(), frame.read()-t.readable(),
-                            hud-begin, shore-hud, end-shore, end-previous, end-t.start(),
+                            hud-begin, shore-hud, fish, end-previous, end-t.start(),
                             end-t.delivered(), begin-frame.read()}) {
                         rows.append(' ').append(ns / 1000);
                     }

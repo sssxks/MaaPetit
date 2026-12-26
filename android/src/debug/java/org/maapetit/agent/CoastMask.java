@@ -14,6 +14,10 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.util.Collections;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 /** Low-resolution coastal classes in desktop viewport coordinates. */
 final class CoastMask implements AutoCloseable {
@@ -29,6 +33,7 @@ final class CoastMask implements AutoCloseable {
     private final FloatBuffer input = tensorBuffer();
     private final FloatBuffer logits = tensorBuffer();
     private final OrtSession session;
+    private final ExecutorService worker;
     private boolean closed;
 
     String finishProfile() throws OrtException { return session.endProfiling(); }
@@ -43,6 +48,7 @@ final class CoastMask implements AutoCloseable {
             tuning.configureShore(options);
             session = OrtEnvironment.getEnvironment().createSession(model, options);
         }
+        worker = tuning.parallel() ? Executors.newSingleThreadExecutor() : null;
     }
 
     private static FloatBuffer tensorBuffer() {
@@ -50,8 +56,10 @@ final class CoastMask implements AutoCloseable {
                 .order(ByteOrder.nativeOrder()).asFloatBuffer();
     }
 
-    /** Returns a fresh 320x192 row-major mask: land 0, ocean 1, pier 2. */
-    synchronized byte[] segment(int[] view) throws OrtException {
+    record Result(byte[] mask, long completedNs) {}
+
+    /** Prepare the private input before handing the viewport to fish detection. */
+    synchronized Future<Result> segment(int[] view) throws OrtException {
         if (closed) throw new IllegalStateException("CoastMask is closed");
         input.clear();
         logits.clear();
@@ -59,7 +67,14 @@ final class CoastMask implements AutoCloseable {
                 Native.getDirectBufferPointer(input), input.capacity()) != 0) {
             throw new IllegalStateException("Invalid coast input buffers");
         }
+        if (worker == null) return CompletableFuture.completedFuture(infer());
+        return worker.submit(this::infer);
+    }
+
+    private synchronized Result infer() throws OrtException {
+        if (closed) throw new IllegalStateException("CoastMask closed");
         var env = OrtEnvironment.getEnvironment();
+        android.os.Trace.beginSection("MaaPetit.segment");
         try (var images = OnnxTensor.createTensor(env, input, SHAPE);
              var output = OnnxTensor.createTensor(env, logits, SHAPE);
              var result = session.run(Collections.singletonMap("images", images),
@@ -69,13 +84,16 @@ final class CoastMask implements AutoCloseable {
                     logits.capacity(), mask, mask.length) != 0) {
                 throw new IllegalStateException("Invalid coast output buffers");
             }
-            return mask;
+            return new Result(mask, android.os.SystemClock.elapsedRealtimeNanos());
+        } finally {
+            android.os.Trace.endSection();
         }
     }
 
     @Override public synchronized void close() throws OrtException {
         if (closed) return;
         closed = true;
+        if (worker != null) worker.shutdown();
         session.close();
     }
 }
