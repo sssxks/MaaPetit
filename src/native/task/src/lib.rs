@@ -1,6 +1,7 @@
 //! Task payloads shared by the desktop agent and native clients.
 mod coastal;
 mod coastal_run;
+mod dishes;
 mod fishing;
 mod flower;
 mod patrol;
@@ -10,6 +11,7 @@ mod target;
 
 pub use coastal::{Action as CastAction, Cast, CastTiming, Observation as CastObservation};
 pub use coastal_run::{Command, End, Gear, Mode, PatrolLimits, Report, Request, Run, Scan};
+pub use dishes::{DishStock, dish_checks};
 pub use fishing::{BiteAction, BiteWait, PULSE_MS, Pull, RELEASE_MS, Reel, ReelAction, Tension};
 pub use flower::{MAX_SIDE, Plan, prepare as prepare_flowers, stock as flower_stock};
 pub use patrol::{Intent, Patrol, PierEdge, Shore, TargetLock};
