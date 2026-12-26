@@ -1,5 +1,6 @@
 mod lower;
 mod node;
+mod optimize;
 mod params;
 
 /// Compile a static, channels-last INT8 graph into a portable execution plan.

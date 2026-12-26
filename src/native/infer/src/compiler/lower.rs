@@ -54,7 +54,7 @@ pub(super) fn lower(graph: &Graph<'_>) -> Result<Model> {
         b.shapes.last().unwrap().dims == float_shape(output)?,
         "model output shape mismatch"
     );
-    Model::prepare(b.steps)
+    Model::prepare(super::optimize::optimize(b.steps, &b.shapes))
 }
 
 impl<'a> Builder<'a> {
