@@ -63,6 +63,12 @@ pub struct FlickSample {
     pub quality_override: Option<f64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlickFitError {
+    ZeroDivision,
+    Overflow,
+}
+
 impl FlickSample {
     pub fn quality(&self) -> f64 {
         self.quality_override
@@ -114,7 +120,12 @@ impl FlickAxis {
         // Centering eliminates device response. Shrink toward the prior
         // when perspective and horizontal input are collinear.
         let delta = (self.bz - mean * self.b - COUPLING * spread) / (spread + self.ridge());
-        (COUPLING + delta).clamp(-0.5, 2.5)
+        // Python max(lower, NaN) retains the lower bound.
+        if delta.is_nan() {
+            -0.5
+        } else {
+            (COUPLING + delta).clamp(-0.5, 2.5)
+        }
     }
 
     /// Pixels per count and prediction uncertainty.
@@ -162,7 +173,15 @@ impl FlickAxis {
 
     /// Huber weighting begins only after two effective observations.
     /// Input leverage saturates at one even for long commands.
-    pub fn update(&mut self, s: &FlickSample, z: f64, direction: FlickDirection) -> f64 {
+    pub fn update(
+        &mut self,
+        s: &FlickSample,
+        z: f64,
+        direction: FlickDirection,
+    ) -> Result<f64, FlickFitError> {
+        if s.u == 0 {
+            return Err(FlickFitError::ZeroDivision);
+        }
         let (mut pred, uncertainty) = self.predict(z);
         let u = s.u as f64;
         let horizontal = direction == FlickDirection::X;
@@ -187,8 +206,25 @@ impl FlickAxis {
             1.
         };
         let travel = square(s.expected);
-        let leverage = travel / (travel + s.frame_span * s.sigma);
-        let w = s.quality() * huber * leverage;
+        let noise_sq = square(s.sigma);
+        if (travel.is_infinite() && s.expected.is_finite())
+            || (noise_sq.is_infinite() && s.sigma.is_finite())
+        {
+            return Err(FlickFitError::Overflow);
+        }
+        let denominator = travel + s.frame_span * s.sigma;
+        if denominator == 0. || travel + noise_sq == 0. {
+            return Err(FlickFitError::ZeroDivision);
+        }
+        let leverage = travel / denominator;
+        let w = s.quality_override.unwrap_or(travel / (travel + noise_sq)) * huber * leverage;
+        if self.weight + w == 0. {
+            return Err(FlickFitError::ZeroDivision);
+        }
+        let count = self
+            .accepted_casts
+            .checked_add(1)
+            .ok_or(FlickFitError::Overflow)?;
         if horizontal {
             self.x_second += w * value * value;
         }
@@ -200,8 +236,8 @@ impl FlickAxis {
         self.bz += w * value * z;
         self.residual_scale +=
             w / self.weight * (noise.max(residual * huber) - self.residual_scale);
-        self.accepted_casts += 1;
-        w
+        self.accepted_casts = count;
+        Ok(w)
     }
 
     pub fn rescaled(&self, ratio: f64) -> Self {
@@ -448,7 +484,9 @@ impl FlickTrial {
             };
             let passive = self.frozen[i].coupling() * perspective;
             let predicted = u as f64 * self.frozen[i].predict(axis.height(z)).0 + passive;
-            let valid = (d - passive) * u as f64 > 0. && d.is_finite() && sample.quality() != 0.;
+            let rejected =
+                (d - passive) * u as f64 <= 0. || !d.is_finite() || sample.quality() == 0.;
+            let valid = !rejected;
             let selected = valid
                 && self.best[i].is_none_or(|old| {
                     (sample.direct, sample.quality()) > (old.direct, old.quality())
@@ -482,6 +520,7 @@ pub struct FlickReport {
     /// Effective count before the update, after any promotion.
     pub effective: f64,
     pub updated: bool,
+    pub error: Option<FlickFitError>,
 }
 
 type Evidence = (f64, f64, i64);
@@ -623,10 +662,24 @@ impl FlickModel {
                 weight: 0.,
                 effective: axis.effective(),
                 updated: false,
+                error: None,
             };
             if success && change != FlickChange::Candidate {
                 let mut updated = *axis;
-                let weight = updated.update(&sample, z, direction);
+                let weight = match updated.update(&sample, z, direction) {
+                    Ok(w) => w,
+                    Err(error) => {
+                        report.error = Some(error);
+                        return Some(report);
+                    }
+                };
+                if updated.x_second != 0. {
+                    let mean = updated.az / updated.weight;
+                    if mean.is_finite() && square(mean).is_infinite() {
+                        report.error = Some(FlickFitError::Overflow);
+                        return Some(report);
+                    }
+                }
                 if updated.predict(z).0 > 0. {
                     *axis = updated;
                     report.weight = weight;

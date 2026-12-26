@@ -1,10 +1,13 @@
 //! Marshal the mutable Python dataclasses at each call so replace(), cache
 //! loads, and six-pond adjustments all operate on the same state.
 use petit_game::{
-    FlickAxis, FlickChange, FlickChangeDetector, FlickDirection, FlickModel, FlickMotion,
-    FlickObservation, FlickSample, FlickSkip, FlickTrial,
+    FlickAxis, FlickChange, FlickChangeDetector, FlickDirection, FlickFitError, FlickModel,
+    FlickMotion, FlickObservation, FlickSample, FlickSkip, FlickTrial,
 };
-use pyo3::{exceptions::PyZeroDivisionError, prelude::*};
+use pyo3::{
+    exceptions::{PyOverflowError, PyZeroDivisionError},
+    prelude::*,
+};
 
 type Axis = (f64, f64, f64, f64, f64, f64, f64, u64, f64);
 type Detector = (Vec<(f64, f64, i64)>, Option<Axis>);
@@ -78,6 +81,12 @@ fn direction(vertical: bool) -> FlickDirection {
         FlickDirection::X
     }
 }
+fn fit_error(error: FlickFitError) -> PyErr {
+    match error {
+        FlickFitError::Overflow => PyOverflowError::new_err("flick statistic overflow"),
+        FlickFitError::ZeroDivision => PyZeroDivisionError::new_err("float division by zero"),
+    }
+}
 fn nonzero(value: f64) -> PyResult<()> {
     if value == 0. {
         Err(PyZeroDivisionError::new_err("float division by zero"))
@@ -97,6 +106,12 @@ fn flick_plan_z(start: f64, aim: f64, height: f64) -> PyResult<f64> {
 }
 #[pyfunction]
 fn flick_quality(expected: f64, sigma: f64) -> PyResult<f64> {
+    if [expected, sigma]
+        .into_iter()
+        .any(|x| x.is_finite() && (x * x).is_infinite())
+    {
+        return Err(fit_error(FlickFitError::Overflow));
+    }
     nonzero(expected * expected + sigma * sigma)?;
     Ok(FlickSample::measurement_quality(expected, sigma))
 }
@@ -128,9 +143,7 @@ fn flick_rescaled(a: Axis, ratio: f64) -> Axis {
 fn flick_update(a: Axis, s: Weighted, z: f64, horizontal: bool) -> PyResult<(Axis, f64)> {
     let mut a = axis(a);
     let s = sample(s);
-    nonzero(s.u as f64)?;
-    let w = a.update(&s, z, direction(!horizontal));
-    nonzero(a.weight)?;
+    let w = a.update(&s, z, direction(!horizontal)).map_err(fit_error)?;
     Ok((fields(a), w))
 }
 #[pyfunction]
@@ -182,6 +195,9 @@ fn flick_commit(
         }
     }
     let reports = model.commit(&trial, success);
+    if let Some(error) = reports.iter().flatten().find_map(|r| r.error) {
+        return Err(fit_error(error));
+    }
     Ok(std::array::from_fn(|i| {
         let r = reports[i]?;
         let changed = r.updated || r.change == FlickChange::Confirmed;
