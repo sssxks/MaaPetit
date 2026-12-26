@@ -1,4 +1,6 @@
-use petit_game::{Escape, Verify};
+use std::num::NonZeroU32;
+
+use petit_game::{Escape, GainObservation, ReticleCalibration, Verify, reticle_chunks};
 use petit_task::{Reporting, Target, TargetAction, TargetOutcome};
 use pyo3::{exceptions::PyValueError, prelude::*};
 
@@ -127,7 +129,62 @@ impl DesktopVerify {
     }
 }
 
+#[pyclass(name = "ReticleCalibration", module = "maapetit._native")]
+#[derive(Default)]
+struct Calibration(ReticleCalibration);
+
+#[pymethods]
+impl Calibration {
+    #[new]
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    fn learn(
+        &mut self,
+        gains: (f64, f64),
+        sent: (i32, i32),
+        travel: (i32, i32),
+        flick: bool,
+        direct: bool,
+        red: bool,
+    ) -> (Option<f64>, Option<f64>) {
+        let sample = GainObservation {
+            sent: sent.into(),
+            travel: travel.into(),
+            flick,
+            direct,
+            red,
+        };
+        self.0.learn(gains.into(), sample).into()
+    }
+}
+
+#[pyfunction]
+#[pyo3(signature = (dx, dy, *, max_dy_chunk=260, max_dx_chunk=None))]
+fn split_reticle_move(
+    dx: i32,
+    dy: i32,
+    max_dy_chunk: u32,
+    max_dx_chunk: Option<u32>,
+) -> PyResult<Vec<(i32, i32)>> {
+    let limit = |n| {
+        NonZeroU32::new(n).ok_or_else(|| PyValueError::new_err("chunk limits must be positive"))
+    };
+    let limits = [
+        limit(max_dx_chunk.unwrap_or(u32::MAX))?,
+        limit(max_dy_chunk)?,
+    ];
+    Ok(reticle_chunks([dx, dy], limits).map(Into::into).collect())
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<Calibration>()?;
+    m.add_function(wrap_pyfunction!(split_reticle_move, m)?)?;
     m.add_class::<FishingTarget>()?;
     m.add_class::<DesktopEscape>()?;
     m.add_class::<DesktopVerify>()

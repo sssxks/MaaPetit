@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 import cv2
 
+from maapetit._native import ReticleCalibration, split_reticle_move as _split_reticle_move
 from maapetit.agent.adaptive_flick import (
     AdaptiveProfile,
     AxisResponse,
@@ -23,7 +24,6 @@ from .models import FishShadow, CastReticle
 from .cast_settings import (
     _MICRO_SWEEP_OFFSETS,
     _CAST_DIRECT_SETTLE_S,
-    _CAST_DIRECT_MAX_TRAVEL_ERROR,
     _CAST_CHUNK_GAP_S,
     _CAST_MAX_CHUNKS,
     _CAST_DIRECT_MIN_DISTANCE,
@@ -44,26 +44,6 @@ if TYPE_CHECKING:
     from maapetit.agent.protocols import RuntimeProtocol
 
 
-def _split_reticle_move(
-    dx: int, dy: int, *, max_dy_chunk: int = 260, max_dx_chunk: int | None = None,
-) -> list[tuple[int, int]]:
-    """Distribute the requested delta across legal inputs without rounding drift."""
-    if dx == 0 and dy == 0:
-        return []
-    count = max(1, math.ceil(abs(dy) / max_dy_chunk))
-    if max_dx_chunk is not None:
-        count = max(count, math.ceil(abs(dx) / max_dx_chunk))
-    if count == 1:
-        return [(dx, dy)]
-    chunks = []
-    prev_x = prev_y = 0
-    for index in range(1, count + 1):
-        x, y = round(dx * index / count), round(dy * index / count)
-        chunks.append((x - prev_x, y - prev_y))
-        prev_x, prev_y = x, y
-    return chunks
-
-
 class _ReticleServo:
     """Encapsulates mouse-delta -> screen-pixel gain calibration, clamping, and reticle moves."""
 
@@ -71,7 +51,7 @@ class _ReticleServo:
         self.flick = flick
         # A long or short first move alone does not prove that sensitivity changed.
         # Require agreement from the next independent correction in this cast.
-        self._gain_candidate: dict[int, tuple[int, float]] = {}
+        self._gain_candidate = ReticleCalibration()
         self._sample_consumed = False
         self._tracker = tracker
         self._vertical_scale = float(vertical_scale)
@@ -125,45 +105,9 @@ class _ReticleServo:
         self._sample_consumed = True
         sent_dx, sent_dy, drx, dry = motion_sample
 
-        def learn(axis: int, sent: int, delta: int, gain: float) -> float | None:
-            if abs(sent) < 40 or (self.flick and (abs(sent) < 60 or ret.state == "red")):
-                return None
-            if abs(delta) < (12 if self.flick else 6):
-                # A substantial command with no travel may have hit the cast limit.
-                # Unlike a tiny adjustment, it invalidates the earlier estimate.
-                self._gain_candidate.pop(axis, None)
-                return None
-            candidate = self._gain_candidate.pop(axis, None)
-            observed = sent / delta
-            if not 0.35 <= observed <= 12.0:
-                return None
-            # Reject delayed input and travel clipped at the cast boundary independently
-            # per axis. Retain the motion history for clamp detection.
-            expected = sent / gain
-            tolerance = max(8.0, abs(expected) * _CAST_DIRECT_MAX_TRAVEL_ERROR)
-            if (direct or self.flick) and abs(delta - expected) > tolerance:
-                if not self.flick or abs(delta) < 20:
-                    return None
-                if direct:
-                    if 0.5 * gain <= observed <= 2 * gain:
-                        self._gain_candidate[axis] = (sent, observed)
-                    return None
-                if candidate is not None:
-                    first_sent, first_gain = candidate
-                    same_direction = first_sent * sent > 0
-                    if same_direction == (first_gain > gain) and abs(first_gain - observed) <= first_gain * 0.10:
-                        weight = 0.8 if first_gain > gain else 0.95
-                        return gain + weight * (min(first_gain, observed) - gain)
-                return None
-            if self.flick and direct and abs(sent) < 120:
-                return None
-            # Restore the original servo's response on the locked camera. Keep
-            # first-move observations conservative during the camera transition.
-            weight = 0.20 if self.flick and direct else 0.45
-            return (1.0 - weight) * gain + weight * observed
-
-        gx = learn(0, sent_dx, drx, self.gain_x)
-        gy = learn(1, sent_dy, dry, self.gain_y)
+        gx, gy = self._gain_candidate.learn(
+            (self.gain_x, self.gain_y), (sent_dx, sent_dy), (drx, dry), self.flick, direct, ret.state == "red",
+        )
         if gx is not None or gy is not None:
             self.gain_x = gx if gx is not None else self.gain_x
             self.gain_y = gy if gy is not None else self.gain_y
