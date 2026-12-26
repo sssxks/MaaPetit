@@ -131,7 +131,7 @@ typedef struct petit_run petit_run;
 enum petit_sensor { RUN_SCAN, RUN_AIM, RUN_BITE, RUN_REEL, RUN_EVIDENCE, RUN_DONE };
 enum petit_input {
     INPUT_DELAY, INPUT_SWIPE, INPUT_AIM, INPUT_ADJUST, INPUT_RELEASE,
-    INPUT_HOLD, INPUT_REST, INPUT_STOP, INPUT_MOVE
+    INPUT_HOLD, INPUT_REST, INPUT_STOP, INPUT_MOVE, INPUT_PAN
 };
 petit_run *maapetit_run_new_v1(int32_t patrol, uint64_t now);
 /* Defaults then maxima, each in order: casts, seconds, equipped-food taps. */
@@ -145,7 +145,9 @@ petit_run *maapetit_run_patrol_v1(uint64_t now, uint32_t casts, uint32_t seconds
 int32_t maapetit_run_validate_patrol_v2(uint32_t casts, uint32_t seconds, uint32_t meals);
 /* v3 adds INPUT_MOVE: [code, 0, x, y, end_x, end_y, lease_ms, tracking].
  * With tracking=1 use a full-resolution detector on the next scan.
- * Renew the same pointer, cancel on expiry and release before any other command. */
+ * INPUT_PAN: [code, 0, stick_x, stick_y, camera_x, camera_y, lease_ms, 0].
+ * Keep the stick down between MOVE and PAN. Lift the camera on the first
+ * MOVE after a PAN. Release both on other commands and cancel on expiry. */
 petit_run *maapetit_run_patrol_v3(uint64_t now, uint32_t casts, uint32_t seconds, uint32_t meals);
 /* One direction until interrupted or unable to proceed. Uses equipped food automatically. */
 petit_run *maapetit_run_island_v1(void);

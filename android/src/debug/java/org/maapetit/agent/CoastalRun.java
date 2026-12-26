@@ -313,8 +313,8 @@ public final class CoastalRun extends Instrumentation {
                 task.dispatch(task.evidence(game.now(), name), game, core, null);
                 continue;
             }
-            ScanFrames.Frame scan = request == NativeRun.Request.SCAN
-                    ? scans.next(previous == NativeRun.Input.MOVE) : null;
+            boolean moving = previous != null && previous.moving();
+            ScanFrames.Frame scan = request == NativeRun.Request.SCAN ? scans.next(moving) : null;
             int flags;
             CoastalModels.Detection scene;
             byte[] map = null;
@@ -323,7 +323,7 @@ public final class CoastalRun extends Instrumentation {
             if (scan != null) {
                 flags = scan.core().hud();
                 var observation = models.scan(scan.core(), mask,
-                        previous == NativeRun.Input.MOVE && !task.tracking());
+                        moving && !task.tracking());
                 map = observation.mask();
                 fast = observation.fast();
                 scene = observation.detection();
@@ -339,8 +339,8 @@ public final class CoastalRun extends Instrumentation {
             var input = task.frame(game, flags, scan != null ? scan.core().pixels() : null, map, scene);
             if (scan != null) {
                 long end = SystemClock.elapsedRealtimeNanos();
-                if (input != NativeRun.Input.MOVE) scans.stopMoving();
-                if (traceShore && (game.now() >= nextMask || input != NativeRun.Input.MOVE)) {
+                if (!input.moving()) scans.stopMoving();
+                if (traceShore && (game.now() >= nextMask || !input.moving())) {
                     nextMask = game.now() + 250;
                     var bytes = new ByteArrayOutputStream();
                     try (var zip = new DeflaterOutputStream(bytes)) {

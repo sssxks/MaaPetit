@@ -122,13 +122,24 @@ final class TouchGame extends CastSession {
     @Override long now() { return SystemClock.uptimeMillis(); }
     @Override void delay(long millis) { SystemClock.sleep(millis); }
 
-    // One pointer at a time. The timer runs independently of model inference.
+    // One lease covers both pointers. The timer runs independently of inference.
     private final java.util.concurrent.ScheduledExecutorService timer =
             java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
     private java.util.concurrent.ScheduledFuture<?> expiry;
     private long stickDown, generation;
     private int stickX, stickY;
-    private boolean moving, expired;
+    private boolean moving, expired, panning;
+    private final MotionEvent.PointerProperties[] properties = {finger(0), finger(1)};
+    private final MotionEvent.PointerCoords[] coords = {
+        new MotionEvent.PointerCoords(), new MotionEvent.PointerCoords()
+    };
+
+    private static MotionEvent.PointerProperties finger(int id) {
+        var props = new MotionEvent.PointerProperties();
+        props.id = id;
+        props.toolType = MotionEvent.TOOL_TYPE_FINGER;
+        return props;
+    }
 
     @Override void move(int x, int y, int endX, int endY, int leaseMs) {
         requireGame();
@@ -137,6 +148,7 @@ final class TouchGame extends CastSession {
 
     private synchronized void updateStick(int x, int y, int endX, int endY, int leaseMs) {
         if (expired) throw new IllegalStateException("移动超时，已松开摇杆");
+        endPan();
         // A down event can land during a catch animation. The game may
         // ignore the whole drag even though Android keeps accepting moves.
         // Periodically start a fresh gesture on uninterrupted walks.
@@ -148,14 +160,47 @@ final class TouchGame extends CastSession {
             moving = true;
             emit(stickDown, MotionEvent.ACTION_DOWN, x, y);
         }
-        if (expiry != null) expiry.cancel(false);
-        long token = ++generation;
-        expiry = timer.schedule(() -> expire(token), leaseMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+        renew(leaseMs);
         if (stickX != endX || stickY != endY) {
             stickX = endX;
             stickY = endY;
             emit(stickDown, MotionEvent.ACTION_MOVE, endX, endY);
         }
+    }
+
+    private void renew(int leaseMs) {
+        if (expiry != null) expiry.cancel(false);
+        long token = ++generation;
+        expiry = timer.schedule(() -> expire(token), leaseMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+    }
+
+    @Override synchronized void pan(int x, int y, int panX, int panY, int leaseMs) {
+        requireGame();
+        if (expired || !moving) throw new IllegalStateException("摇杆已松开，停止转向");
+        renew(leaseMs);
+        stickX = x;
+        stickY = y;
+        coords[1].x = panX;
+        coords[1].y = panY;
+        int action = panning ? MotionEvent.ACTION_MOVE
+                : MotionEvent.ACTION_POINTER_DOWN | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT);
+        emitPair(action);
+        panning = true;
+    }
+
+    private void endPan() {
+        if (!panning) return;
+        emitPair(MotionEvent.ACTION_POINTER_UP | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT));
+        panning = false;
+    }
+
+    private void emitPair(int action) {
+        coords[0].x = stickX;
+        coords[0].y = stickY;
+        coords[0].size = coords[1].size = 1;
+        coords[0].pressure = coords[1].pressure = 1;
+        inject(MotionEvent.obtain(stickDown, now(), action, 2, properties, coords,
+                0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0));
     }
 
     private synchronized void expire(long token) {
@@ -168,8 +213,16 @@ final class TouchGame extends CastSession {
         if (!moving) return;
         generation++;
         if (expiry != null) expiry.cancel(false);
-        emit(stickDown, action, stickX, stickY);
-        moving = false;
+        try {
+            if (panning && action == MotionEvent.ACTION_CANCEL) {
+                emitPair(action);
+            } else {
+                endPan();
+                emit(stickDown, action, stickX, stickY);
+            }
+        } finally {
+            moving = panning = false;
+        }
     }
 
     synchronized void stopMoving() {
@@ -220,9 +273,13 @@ final class TouchGame extends CastSession {
     @Override void emit(long downAt, int action, int x, int y) {
         MotionEvent event = MotionEvent.obtain(downAt, SystemClock.uptimeMillis(), action, x, y, 0);
         event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        inject(event);
+    }
+
+    private void inject(MotionEvent event) {
         try {
             if (!ui.injectInputEvent(event, true)) throw new IllegalStateException("Touch rejected");
-            if (action != MotionEvent.ACTION_MOVE) discardMirror();
+            if (event.getActionMasked() != MotionEvent.ACTION_MOVE) discardMirror();
         } finally {
             event.recycle();
         }

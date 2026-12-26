@@ -1,5 +1,6 @@
 //! Game-specific coordinates and timing for the touch layout.
 mod approach;
+mod camera;
 
 use approach::{Approach, Step};
 use petit_hud::{Gesture, Terrain};
@@ -12,6 +13,7 @@ pub struct Session {
     stick: Option<[i32; 2]>,
     press: Option<u64>,
     approach: Option<Approach>,
+    camera: camera::Camera,
     continuous: bool,
 }
 
@@ -26,6 +28,7 @@ impl Session {
             stick: None,
             press: None,
             approach: None,
+            camera: camera::Camera::default(),
             continuous: false,
         }
     }
@@ -59,6 +62,13 @@ impl Session {
                 .filter(|&[x, y]| (x - g.to[0]).pow(2) + (y - g.to[1]).pow(2) <= 8 * 8)
                 .unwrap_or(g.to);
             self.stick = Some(to);
+            if let Some(point) = self.camera.point {
+                return Input::Pan {
+                    stick: to,
+                    camera: point,
+                    lease_ms: 900,
+                };
+            }
             return Input::Move {
                 from: g.from,
                 to,
@@ -70,6 +80,7 @@ impl Session {
         match command {
             // Start looking as the hold animation opens. Ignore frames
             // before the first reticle instead of spending aim corrections.
+            Command::Turn(angle) if self.continuous => Input::Swipe(camera::sweep(angle)),
             Command::Aim if self.continuous => Input::Aim(180),
             Command::Adjust if self.continuous => Input::Adjust(60),
             _ => input(command),
@@ -149,6 +160,7 @@ impl Session {
             Gear::Ready
         };
         if self.approach.is_some() {
+            self.camera.follow(now, None);
             return self.position(now, gear, shore.filter(|_| pier.is_none()), mask, fish);
         }
         let command = self.task.scan_with_pier(
@@ -161,6 +173,18 @@ impl Session {
             },
             pier,
         )?;
+        let pan = self.continuous
+            && self.stick.is_some()
+            && matches!(command, Command::Walk(_, false))
+            && pier.is_none()
+            && !stalled
+            && !self.task.confirming_target();
+        self.camera.follow(
+            now,
+            shore
+                .filter(|s| pan && s.pier_offset.is_none() && s.distance < 0.32)
+                .map(|s| s.normal),
+        );
         let command = match command {
             Command::Face(point) if self.continuous => {
                 self.walk_start = None;
@@ -238,6 +262,11 @@ pub enum Input {
         to: [i32; 2],
         lease_ms: i32,
         tracking: bool,
+    },
+    Pan {
+        stick: [i32; 2],
+        camera: [i32; 2],
+        lease_ms: i32,
     },
     Aim(u32),
     Adjust(u32),
@@ -339,6 +368,35 @@ mod tests {
         assert_eq!(s.input(walk(7.)), turn);
         s.input(Command::Settle);
         assert_ne!(s.input(walk(7.)), turn);
+    }
+
+    #[test]
+    fn turn_on_a_bend_without_releasing_the_walk_and_drop_the_pan_for_a_fish() {
+        let mut s = Session::continuous(Run::island());
+        let pixels = vec![0; 1280 * 576 * 4];
+        let mut mask = vec![0; 320 * 192];
+        for (row, line) in mask.as_chunks_mut::<320>().0.iter_mut().enumerate() {
+            for (col, label) in line.iter_mut().enumerate() {
+                *label = u8::from(row * 2 + col < 320);
+            }
+        }
+        let mut step = |now, fish: &[[f32; 2]]| {
+            let cmd = s.scan(now, true, &pixels, &mask, fish).unwrap();
+            s.input(cmd)
+        };
+        assert!(matches!(step(0, &[]), Input::Move { .. }));
+        assert!(matches!(
+            step(40, &[]),
+            Input::Pan {
+                camera: [1340, 480],
+                ..
+            }
+        ));
+        assert!(matches!(step(100,&[]), Input::Pan{camera:[x,480],..} if x<1340));
+        assert!(matches!(
+            step(150, &[[420., 200.]]),
+            Input::Move { tracking: true, .. }
+        ));
     }
 
     #[test]

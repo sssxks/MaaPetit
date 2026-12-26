@@ -163,6 +163,13 @@ fn encode(input: Input) -> [i32; 8] {
                 i32::from(tracking),
             ];
         }
+        Input::Pan {
+            stick,
+            camera,
+            lease_ms,
+        } => {
+            return [9, 0, stick[0], stick[1], camera[0], camera[1], lease_ms, 0];
+        }
         Input::Delay(ms) => (0, ms),
         Input::Swipe(g) => {
             return [

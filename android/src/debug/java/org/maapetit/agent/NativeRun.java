@@ -9,7 +9,10 @@ import org.json.JSONObject;
 /** One exclusive owner of the Rust task. Buffers live only through each JNA call. */
 final class NativeRun implements AutoCloseable {
     enum Request { SCAN, AIM, BITE, REEL, EVIDENCE, DONE }
-    enum Input { DELAY, SWIPE, AIM, ADJUST, RELEASE, HOLD, REST, STOP, MOVE }
+    enum Input { DELAY, SWIPE, AIM, ADJUST, RELEASE, HOLD, REST, STOP, MOVE, PAN;
+
+        boolean moving() { return this == MOVE || this == PAN; }
+    }
     interface Agent extends Library {
         Pointer maapetit_run_island_v1();
         Pointer maapetit_run_timed_island_v1(long now, int seconds);
@@ -91,6 +94,7 @@ final class NativeRun implements AutoCloseable {
     boolean tracking() { return out[0] == Input.MOVE.ordinal() && out[7] == 1; }
 
     String motion(Input input) {
+        if (input == Input.PAN) return " stick=" + out[2] + "," + out[3] + " camera=" + out[4] + "," + out[5];
         return input == Input.MOVE || input == Input.SWIPE
                 ? " delta=" + (out[4] - out[2]) + "," + (out[5] - out[3]) + " settleMs=" + out[1]
                 : "";
@@ -98,6 +102,7 @@ final class NativeRun implements AutoCloseable {
 
     void dispatch(Input input, CastSession game, CoastalCore core, CoastalModels.Detection scene) {
         switch (input) {
+            case PAN -> game.pan(out[2], out[3], out[4], out[5], out[6]);
             case MOVE -> game.move(out[2], out[3], out[4], out[5], out[6]);
             case SWIPE -> game.swipe(out[2], out[3], out[4], out[5], out[6], out[7]);
             case AIM -> { game.beforeCast(core); game.hold(); }
