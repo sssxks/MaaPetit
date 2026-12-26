@@ -172,17 +172,18 @@ fn fit<const N: usize>(samples: impl Iterator<Item = ([f64; N], f64)>) -> Option
         if pivot.abs() < 1e-8 {
             return None;
         }
-        for j in i..N {
-            matrix[i][j] /= pivot;
+        for v in &mut matrix[i][i..] {
+            *v /= pivot;
         }
+        let row = matrix[i];
         rhs[i] /= pivot;
         for k in 0..N {
             if i == k {
                 continue;
             }
             let factor = matrix[k][i];
-            for j in i..N {
-                matrix[k][j] -= factor * matrix[i][j];
+            for (value, coefficient) in matrix[k][i..].iter_mut().zip(&row[i..]) {
+                *value -= factor * coefficient;
             }
             rhs[k] -= factor * rhs[i];
         }

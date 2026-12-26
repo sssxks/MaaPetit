@@ -96,6 +96,39 @@ impl Assets {
 }
 
 #[cfg(test)]
+pub(super) fn sample_card() -> image::RgbImage {
+    use image::{
+        imageops::{resize, FilterType},
+        Rgb, RgbImage,
+    };
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../resource/data");
+    let mut inventory = Archive::open(&dir.join("flower_inventory.npz")).unwrap();
+    let icons = inventory.read::<u8>("icons", &[0, 32, 32, 3]).unwrap();
+    let artwork = RgbImage::from_raw(32, 32, icons[..32 * 32 * 3].to_vec()).unwrap();
+    let mut ui = Archive::open(&dir.join("flower_ui.npz")).unwrap();
+    let labels = ui.read::<i32>("labels", &[0]).unwrap();
+    let i = labels.iter().position(|&d| d == 1).unwrap();
+    let digits = ui.read::<u8>("digits", &[0, 12, 8]).unwrap();
+    let bg = Rgb([75, 83, 90]);
+    let mut card = RgbImage::from_pixel(80, 80, bg);
+    image::imageops::replace(
+        &mut card,
+        &resize(&artwork, 69, 69, FilterType::Triangle),
+        5,
+        6,
+    );
+    for y in 56..75 {
+        for x in 49..73 {
+            card[(x, y)] = bg;
+        }
+    }
+    for (n, &v) in digits[i * 96..][..96].iter().enumerate() {
+        card[(59 + (n % 8) as u32, 58 + (n / 8) as u32)] = Rgb([v - 8, v, v + 7]);
+    }
+    card
+}
+
+#[cfg(test)]
 pub(super) fn fixture() -> Assets {
     Assets::load(
         Path::new(env!("CARGO_MANIFEST_DIR"))

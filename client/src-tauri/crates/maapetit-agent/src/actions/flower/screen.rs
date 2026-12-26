@@ -249,7 +249,7 @@ impl Screen {
         let mut m = mask(self, (0, 692, 1280, 23), |[b, g, r]| {
             (110..=135).contains(&b) && (122..=148).contains(&g) && (125..=153).contains(&r)
         });
-        for row in m.chunks_exact_mut(1280) {
+        for row in m.as_chunks_mut::<1280>().0 {
             for run in row.chunk_by_mut(|a, b| a == b) {
                 if run.len() < 35 {
                     run.fill(false);
