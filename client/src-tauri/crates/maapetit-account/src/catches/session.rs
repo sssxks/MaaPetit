@@ -448,3 +448,6 @@ fn settled(end: SessionEnd, reason: &str) -> &'static str {
         _ => "unknown",
     }
 }
+
+#[cfg(test)]
+mod tests;
