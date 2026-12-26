@@ -1,7 +1,10 @@
 mod assets;
+mod board;
 mod desktop;
+mod grid;
 mod inventory;
 mod menu;
+mod place;
 mod progress;
 mod screen;
 
@@ -56,7 +59,7 @@ pub(super) fn run(context: &Context, args: &ActionArgs<'_>) -> bool {
             };
             match request {
                 Request::Scan { scan_id } => workbench.scan(&dir, &scan_id),
-                Request::Place(_) => Err("当前版本支持检查花卉库存，暂不支持摆放。".into()),
+                Request::Place(params) => workbench.place(&dir, &params),
             }
         };
         match execute() {
@@ -74,5 +77,3 @@ pub(super) fn run(context: &Context, args: &ActionArgs<'_>) -> bool {
         }
     })
 }
-mod board;
-mod grid;

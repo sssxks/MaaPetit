@@ -241,3 +241,15 @@ fn the_same_icon_and_stage_must_support_scroll_distance() {
     assert_eq!(a.displacement(&page(0, 450, 235), 1), None);
     assert_eq!(a.displacement(&page(1, 550, 235), 1), None);
 }
+
+impl Assets {
+    pub fn remaining(&self, frame: &Screen, source: Card) -> petit_flower::Stack {
+        use petit_flower::Stack;
+        let page = self.page(frame);
+        match page.cards.iter().find(|card| card.icon == source.icon) {
+            Some(card) => card.count.map_or(Stack::Unreadable, Stack::visible),
+            None if page.unreadable > 0 => Stack::Unreadable,
+            None => Stack::Missing,
+        }
+    }
+}
