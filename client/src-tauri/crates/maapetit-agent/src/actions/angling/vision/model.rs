@@ -52,7 +52,11 @@ impl Model {
         decode(data)
     }
 
-    pub(super) fn fish(&mut self, bgra: &[u8]) -> Result<Vec<Fish>> {
+    pub(super) fn fish(
+        &mut self,
+        bgra: &[u8],
+        decode: fn(&hud::FishOutput) -> Vec<Fish>,
+    ) -> Result<Vec<Fish>> {
         hud::fish_tensor(bgra, &mut self.input).ok_or(INPUT_ERROR)?;
         self.infer(&[1, 6, 5040], |v| {
             let planes = v
@@ -60,7 +64,7 @@ impl Model {
                 .0
                 .try_into()
                 .map_err(|_| SHAPE_ERROR)?;
-            Ok(hud::detect_fish(planes))
+            Ok(decode(planes))
         })
     }
 

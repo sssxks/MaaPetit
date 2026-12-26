@@ -62,11 +62,14 @@ enum Scene {
 
 fn unobstructed(bgra: &[u8], fish: &Fish) -> bool {
     let [x, y, _] = point(fish);
-    if !(0.0..1280.).contains(&x) || !(90.0..=595.).contains(&y) || (x >= 1150. && y >= 515.) {
+    if !(0.0..1280.).contains(&x) || !(0.0..720.).contains(&y) {
         return false;
     }
     let x = x.round_ties_even() as usize;
     let y = y.round_ties_even() as usize;
+    if y < 90 || (x >= 1150 && y >= 515) || (x < 192 && y >= 633) {
+        return false;
+    }
     if x >= 420 || y >= 318 {
         return true;
     }
@@ -207,9 +210,29 @@ impl Vision {
     }
 
     fn shadows(&mut self) -> Result<Vec<Fish>> {
-        let mut fish = self.detector.fish(&self.view)?;
+        let mut fish = self.detector.fish(&self.view, hud::detect_fish)?;
         fish.retain(|f| unobstructed(&self.view, f));
         Ok(fish)
+    }
+
+    /// A shadow can still reach the float after leaving the patrol's
+    /// casting zone. Do not apply walking, pier or player-distance gates.
+    pub(super) fn near_float(&mut self, bgr: &[u8], drop: [i32; 2]) -> Result<bool> {
+        self.prepare_bgr(bgr)?;
+        let mut shadows = self.detector.fish(&self.view, hud::coastal_shadows)?;
+        shadows.retain(|fish| {
+            let [x, y] = fish.center();
+            (x - f64::from(drop[0])).powi(2) + (y - f64::from(drop[1])).powi(2) <= 185.0 * 185.0
+                && unobstructed(&self.view, fish)
+        });
+        if shadows.is_empty() {
+            return Ok(false);
+        }
+        let mask = self.sea.segment(&self.view, water::coast)?;
+        Ok(water::open_sea(&mask)
+            && shadows
+                .iter()
+                .any(|fish| water::near_sea(&mask, fish.center())))
     }
 
     /// Both detectors must see the same capture. Convert BGR to the

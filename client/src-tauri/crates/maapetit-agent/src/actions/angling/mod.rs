@@ -3,6 +3,7 @@ mod aim;
 mod alert;
 mod competition;
 mod equip;
+mod float;
 mod options;
 mod vision;
 mod walk;
@@ -88,6 +89,7 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
         let mut landing = Landing::default();
         let mut timed_out = false;
         let mut since_release = start;
+        let mut float = None;
         loop {
             let phase = run.request();
             if phase == Request::Scan {
@@ -201,7 +203,11 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
                             continue;
                         }
                         aim::Step::Adjust(delta) => movement = delta,
-                        aim::Step::Release => {}
+                        aim::Step::Release => {
+                            if matches!(area, Area::Coast) {
+                                float = ring.map(|r| float::Float::new(at, [r.cx, r.cy]));
+                            }
+                        }
                     }
                     mouse.advance(&mut run, at, sample)
                 }
@@ -212,6 +218,14 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
                     sample.line_out = !idle && rod.matches(pixels, 1176, 90);
                     sample.bite =
                         sample.line_out && DesktopFishing::new(pixels).ok_or(INVALID)?.bite();
+                    if let Some(watch) = &mut float {
+                        if watch.departed(observed_at, &sample, |drop| {
+                            models.near_float(pixels, drop)
+                        })? {
+                            run.missed_release(watch.released);
+                            float = None;
+                        }
+                    }
                     mouse.advance(&mut run, now(), sample)
                 }
                 Request::Reel => {
@@ -262,6 +276,7 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
                 Command::Aim => {
                     landing = Landing::default();
                     timed_out = false;
+                    float = None;
                     mouse.hold()?;
                     wait(session, aim.pressed(now()))?;
                 }

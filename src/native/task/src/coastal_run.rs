@@ -197,12 +197,13 @@ impl Run {
         &self.report
     }
 
-    /// A forced release far from a lost target can be recovered once the
-    /// line is visible. Ignore stale reports and leave single casts alone.
-    pub fn missed_release(&mut self, now: u64) {
+    /// A bad landing or a later loss of the shadow can both leave an
+    /// empty line. Match the original release time so a late observation
+    /// cannot retract the next cast. Single casts always wait for a bite.
+    pub fn missed_release(&mut self, released_at: u64) {
         if self.mode == Mode::Patrol
             && let Phase::Fishing(Cast::Waiting { start, wait }) = &mut self.phase
-            && now == *start
+            && released_at == *start
         {
             wait.missed_release();
         }

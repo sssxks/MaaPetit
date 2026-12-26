@@ -17,6 +17,9 @@ fn reject_hud_player_pier_and_out_of_reach() {
     bgra[i..i + 4].copy_from_slice(&[25, 198, 236, 255]);
     assert!(!unobstructed(&bgra, &fish(350., 200.)));
     assert!(unobstructed(&bgra, &fish(380., 200.)));
+    assert!(unobstructed(&bgra, &fish(192., 659.)));
+    assert!(!unobstructed(&bgra, &fish(191., 659.)));
+    assert!(!unobstructed(&bgra, &fish(1150., 515.)));
     let scene = scan(
         vec![
             fish(500., 300.),
@@ -123,6 +126,10 @@ fn recorded_fish(vision: &mut Vision, root: &Path) {
                 matches!(key, "rv_RN0061" | "rv_RN0308" | "bz_IN0128"),
                 "{key}"
             );
+            if key.starts_with("v2_gold") {
+                let center = scan.fish[0].center().map(|v| v.round_ties_even() as i32);
+                assert!(vision.near_float(image.raw_data().unwrap(), center)?);
+            }
             match key {
                 "rv_RN0053" | "rv_RN0248" => {
                     assert_eq!(ring.unwrap().state, hud::ReticleState::Hit)
