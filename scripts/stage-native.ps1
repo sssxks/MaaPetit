@@ -26,7 +26,7 @@ function Copy-MaaFramework([string]$OutputDir) {
             if ($entry.FullName -notmatch '^maa/bin/[\w.-]+\.dll$') { continue }
             $path = Join-Path $libraries.FullName $entry.Name
             [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $path)
-            $files[$entry.Name] = @{ size = $entry.Length; sha256 = (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant() }
+            $files[$entry.Name] = [ordered]@{ size = $entry.Length; sha256 = (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant() }
         }
         $license = $archive.GetEntry("maafw-$version.dist-info/licenses/LICENSE.md")
         [IO.Compression.ZipFileExtensions]::ExtractToFile($license, "$OutputDir/licenses/MaaFramework-LGPL-3.0.md", $true)
@@ -36,7 +36,7 @@ function Copy-MaaFramework([string]$OutputDir) {
     foreach ($dll in 'MaaFramework.dll', 'MaaAgentClient.dll', 'MaaAgentServer.dll', 'MaaWin32ControlUnit.dll') {
         if (!$files.Contains($dll)) { throw "Missing $dll in $wheel" }
     }
-    @{ schema_version = 1; maafw_version = $version; files = $files } |
+    [ordered]@{ schema_version = 1; maafw_version = $version; files = $files } |
         ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "$OutputDir/maafw/integrity.json"
 }
 
@@ -48,7 +48,7 @@ Copy-Item -LiteralPath "$root/LICENSE", "$root/THIRD_PARTY_NOTICES.md", "$root/l
 Copy-MaaFramework $stage
 
 $interface = Get-Content -LiteralPath "$root/interface.json" -Raw | ConvertFrom-Json -AsHashtable
-$interface.agent = @{ child_exec = './maapetit-agent.exe'; child_args = @() }
+$interface.agent = [ordered]@{ child_exec = './maapetit-agent.exe'; child_args = @() }
 $interface.agent_OS = @('win')
 $interface.controller = @($interface.controller | Where-Object name -EQ 'petit_windows')
 $interface.resource[0].controller = @('petit_windows')
