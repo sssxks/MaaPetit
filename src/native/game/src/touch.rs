@@ -5,7 +5,7 @@ use petit_task::{Command, Gear, PierEdge, Run, Scan, Shore};
 pub struct Session {
     pub task: Run,
     terrain: Terrain,
-    walking_since: Option<u64>,
+    walk_start: Option<(u64, Option<f32>)>,
     stick: Option<[i32; 2]>,
     continuous: bool,
 }
@@ -17,7 +17,7 @@ impl Session {
             // cadence as a fallback. Red observations still take priority.
             task: task.with_reel_heartbeat(std::time::Duration::from_millis(480)),
             terrain: Terrain::default(),
-            walking_since: None,
+            walk_start: None,
             stick: None,
             continuous: false,
         }
@@ -65,10 +65,21 @@ impl Session {
     ) -> Option<Command> {
         // Adjacent inference frames can show almost identical terrain
         // even during real movement. Compare over a movement window.
-        let baseline = self.walking_since;
-        let sample = baseline.is_none_or(|t| !self.continuous || now.saturating_sub(t) >= 900);
-        let stalled = sample && self.terrain.stalled(pixels, baseline.is_some());
+        let baseline = self.walk_start;
+        let sample = baseline.is_none_or(|(t, _)| !self.continuous || now.saturating_sub(t) >= 900);
         let (coast, edge) = petit_hud::boundaries(mask);
+        // Smooth sand can have the same brightness even after a full step.
+        // A large change in distance to open water over that same window
+        // is independent evidence of motion. Never compare across a ramp.
+        let distance = coast
+            .as_ref()
+            .filter(|_| edge.is_none())
+            .map(|s| s.distance);
+        let moved = baseline
+            .and_then(|(_, d)| d)
+            .zip(distance)
+            .is_some_and(|(a, b)| (a - b).abs() >= 0.04);
+        let stalled = sample && self.terrain.stalled(pixels, baseline.is_some()) && !moved;
         let pier = edge.map(|e| PierEdge {
             normal: e.normal,
             distance: e.distance,
@@ -98,8 +109,8 @@ impl Session {
             },
             pier,
         )?;
-        self.walking_since = match command {
-            Command::Walk(..) if sample => Some(now),
+        self.walk_start = match command {
+            Command::Walk(..) if sample => Some((now, distance)),
             Command::Walk(..) => baseline,
             _ => None,
         };
@@ -155,6 +166,27 @@ pub fn input(command: Command) -> Input {
 mod tests {
     use super::*;
     use petit_task::Mode;
+
+    #[test]
+    fn a_receding_shore_shows_progress_on_featureless_sand() {
+        let mut session = Session::continuous(Run::new(Mode::Patrol, 0));
+        let pixels = vec![0; 1280 * 576 * 4];
+        let mut step = |t, gap: usize| {
+            let mut mask = vec![0; 320 * 192];
+            mask[..320 * (114 - gap)].fill(1);
+            session.scan(t, true, &pixels, &mask, &[]).unwrap()
+        };
+        for (t, gap) in [(0, 24), (400, 30), (920, 38), (1840, 46)] {
+            let command = step(t, gap);
+            assert!(
+                matches!(command, Command::Walk(_, false)),
+                "{t}: {command:?}"
+            );
+        }
+        // Small waves must not hide a stationary avatar.
+        assert!(matches!(step(2800, 44), Command::Walk(_, true)));
+        assert_eq!(step(3700, 46), Command::Stop);
+    }
 
     #[test]
     fn suppress_stick_jitter_until_the_direction_drifts_or_walking_stops() {
