@@ -6,6 +6,7 @@ mod message;
 mod movement;
 mod template;
 mod vision;
+mod zh;
 
 use maa_framework::{context::Context, custom::ActionArgs};
 
