@@ -1,4 +1,5 @@
 //! Turn confirmed observations into durable sessions before notifying the host.
+mod account;
 #[cfg(test)]
 mod tests;
 use super::{
@@ -7,9 +8,7 @@ use super::{
     vision::Frame,
 };
 use hmac::{Hmac, Mac};
-use maapetit_account::{
-    read_multi_account_stats, CatchKind, CatchSession, FishingEvent, SessionEnd,
-};
+use maapetit_account::{CatchKind, CatchSession, FishingEvent, SessionEnd};
 use serde::Deserialize;
 use sha2::Sha256;
 use std::{
@@ -17,6 +16,7 @@ use std::{
     env,
     io::{self, Write},
     path::PathBuf,
+    time::{Duration, Instant},
 };
 
 type Result<T = ()> = std::result::Result<T, &'static str>;
@@ -81,43 +81,118 @@ fn write_commits(mut out: impl Write, commits: Vec<serde_json::Value>, secret: &
 
 struct Ledger {
     root: PathBuf,
-    account: Option<String>,
+    account: account::Account,
     mode: &'static str,
     run: String,
     task: i64,
     sessions: HashMap<CatchKind, CatchSession>,
+    latest: HashMap<CatchKind, (String, String, Instant)>,
+    previous: HashMap<String, Instant>,
 }
 
 impl Ledger {
-    fn open(mode: &'static str, task: i64) -> Result<Self> {
-        let root = crate::data_dir();
-        let multi = read_multi_account_stats(&root).map_err(|_| "无法读取多账号设置。")?;
-        Ok(Self {
+    fn open(root: PathBuf, mode: &'static str, task: i64) -> Self {
+        Self {
             root,
-            account: (!multi).then(|| "default".into()),
+            account: account::Account::default(),
             mode,
             run: run_id(),
             task,
             sessions: HashMap::new(),
-        })
+            latest: HashMap::new(),
+            previous: HashMap::new(),
+        }
     }
 
-    fn session(&mut self, kind: CatchKind, frame: &Frame<'_>) -> Result<&mut CatchSession> {
+    fn probe(&mut self, frame: &Frame<'_>, event: bool) -> Result {
+        if let Some(reading) = self.account.probe(&self.root, frame.bgr(), event)? {
+            self.select(reading)?;
+        }
+        Ok(())
+    }
+
+    fn select(&mut self, reading: account::Reading) -> Result {
+        if self.account.update(&self.root, reading.multi, reading.raw) {
+            self.previous
+                .extend(self.latest.drain().map(|(_, (_, name, at))| (name, at)));
+            self.previous
+                .retain(|_, at| at.elapsed() <= Duration::from_secs(6));
+            self.close(
+                SessionEnd::Completed,
+                if reading.multi {
+                    "切换账号"
+                } else {
+                    "关闭多账号统计"
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    fn close(&mut self, status: SessionEnd, reason: &str) -> Result {
+        self.latest.clear();
+        let mut result = Ok(());
+        for (_, mut session) in self.sessions.drain() {
+            if Self::save(&mut session, |s| s.finish(status, reason)).is_err() {
+                result = Err(WRITE_FAILED);
+            }
+        }
+        result
+    }
+
+    fn session(&mut self, kind: CatchKind) -> Result<&mut CatchSession> {
         use std::collections::hash_map::Entry;
         Ok(match self.sessions.entry(kind) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
-                let account = self.account.get_or_insert_with(|| {
-                    Reader::load()
-                        .and_then(|mut reader| reader.account(frame.bgr()))
-                        .unwrap_or_else(|| "default".into())
-                });
+                let account = self.account.key();
                 let session =
                     CatchSession::start(&self.root, account, kind, self.mode, &self.run, self.task)
                         .map_err(|_| "无法创建收获记录。")?;
                 entry.insert(session)
             }
         })
+    }
+
+    fn record(&mut self, event: Event) -> Result {
+        let Event {
+            kind,
+            catch,
+            upgrade,
+        } = event;
+        let Some(name) = catch.name.clone() else {
+            return Ok(());
+        };
+        if upgrade {
+            // An upgrade cannot open a session, cross an account/day boundary,
+            // or be applied to another creature of the same category.
+            // The same species can have two different owners in the six-second
+            // dialogue window. No name-only upgrade is safe in that case.
+            if self.account.switching()
+                || self
+                    .previous
+                    .get(&name)
+                    .is_some_and(|at| at.elapsed() <= Duration::from_secs(6))
+            {
+                return Ok(());
+            }
+            if let (Some(session), Some((id, last, _))) =
+                (self.sessions.get_mut(&kind), self.latest.get(&kind))
+            {
+                if id == session.id()
+                    && last == &name
+                    && session.account_key() == self.account.key()
+                {
+                    Self::save(session, |s| s.upgrade(&name, catch.radiant, catch.is_new))?;
+                }
+            }
+        } else {
+            let session = self.session(kind)?;
+            Self::save(session, |s| s.record(catch))?;
+            let id = session.id().to_owned();
+            self.latest.insert(kind, (id, name, Instant::now()));
+        }
+        Ok(())
     }
 
     fn save(
@@ -133,11 +208,14 @@ impl Ledger {
 pub(super) struct Journal {
     watcher: Watcher,
     ledger: Option<Ledger>,
-    latest: HashMap<CatchKind, String>,
     pub(super) fish: u32,
 }
 
 impl Journal {
+    pub(super) fn between_casts(&mut self, frame: &Frame<'_>) {
+        self.watcher.between_casts(frame.bgr());
+    }
+
     pub(super) fn scope<T: AsRef<str>>(
         session: &super::input::Session<'_>,
         mode: &'static str,
@@ -158,15 +236,15 @@ impl Journal {
     pub(super) fn new(mode: &'static str, task: i64, record: bool) -> Result<Self> {
         Ok(Self {
             watcher: Watcher::default(),
-            ledger: record.then(|| Ledger::open(mode, task)).transpose()?,
-            latest: HashMap::new(),
+            ledger: record.then(|| Ledger::open(crate::data_dir(), mode, task)),
             fish: 0,
         })
     }
 
     pub(super) fn fishing(&mut self, frame: &Frame<'_>, event: FishingEvent) -> Result {
         if let Some(ledger) = &mut self.ledger {
-            let session = ledger.session(CatchKind::Fishing, frame)?;
+            ledger.probe(frame, true)?;
+            let session = ledger.session(CatchKind::Fishing)?;
             Ledger::save(session, |s| s.fishing_event(event))?;
         }
         Ok(())
@@ -176,47 +254,26 @@ impl Journal {
     /// may upgrade the same fish without advancing the task's catch limit.
     pub(super) fn observe(&mut self, frame: &Frame<'_>) -> Result<Option<String>> {
         let mut landed = None;
-        for Event {
-            kind,
-            catch,
-            upgrade,
-        } in self.watcher.observe(frame, true)
-        {
-            let Some(name) = catch.name.as_deref() else {
-                continue;
-            };
-            if upgrade {
-                if self.latest.get(&kind).is_some_and(|last| last == name) {
-                    if let Some(ledger) = &mut self.ledger {
-                        let session = ledger.session(kind, frame)?;
-                        Ledger::save(session, |s| s.upgrade(name, catch.radiant, catch.is_new))?;
-                    }
-                }
-                continue;
-            }
-            if kind == CatchKind::Fishing {
+        let events = self.watcher.observe(frame, true);
+        if let Some(ledger) = &mut self.ledger {
+            ledger.probe(frame, !events.is_empty())?;
+        }
+        for event in events {
+            if !event.upgrade && event.kind == CatchKind::Fishing && event.catch.name.is_some() {
                 self.fish += 1;
-                landed = Some(name.to_owned());
+                landed = event.catch.name.clone();
             }
-            self.latest.insert(kind, name.to_owned());
             if let Some(ledger) = &mut self.ledger {
-                let session = ledger.session(kind, frame)?;
-                Ledger::save(session, |s| s.record(catch))?;
+                ledger.record(event)?;
             }
         }
         Ok(landed)
     }
 
     pub(super) fn finish(self, status: SessionEnd, reason: &str) -> Result {
-        let Some(ledger) = self.ledger else {
+        let Some(mut ledger) = self.ledger else {
             return Ok(());
         };
-        let mut result = Ok(());
-        for mut session in ledger.sessions.into_values() {
-            if Ledger::save(&mut session, |s| s.finish(status, reason)).is_err() {
-                result = Err(WRITE_FAILED);
-            }
-        }
-        result
+        ledger.close(status, reason)
     }
 }

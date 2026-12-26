@@ -84,3 +84,97 @@ fn durable_revisions_emit_anonymous_host_receipts() {
         print!("{output}");
     }
 }
+
+fn reading(raw: Option<&str>) -> account::Reading {
+    account::Reading {
+        multi: true,
+        raw: raw.map(str::to_owned),
+    }
+}
+fn fish(name: &str, upgrade: bool) -> Event {
+    Event {
+        kind: CatchKind::Fishing,
+        catch: Catch {
+            name: Some(name.into()),
+            radiant: upgrade,
+            ..Catch::default()
+        },
+        upgrade,
+    }
+}
+fn stored(root: &std::path::Path, uid: &str) -> Value {
+    let path = root
+        .join("config/fishing_stats")
+        .join(format!("{uid}.json"));
+    let doc: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    doc["days"].as_object().unwrap().values().next().unwrap()["sessions"][0].clone()
+}
+
+#[test]
+fn switch_closes_the_old_owner_and_rejects_ambiguous_dialogue() {
+    let root = tempfile::tempdir().unwrap();
+    let mut ledger = Ledger::open(root.path().into(), "assist", 17);
+    let a = Some("CN:100000001");
+    let b = Some("CN:100000002");
+    ledger.select(reading(a)).unwrap();
+    ledger.record(fish("草鱼", false)).unwrap();
+    let old = ledger.sessions[&CatchKind::Fishing].id().to_owned();
+    for raw in [None, Some("CN:100000"), b, a, b] {
+        ledger.select(reading(raw)).unwrap();
+        assert_eq!(ledger.sessions[&CatchKind::Fishing].id(), old);
+    }
+    ledger.record(fish("草鱼", true)).unwrap();
+    ledger.select(reading(b)).unwrap();
+    assert!(ledger.sessions.is_empty());
+    ledger.record(fish("草鱼", true)).unwrap();
+    assert!(ledger.sessions.is_empty());
+    ledger.record(fish("草鱼", false)).unwrap();
+    ledger.record(fish("草鱼", true)).unwrap();
+    ledger.record(fish("虹鳟", false)).unwrap();
+    ledger.record(fish("虹鳟", true)).unwrap();
+    ledger
+        .select(account::Reading {
+            multi: false,
+            raw: b.map(str::to_owned),
+        })
+        .unwrap();
+    assert!(ledger.sessions.is_empty());
+    ledger.record(fish("草鱼", false)).unwrap();
+    ledger.close(SessionEnd::Stopped, "fixture").unwrap();
+    let first = stored(root.path(), "CN/100000001");
+    let second = stored(root.path(), "CN/100000002");
+    assert_eq!(first["session_id"], old);
+    assert_eq!(first["status"], "completed");
+    assert_eq!(first["catches"], 1);
+    assert_eq!(first["radiant_catches"], 0);
+    assert_eq!(second["catches"], 2);
+    assert_eq!(second["radiant_catches"], 1);
+    assert_eq!(second["last_catch"]["name"], "虹鳟");
+    assert_eq!(stored(root.path(), "default")["catches"], 1);
+}
+
+#[test]
+fn unknown_initial_owner_uses_default_then_requires_confirmation() {
+    let root = tempfile::tempdir().unwrap();
+    let existing = root.path().join("config/harvest_stats/CN");
+    std::fs::create_dir_all(&existing).unwrap();
+    std::fs::write(existing.join("100000001.json"), "{}").unwrap();
+    let mut account = account::Account::default();
+    for key in [
+        None,
+        Some("CN:100000"),
+        Some("CN:1000000010"),
+        Some("CN:100000002"),
+    ] {
+        assert!(!account.update(root.path(), true, key.map(str::to_owned)));
+        assert_eq!(account.key(), "default");
+    }
+    assert!(account.update(root.path(), true, Some("CN:100000002".into())));
+    assert_eq!(account.key(), "CN:100000002");
+    assert!(!account.update(root.path(), true, None));
+    assert_eq!(account.key(), "CN:100000002");
+    assert!(account.update(root.path(), false, None));
+    assert_eq!(account.key(), "default");
+    assert!(account.update(root.path(), true, Some("CN:100000001".into())));
+    assert_eq!(account.key(), "CN:100000001");
+}
