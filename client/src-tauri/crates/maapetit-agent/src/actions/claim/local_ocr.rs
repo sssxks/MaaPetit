@@ -80,6 +80,14 @@ impl Reader {
     }
 
     pub(in crate::actions) fn line(&mut self, line: &GrayImage) -> Option<String> {
+        self.line_above(line, 0.85)
+    }
+
+    pub(in crate::actions) fn line_above(
+        &mut self,
+        line: &GrayImage,
+        minimum: f32,
+    ) -> Option<String> {
         if line.is_empty() {
             return None;
         }
@@ -101,17 +109,17 @@ impl Reader {
         if shape.len() != 3 || shape[0] != 1 || shape[2] != self.labels.len() as i64 {
             return None;
         }
-        decode(&self.labels, scores)
+        decode(&self.labels, scores, minimum)
     }
 }
 
-fn decode(labels: &[String], scores: &[f32]) -> Option<String> {
+fn decode(labels: &[String], scores: &[f32], minimum: f32) -> Option<String> {
     let mut result = String::new();
     let mut previous = 0;
     for row in scores.chunks_exact(labels.len()) {
         let (index, &score) = row.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1))?;
         if index != 0 && index != previous {
-            if !score.is_finite() || score < 0.85 {
+            if !score.is_finite() || score < minimum {
                 return None;
             }
             result.push_str(&labels[index]);
@@ -136,10 +144,15 @@ mod tests {
     fn uncertain_character_rejects_whole_line() {
         let labels = ["".into(), "A".into(), "B".into()];
         assert_eq!(
-            decode(&labels, &[0., 1., 0., 0., 1., 0., 1., 0., 0., 0., 1., 0.]).as_deref(),
+            decode(
+                &labels,
+                &[0., 1., 0., 0., 1., 0., 1., 0., 0., 0., 1., 0.],
+                0.85
+            )
+            .as_deref(),
             Some("AA")
         );
-        assert!(decode(&labels, &[0., 1., 0., 0., 0.3, 0.7]).is_none());
+        assert!(decode(&labels, &[0., 1., 0., 0., 0.3, 0.7], 0.85).is_none());
     }
 
     #[test]

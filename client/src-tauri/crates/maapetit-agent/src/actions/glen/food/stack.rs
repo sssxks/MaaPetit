@@ -51,6 +51,28 @@ impl View<'_> {
     }
 }
 
+// A wrapped title must go through the full detector. A single line
+// from it may be a valid but different recipe.
+fn read_label<'a>(
+    pixels: &Pixels,
+    reader: &mut Reader,
+    names: &'a RecipeNames,
+) -> Option<(&'a str, u32)> {
+    if patch(pixels, [610, 207, 240, 9]).any(|[_, _, r]| r < 150) {
+        return None;
+    }
+    let mut line = |rect| reader.line_above(&crop(pixels.as_flattened(), rect), 0.95);
+    let title = line([578, 211, 299, 32])?;
+    let name = names.lookup(&title)?;
+    let rect = if title.is_ascii() {
+        [646, 282, 172, 29]
+    } else {
+        [663, 284, 138, 25]
+    };
+    let stamina = petit_hud::dish_stamina(&line(rect)?)?;
+    (stamina > 0).then_some((name, stamina))
+}
+
 fn read_bill(pixels: &Pixels, reader: &mut Reader) -> Option<(usize, u64)> {
     let count = detail::slider(pixels, reader)?;
     let mut badges = detail::blobs(pixels, [600, 389, 265, 55], |[h, s, v]| {
@@ -101,13 +123,13 @@ impl Shop<'_> {
         if !f.marked(s) {
             return Ok(None);
         }
-        let mut bill = {
+        let (mut bill, label) = {
             let pixels = f.pixels();
             let mut reader = self.reader.borrow_mut();
             let reader = &mut *reader;
             petit_task::read_while_releasing(
                 previous,
-                move || read_bill(pixels, reader),
+                move || (read_bill(pixels, reader), read_label(pixels, reader, names)),
                 |&old| -> Result {
                     if !f.marked(old) {
                         return Err("上一格勾选状态已变化");
@@ -121,22 +143,29 @@ impl Shop<'_> {
                 },
             )?
         };
-        let title = f.title().ok_or("未读到料理名称")?;
-        let Some(name) = names.lookup(&title) else {
-            let second = self.capture()?;
-            if target.is_none() && second.marked(s) && second.title().as_deref() == Some(&title) {
-                return Ok(None);
-            }
-            return Err("未能核对料理名称");
+        let (name, stamina) = if let Some(label) = label {
+            label
+        } else {
+            let title = f.title().ok_or("未读到料理名称")?;
+            let Some(name) = names.lookup(&title) else {
+                let second = self.capture()?;
+                if target.is_none() && second.marked(s) && second.title().as_deref() == Some(&title)
+                {
+                    return Ok(None);
+                }
+                return Err("未能核对料理名称");
+            };
+            let stamina = f
+                .text([595, 276, 280, 50])
+                .as_deref()
+                .and_then(petit_hud::dish_stamina)
+                .filter(|&v| v > 0)
+                .ok_or("未读到料理力气")?;
+
+            (name, stamina)
         };
         dish.name = name.to_owned();
-        dish.stamina = f
-            .text([595, 276, 280, 50])
-            .as_deref()
-            .and_then(petit_hud::dish_stamina)
-            .filter(|&v| v > 0)
-            .ok_or("未读到料理力气")?;
-
+        dish.stamina = stamina;
         if bill.is_none() {
             self.until(
                 |fresh| {
