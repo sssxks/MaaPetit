@@ -48,8 +48,15 @@ final class TouchGame extends CastSession {
 
     @androidx.annotation.RequiresApi(29)
     void mirror(android.content.Context context) {
-        requireGame();
         mirror = new MirrorCapture(context, ui);
+        try {
+            // Probe the format and first delivery before any input is possible.
+            frame();
+        } catch (RuntimeException | Error failure) {
+            mirror.close();
+            mirror = null;
+            throw failure;
+        }
     }
 
     boolean streaming() { return mirror != null; }

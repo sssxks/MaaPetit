@@ -18,6 +18,11 @@ import androidx.annotation.RequiresApi;
 /** Non-secure, downscaled display output for a foreground game test. */
 @RequiresApi(29)
 final class MirrorCapture implements AutoCloseable {
+    static final class Unavailable extends IllegalStateException {
+        Unavailable(String message) { super(message); }
+        Unavailable(Throwable cause) { super("无法创建游戏镜像", cause); }
+    }
+
     private static final int WIDTH = 1280, HEIGHT = 576;
     private final ImageReader reader;
     private final VirtualDisplay mirror;
@@ -43,11 +48,13 @@ final class MirrorCapture implements AutoCloseable {
             try {
                 created = manager.createVirtualDisplay("MaaPetit", WIDTH, HEIGHT, dpi,
                         reader.getSurface(), DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR);
+            } catch (SecurityException | UnsupportedOperationException unsupported) {
+                throw new Unavailable(unsupported);
             } finally {
                 ui.dropShellPermissionIdentity();
             }
             mirror = created;
-            if (mirror == null) throw new IllegalStateException("无法创建游戏镜像");
+            if (mirror == null) throw new Unavailable("无法创建游戏镜像");
             reader.setOnImageAvailableListener(this::available, new Handler(Looper.getMainLooper()));
         } catch (RuntimeException | Error failure) {
             if (created != null) created.release();
@@ -93,7 +100,7 @@ final class MirrorCapture implements AutoCloseable {
         long cutoff = SystemClock.elapsedRealtimeNanos() - MAX_AGE_NS;
         while (!closed && (latest == null || delivered < cutoff)) {
             long left = deadline - SystemClock.uptimeMillis();
-            if (left <= 0) throw new IllegalStateException("等待游戏镜像超时");
+            if (left <= 0) throw new Unavailable("等待游戏镜像超时");
             try {
                 wait(left);
             } catch (InterruptedException e) {
@@ -110,7 +117,7 @@ final class MirrorCapture implements AutoCloseable {
     Bitmap bitmap(Image image) {
         var plane = image.getPlanes()[0];
         if (plane.getRowStride() != WIDTH * 4 || plane.getPixelStride() != 4)
-            throw new IllegalStateException("不支持的镜像像素格式");
+            throw new Unavailable("不支持的镜像像素格式");
         if (scratch == null) scratch = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888);
         scratch.copyPixelsFromBuffer(plane.getBuffer());
         return scratch;

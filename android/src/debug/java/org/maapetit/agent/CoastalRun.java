@@ -168,14 +168,7 @@ public final class CoastalRun extends Instrumentation {
                 game.requireGame();
                 SystemClock.sleep(1200);
             }
-            String capture = args.getString("capture", "ui");
-            if (!"ui".equals(capture) && !"mirror".equals(capture))
-                throw new IllegalArgumentException("Expected ui or mirror capture");
-            if ("mirror".equals(capture)) {
-                if (android.os.Build.VERSION.SDK_INT < 29)
-                    throw new IllegalStateException("镜像需要 Android 10 或更新版本");
-                game.mirror(getTargetContext());
-            }
+            configureCapture(game, mode);
             if ("benchmark".equals(mode)) {
                 try (var mask = new CoastMask(getTargetContext())) {
                     return benchmark(game, core, models, mask);
@@ -192,6 +185,27 @@ public final class CoastalRun extends Instrumentation {
                 return drive(game, core, models, mask, patrol);
             }
         }
+    }
+
+    private void configureCapture(TouchGame game, String mode) {
+        String source = args.getString("capture", "benchmark".equals(mode) ? "ui" : "auto");
+        boolean automatic = "auto".equals(source);
+        if (!automatic && !"ui".equals(source) && !"mirror".equals(source))
+            throw new IllegalArgumentException("Expected auto, ui or mirror capture");
+        if (!"ui".equals(source)) {
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                game.requireGame();
+                try {
+                    game.mirror(getTargetContext());
+                } catch (MirrorCapture.Unavailable unsupported) {
+                    if (!automatic) throw unsupported;
+                    Log.w("MaaPetit", "Mirror unavailable, using UiAutomation", unsupported);
+                }
+            } else if (!automatic) {
+                throw new IllegalStateException("镜像需要 Android 10 或更新版本");
+            }
+        }
+        report("capture=" + (game.streaming() ? "mirror" : "ui"));
     }
 
     private String benchmark(TouchGame game, CoastalCore core, CoastalModels models, CoastMask mask)
