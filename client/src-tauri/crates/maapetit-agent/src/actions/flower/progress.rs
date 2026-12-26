@@ -15,6 +15,7 @@ pub(super) struct Layout {
     pub rows: usize,
     pub cols: usize,
     pub cells: Vec<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub obstacles: Option<Vec<bool>>,
 }
 
