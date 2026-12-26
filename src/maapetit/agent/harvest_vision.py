@@ -11,13 +11,12 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
-from functools import lru_cache
 from typing import Any, Protocol
 
 import numpy as np
 
 from maapetit import _native
-from maapetit.agent.creature_catalog import CreatureKind, _INDEX, known_non_creature_names
+from maapetit.agent.creature_catalog import CreatureKind, harvest_reader
 from maapetit.agent.daily.runtime import OCRHit
 from maapetit.agent.fishing_vision import (
     CATCH_TOAST_BOTTOM_BADGE_CY,
@@ -33,7 +32,6 @@ from maapetit.agent.fishing_vision import (
 )
 from maapetit.agent.game_view import hud_roi, ocr_roi, panel_roi, scale_bottom_anchored_roi
 from maapetit.agent.img_types import Frame, MaskBool
-from maapetit.agent.zh_text import ZH_RECIPE_AND_CROP_ALIASES
 
 _TOAST_STRIP = (64, 326, 256, 128)
 
@@ -84,15 +82,6 @@ class _RecentCatchRecord:
     account_key: str = field(default="", repr=False)
 
 
-@lru_cache(maxsize=1)
-def _reader_for(names: frozenset[str]) -> _native.HarvestReader:
-    return _native.HarvestReader(_INDEX, names, ZH_RECIPE_AND_CROP_ALIASES)
-
-
-def _reader() -> _native.HarvestReader:
-    return _reader_for(known_non_creature_names())
-
-
 def _hits(hits: Sequence[OCRHit]) -> list[_native._HarvestHit]:
     return [(str(hit.text or ""), float(hit.score), hit.box) for hit in hits]
 
@@ -113,19 +102,16 @@ def extract_creature_toast_rows(
     `bottom_is_friend` / `upper_is_friend`, or by an OCR friend-name sub-line inside the slot).
     Returns `(observations, bottom_raw_text, bottom_observation)`.
     """
-    rows, raw, bottom = _reader().rows(
+    rows, raw, bottom = harvest_reader().rows(
         _hits(hits), roi, min_score, ((upper_rarity, upper_is_friend), (bottom_rarity, bottom_is_friend))
     )
-    return (
-        [CreatureCatchObservation(*row) for row in rows],
-        raw,
-        CreatureCatchObservation(*bottom) if bottom else None,
-    )
+    observations = [CreatureCatchObservation(*row) for row in rows]
+    return observations, raw, observations[bottom] if bottom is not None else None
 
 
 def extract_creature_dialogue_info(texts: Iterable[str]) -> CreatureCatchObservation | None:
     """Recognize a completed catch sentence from ordered dialogue fragments."""
-    row = _reader().dialogue([str(text or "") for text in texts])
+    row = harvest_reader().dialogue([str(text or "") for text in texts])
     return CreatureCatchObservation(*row, source="dialogue") if row else None
 
 
@@ -188,7 +174,7 @@ class ResidentHarvestWatcher:
     ) -> list[CreatureCatchObservation]:
         """Inspect one frame for newly arrived creature gain toasts.
 
-        Runs a `<0.1ms` geometry gate before invoking OCR, and deduplicates persistent
+        Checks geometry before invoking OCR and deduplicates persistent
         or stacked toasts while preserving rapid consecutive captures.
         """
         self._state.begin(now, self._recent_catches)
@@ -197,14 +183,12 @@ class ResidentHarvestWatcher:
         if not self._state.visible_toast(score, now):
             return []
 
-        bottom_rarity_raw, _ = classify_catch_toast_rarity(
+        bottom_rarity, _ = classify_catch_toast_rarity(
             frame, center_y=CATCH_TOAST_BOTTOM_BADGE_CY, horizontal_scale=h_scale,
         )
-        upper_rarity_raw, _ = classify_catch_toast_rarity(
+        upper_rarity, _ = classify_catch_toast_rarity(
             frame, center_y=CATCH_TOAST_UPPER_BADGE_CY, horizontal_scale=h_scale,
         )
-        bottom_rarity = bottom_rarity_raw if bottom_rarity_raw in ("gold", "purple", "normal") else None
-        upper_rarity = upper_rarity_raw if upper_rarity_raw in ("gold", "purple", "normal") else None
         bottom_is_friend = is_friend_catch_toast(
             frame, center_y=CATCH_TOAST_BOTTOM_BADGE_CY, horizontal_scale=h_scale,
         )
@@ -220,7 +204,7 @@ class ResidentHarvestWatcher:
         stack_roi = hud_roi(CATCH_TOAST_STACK_ROI, h_scale)
         hits = ocr_roi(runtime.ocr, roi=CATCH_TOAST_STACK_ROI, frame=frame, anchor="hud")
         data = (_hits(hits), stack_roi, CATCH_TOAST_MIN_OCR_SCORE)
-        return [self._record(row, now, "toast") for row in self._state.toast(_reader(), data, flags, now)]
+        return [self._record(row, now, "toast") for row in self._state.toast(harvest_reader(), data, flags, now)]
 
     def observe_dialogue(
         self,
@@ -258,7 +242,7 @@ class ResidentHarvestWatcher:
             anchor = "auto"
         hits = ocr_roi(runtime.ocr, roi=roi, frame=frame, anchor=anchor)
         data = (_hits(hits), roi, DIALOGUE_CATCH_MIN_OCR_SCORE)
-        result = self._state.dialogue(_reader(), data, signed, now, self._recent_catches)
+        result = self._state.dialogue(harvest_reader(), data, signed, now, self._recent_catches)
         if result is None:
             return None
         row, index = result

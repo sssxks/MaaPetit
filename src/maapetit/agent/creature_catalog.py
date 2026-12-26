@@ -136,6 +136,16 @@ def known_non_creature_names(root: Path | None = None) -> frozenset[str]:
     return _load_non_creature_names(root)
 
 
+@functools.lru_cache(maxsize=1)
+def _harvest_reader(index: _native.CreatureCatalog, names: frozenset[str]) -> _native.HarvestReader:
+    return _native.HarvestReader(index, names, ZH_RECIPE_AND_CROP_ALIASES)
+
+
+def harvest_reader() -> _native.HarvestReader:
+    """Keep the reader tied to the current catalog and lazy runtime exclusions."""
+    return _harvest_reader(_INDEX, known_non_creature_names())
+
+
 def is_known_non_creature_name(
     name: str | None,
     *,

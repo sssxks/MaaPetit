@@ -22,6 +22,14 @@ fn slot((label, friend): Flags) -> Slot {
     }
 }
 
+// The frame classifier emits canonical labels or an unknown result.
+// Public OCR extraction additionally accepts a case-insensitive clipping hint.
+fn detected_slot(flags: Flags) -> Slot {
+    let mut detected = slot(flags);
+    detected.badge.observed = detected.badge.promote;
+    detected
+}
+
 fn hits(data: &[Ocr]) -> Vec<Hit<'_>> {
     data.iter()
         .map(|(text, score, rect)| Hit {
@@ -85,12 +93,12 @@ impl HarvestReader {
         roi: Rect,
         min: f64,
         flags: [Flags; 2],
-    ) -> (Vec<Reading>, String, Option<Reading>) {
+    ) -> (Vec<Reading>, String, Option<usize>) {
         let rows = self.reader().rows(&hits(&data), roi, min, flags.map(slot));
         (
             rows.observations.into_iter().map(reading).collect(),
             rows.bottom_raw,
-            rows.bottom.map(reading),
+            rows.bottom_index,
         )
     }
 }
@@ -214,7 +222,7 @@ impl HarvestWatcher {
         } else {
             None
         };
-        Ok(self.state.read_toast(flags.map(slot), mask))
+        Ok(self.state.read_toast(flags.map(detected_slot), mask))
     }
 
     fn toast(
@@ -227,7 +235,7 @@ impl HarvestWatcher {
         let (data, roi, min) = input;
         let rows = reader
             .reader()
-            .rows(&hits(&data), roi, min, flags.map(slot));
+            .rows(&hits(&data), roi, min, flags.map(detected_slot));
         self.state
             .accept(rows, now)
             .into_iter()

@@ -45,7 +45,7 @@ class HarvestReader:
     def rows(
         self, data: list[_HarvestHit], roi: _HarvestRect, min: float,
         flags: tuple[_HarvestSlot, _HarvestSlot],
-    ) -> tuple[list[_HarvestReading], str, _HarvestReading | None]: ...
+    ) -> tuple[list[_HarvestReading], str, int | None]: ...
 
 from maapetit.agent.harvest_vision import _RecentCatchRecord as _Record
 

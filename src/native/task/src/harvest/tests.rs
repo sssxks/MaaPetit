@@ -40,7 +40,7 @@ fn resident_stack_counts_suppressed_fish_and_prefers_radiant_copies() {
         ..fish
     };
     let rows = |items: Vec<Observation<'static>>| Rows {
-        bottom: items.last().copied(),
+        bottom_index: items.len().checked_sub(1),
         observations: items,
         bottom_raw: "草鱼".into(),
     };

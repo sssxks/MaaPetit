@@ -15,7 +15,7 @@ def test_unicode_controls_and_radiant_label_survive_ocr_splitting():
     ]
     rows, raw, bottom = vision.extract_creature_toast_rows(hits)
     assert raw == "Receıved\x1cStrawberryCrab (Radİant) ×1"
-    assert rows == [bottom]
+    assert len(rows) == 1 and rows[0] is bottom
     assert bottom is not None and bottom.name == "草莓蟹" and bottom.is_radiant
     dialogue = vision.extract_creature_dialogue_info(["第一次抓到\x1c了草莓蟹！"])
     assert dialogue is not None and dialogue.name == bottom.name and dialogue.is_new

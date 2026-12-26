@@ -269,7 +269,7 @@ impl Watcher {
             .into_iter()
             .flat_map(|(o, n)| std::iter::repeat_n(o, n))
             .collect();
-        if let Some(bottom) = rows.bottom
+        if let Some(&bottom) = rows.bottom_index.and_then(|i| rows.observations.get(i))
             && self.stack.switched(&rows.bottom_raw)
             && !result.iter().any(|o| o.species.name == bottom.species.name)
             && now

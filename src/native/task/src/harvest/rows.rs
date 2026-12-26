@@ -38,7 +38,7 @@ pub struct Slot {
 pub struct Rows<'a> {
     pub observations: Vec<Observation<'a>>,
     pub bottom_raw: String,
-    pub bottom: Option<Observation<'a>>,
+    pub bottom_index: Option<usize>,
 }
 
 const SPLIT: i64 = 382;
@@ -136,7 +136,7 @@ impl<'a> Resident<'a> {
                 if index == 1 {
                     rows.bottom_raw = joined;
                     if observation.is_some() {
-                        rows.bottom = observation;
+                        rows.bottom_index = Some(rows.observations.len());
                     }
                 }
                 rows.observations.extend(observation);
