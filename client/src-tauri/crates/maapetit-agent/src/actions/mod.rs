@@ -44,6 +44,7 @@ pub(super) const ACTIONS: &[(&str, Action)] = &[
     ("maapetit.star_visit", claim::star_visit),
     #[cfg(windows)]
     ("maapetit.redeem_codes", claim::redeem::run),
+    ("maapetit.open_meteors", claim::open_meteors),
     ("maapetit.claim_mail", claim::mail),
     ("maapetit.claim_events", claim::events),
     ("InspectUIAction", inspect::run),
