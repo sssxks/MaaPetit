@@ -8,9 +8,9 @@ afterEach(() => {
 it('keeps unsupported preferences without starting a native background task for them', async () => {
   vi.stubEnv('VITE_MAAPETIT_NATIVE', '1');
   const native = await import('../src/types/exploration');
-  const saved = native.normalizeExplorationSettings({ AssistDialogue: false, AssistCooking: true });
-  expect(saved.AssistCooking).toBe(true);
-  expect(native.explorationFeatures.some(({ key }) => key === 'AssistCooking')).toBe(false);
+  const saved = native.normalizeExplorationSettings({ AssistDialogue: false, AssistHarvestStats: false, AssistRhythm: true });
+  expect(saved.AssistRhythm).toBe(true);
+  expect(native.explorationFeatures.some(({ key }) => key === 'AssistRhythm')).toBe(false);
   expect(native.hasAgentExploration(saved)).toBe(false);
   expect(native.hasAgentExploration({ ...saved, AssistPickup: true })).toBe(true);
 

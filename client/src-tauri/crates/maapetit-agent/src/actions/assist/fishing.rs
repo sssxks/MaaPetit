@@ -21,7 +21,7 @@ impl Rod {
         Some(Self::new(&image))
     }
 
-    fn new(image: &image::GrayImage) -> Self {
+    pub(super) fn new(image: &image::GrayImage) -> Self {
         Self(
             [1., 0.95, 0.90, 0.85]
                 .into_iter()
@@ -37,7 +37,7 @@ impl Rod {
         )
     }
 
-    fn matches(&self, bgr: &[u8], x0: usize, width: usize) -> bool {
+    pub(super) fn matches(&self, bgr: &[u8], x0: usize, width: usize) -> bool {
         for floor in [195, 225] {
             let patch = Binary::new(width, 114, |x, y| {
                 let offset = ((598 + y) * 1280 + x0 + x) * 3;
@@ -60,7 +60,7 @@ impl Rod {
     }
 }
 
-fn tab(frame: &Frame<'_>) -> bool {
+pub(super) fn tab(frame: &Frame<'_>) -> bool {
     frame
         .find_template("fishing/tool_tab.png", [1160, 535, 110, 95], 0.75)
         .is_some()

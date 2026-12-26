@@ -5,6 +5,7 @@ mod jump;
 mod pickup;
 mod regions;
 mod sprint;
+mod workshop;
 
 use maa_framework::{context::Context, custom::ActionArgs};
 use serde::Deserialize;
@@ -76,6 +77,8 @@ fn monitor(session: &input::Session<'_>) -> Result<(), &'static str> {
     let shore = enabled(context, "MaaPetit_Assist_AutoCatch");
     let bug = enabled(context, "MaaPetit_Assist_AutoBug");
     let pickup = enabled(context, "MaaPetit_Assist_Pickup");
+    let crafting = enabled(context, "MaaPetit_Assist_Crafting");
+    let cooking = enabled(context, "MaaPetit_Assist_Cooking");
     let footprints = enabled(context, "MaaPetit_Assist_Footprints");
     let encyclopedia = enabled(context, "MaaPetit_Assist_Encyclopedia");
     if ![
@@ -88,12 +91,17 @@ fn monitor(session: &input::Session<'_>) -> Result<(), &'static str> {
         pickup,
         footprints,
         encyclopedia,
+        cooking,
+        crafting,
     ]
     .contains(&true)
     {
         return Err("未开启支持的辅助功能。");
     }
     let mut dialogue = dialogue::Dialogue::new(context, talk)?;
+    let mut bench = (cooking || crafting)
+        .then(|| workshop::Workshop::new(cooking, crafting).ok_or("无法读取制作过场图标。"))
+        .transpose()?;
     let mut rewards = super::claim::Resident::new(footprints, encyclopedia);
     let prompts = (shore || bug)
         .then(|| catch::Prompts::load(shore, bug).ok_or("无法读取赶海或捕虫提示图标。"))
@@ -119,6 +127,9 @@ fn monitor(session: &input::Session<'_>) -> Result<(), &'static str> {
             walk = Walk::default();
             latch.observe(None);
             dialogue.reset();
+            if let Some(bench) = &mut bench {
+                bench.reset();
+            }
             if !session.wait(Duration::from_millis(300)) {
                 break;
             }
@@ -129,7 +140,20 @@ fn monitor(session: &input::Session<'_>) -> Result<(), &'static str> {
             return Err("常驻辅助需要 1280×720 的识别画面。");
         }
         // After an input, discard this frame before dispatching another assist.
-        if dialogue.tick(session, &frame)? || rewards.tick(session, &frame)? {
+        let talking = dialogue.tick(session, &frame)?;
+        if talking {
+            if let Some(bench) = &mut bench {
+                bench.reset();
+            }
+        }
+        if talking
+            || bench
+                .as_mut()
+                .map(|b| b.tick(session, &frame))
+                .transpose()?
+                .unwrap_or(false)
+            || rewards.tick(session, &frame)?
+        {
             latch.observe(None);
             walk = Walk::default();
             if !session.wait(Duration::from_millis(80)) {
