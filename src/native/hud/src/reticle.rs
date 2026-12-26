@@ -126,8 +126,18 @@ pub struct Detector {
     red: Vec<bool>,
 }
 
-fn hud(x: usize, y: usize) -> bool {
-    y < 90 || (y >= 633 && x < 192) || (y >= 515 && x >= 1150)
+const TOP: usize = 90;
+
+fn clear_hud<T: Copy + Default>(y: usize, line: &mut [T]) {
+    if y < TOP {
+        line.fill(T::default());
+    }
+    if y >= 633 {
+        line[..192].fill(T::default());
+    }
+    if y >= 515 {
+        line[1150..].fill(T::default());
+    }
 }
 
 fn point(x: f64, y: f64) -> usize {
@@ -221,11 +231,8 @@ impl Detector {
             let delta = u32::from(v - r.min(g).min(b));
             let value = u32::from(v);
             let s = (255 * delta + value / 2) / value.max(1);
-            self.red[i] = !hud(x, y)
-                && v == r
-                && v >= 150
-                && s >= 120
-                && 60 * u32::from(g.abs_diff(b)) <= 17 * delta;
+            self.red[i] =
+                v == r && v >= 150 && s >= 120 && 60 * u32::from(g.abs_diff(b)) <= 17 * delta;
             self.ring[i] = (f32::from(v) - 0.35 * s as f32).max(0.0);
             let white = (f32::from(v) - 0.45 * s as f32).max(0.0);
             let small = &mut self.small[y / 2 * HALF + x / 2];
@@ -235,6 +242,9 @@ impl Detector {
                 *small += white * 0.25;
             }
             self.scratch[i] = (white * 100.0).round() as u32;
+        }
+        for (y, line) in self.red.as_chunks_mut::<W>().0.iter_mut().enumerate() {
+            clear_hud(y, line);
         }
     }
 
@@ -250,31 +260,36 @@ impl Detector {
         self.extract(pixels);
         blur(&self.small, &mut self.blurred, 1, &self.gaussian);
         blur(&self.blurred, &mut self.small, HALF, &self.gaussian);
-        let neighbor = |i: usize, limit: usize| {
-            if i.is_multiple_of(2) {
-                (i / 2).saturating_sub(1)
+        let neighbor = |y: usize| {
+            if y.is_multiple_of(2) {
+                (y / 2).saturating_sub(1)
             } else {
-                (i / 2 + 1).min(limit - 1)
+                (y / 2 + 1).min(H / 2 - 1)
             }
         };
+        let rows = self.small.as_chunks::<HALF>().0;
+        let white = self.scratch.as_chunks::<W>().0;
         for (y, line) in self.highpass.as_chunks_mut::<W>().0.iter_mut().enumerate() {
-            let row = y / 2 * HALF;
-            let other = neighbor(y, H / 2) * HALF;
-            let small = &self.small;
-            let white = &self.scratch[y * W..(y + 1) * W];
-            for (x, v) in line.iter_mut().enumerate() {
-                let a = x / 2;
-                let b = neighbor(x, HALF);
-                let bg = (9.0 * small[row + a]
-                    + 3.0 * (small[row + b] + small[other + a])
-                    + small[other + b])
-                    / 16.0;
-                *v = if hud(x, y) {
-                    0
-                } else {
-                    (white[x] as f32 / 100.0 - bg) as u8
-                };
+            if y < TOP {
+                line.fill(0);
+                continue;
             }
+            let a = &rows[y / 2];
+            let b = &rows[neighbor(y)];
+            let white = &white[y];
+            let response = |x: usize, i: usize, j: usize| {
+                let bg = (9.0 * a[i] + 3.0 * (a[j] + b[i]) + b[j]) / 16.0;
+                (white[x] as f32 / 100.0 - bg) as u8
+            };
+            line[0] = response(0, 0, 0);
+            line[1] = response(1, 0, 1);
+            for i in 1..HALF - 1 {
+                line[i * 2] = response(i * 2, i, i - 1);
+                line[i * 2 + 1] = response(i * 2 + 1, i, i + 1);
+            }
+            line[W - 2] = response(W - 2, HALF - 1, HALF - 2);
+            line[W - 1] = response(W - 1, HALF - 1, HALF - 1);
+            clear_hud(y, line);
         }
     }
 
@@ -282,7 +297,7 @@ impl Detector {
         let hp = &self.highpass;
         let mut best = None;
         let mut score = 0.56;
-        for y in 90..H - 21 {
+        for y in TOP..H - 21 {
             // Only centers 7..=13 pixels to the right of a bright sample
             // can pass the left-edge test. Overlapping windows must still
             // visit each center exactly once and in the original tie order.

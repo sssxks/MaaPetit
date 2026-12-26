@@ -73,15 +73,7 @@ pub(super) fn extract(d: &mut Detector, pixels: &[[u8; 4]]) {
                 vst1q_u8(d.red.as_mut_ptr().add(i).cast(), red);
             }
             let line = &mut d.red[start..start + W];
-            if y < 90 {
-                line.fill(false);
-            }
-            if y >= 633 {
-                line[..192].fill(false);
-            }
-            if y >= 515 {
-                line[1150..].fill(false);
-            }
+            super::clear_hud(y, line);
         }
     }
 }
