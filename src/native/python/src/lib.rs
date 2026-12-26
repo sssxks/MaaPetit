@@ -3,6 +3,7 @@ mod desktop_cast;
 mod desktop_navigation;
 mod dishes;
 mod fishing;
+mod flick;
 mod grid;
 mod inference;
 mod placement;
@@ -74,6 +75,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("RED_RELEASE_S", petit_task::RELEASE_MS as f64 / 1000.)?;
     desktop_cast::register(m)?;
     dishes::register(m)?;
+    flick::register(m)?;
     m.add_class::<audio::KnockDetector>()?;
     m.add_class::<audio::KnockTimer>()?;
     m.add_class::<audio::AudioResampler>()?;
