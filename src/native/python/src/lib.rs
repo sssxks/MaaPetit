@@ -1,4 +1,5 @@
 mod audio;
+mod creature;
 mod desktop_cast;
 mod desktop_navigation;
 mod dishes;
@@ -101,6 +102,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     vision::register(m)?;
     plan::register(m)?;
     recast::register(m)?;
+    m.add_class::<creature::CreatureCatalog>()?;
     species::register(m)?;
     placement::register(m)?;
     m.add_function(wrap_pyfunction!(corner_indices, m)?)?;

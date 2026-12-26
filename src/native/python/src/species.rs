@@ -17,7 +17,7 @@ fn fish_catalog() -> Vec<CatalogRow> {
         .collect()
 }
 
-fn badge(label: Option<&str>) -> Option<FishRarity> {
+pub(super) fn badge(label: Option<&str>) -> Option<FishRarity> {
     let label = label?.trim();
     [FishRarity::Gold, FishRarity::Purple, FishRarity::Normal]
         .into_iter()
