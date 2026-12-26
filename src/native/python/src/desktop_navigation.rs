@@ -1,6 +1,4 @@
-use petit_game::pc::steering::{
-    self, Bend, Course, LandmarkMatch, Pace, Progress, StraightTicks, Turn, Water,
-};
+use petit_game::{Bend, Course, LandmarkMatch, Pace, Progress, StraightTicks, Turn, Water};
 use pyo3::prelude::*;
 
 #[pyfunction]
@@ -34,7 +32,7 @@ fn patrol_motion_stall(
     coast_ahead: bool,
     following_pier: bool,
 ) -> (u32, bool) {
-    steering::motion_stall(previous, motion, coast_ahead, following_pier)
+    petit_game::motion_stall(previous, motion, coast_ahead, following_pier)
 }
 
 #[pyfunction]

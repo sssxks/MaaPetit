@@ -1,4 +1,4 @@
-use petit_task::coastal::{Action, Cast, Observation};
+use petit_task::{Cast, CastAction, CastObservation};
 use std::{panic::catch_unwind, slice};
 
 /// # Safety
@@ -13,7 +13,6 @@ pub unsafe extern "C" fn maapetit_coastal_input_v1(
     out: *mut f32,
     capacity: u32,
 ) -> i32 {
-    use petit_hud::tensor;
     if data.is_null() || out.is_null() || len != 1280 * 720 * 4 {
         return -1;
     }
@@ -31,9 +30,9 @@ pub unsafe extern "C" fn maapetit_coastal_input_v1(
     };
     let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
         if full {
-            tensor::fish(frame, tensor)
+            petit_hud::fish_tensor(frame, tensor)
         } else {
-            tensor::bobber(frame, [cx, cy], tensor)
+            petit_hud::bobber_tensor(frame, [cx, cy], tensor)
         }
     }));
     if matches!(result, Ok(Some(()))) {
@@ -61,7 +60,7 @@ pub unsafe extern "C" fn maapetit_coastal_aligned_v1(
         // SAFETY: caller supplies count pairs, capped at model capacity.
         unsafe { slice::from_raw_parts(fish.cast::<[f64; 2]>(), count as usize) }
     };
-    i32::from(petit_hud::aim::aligned([rx, ry], fish))
+    i32::from(petit_hud::aligned([rx, ry], fish))
 }
 
 /// # Safety
@@ -88,7 +87,7 @@ pub unsafe extern "C" fn maapetit_coastal_drag_v1(
             slice::from_raw_parts(fish.cast::<[f64; 2]>(), count as usize),
         )
     };
-    if let Some(next) = petit_hud::aim::drag(*point, [rx, ry], fish) {
+    if let Some(next) = petit_hud::drag(*point, [rx, ry], fish) {
         *point = next;
         1
     } else {
@@ -117,7 +116,7 @@ pub unsafe extern "C" fn maapetit_coastal_view_v1(
         )
     };
     match catch_unwind(std::panic::AssertUnwindSafe(|| {
-        petit_hud::viewport::desktop_view(input, output)
+        petit_hud::desktop_view(input, output)
     })) {
         Ok(Some(())) => 0,
         _ => -1,
@@ -144,7 +143,7 @@ pub unsafe extern "C" fn maapetit_coastal_observe_v2(data: *const u8, len: u32) 
     }
     // SAFETY: exact fixed size checked above, validity guaranteed by caller.
     let bgra = unsafe { slice::from_raw_parts(data, len as usize) };
-    match catch_unwind(|| petit_hud::fishing::observe(bgra)) {
+    match catch_unwind(|| petit_hud::observe_fishing(bgra)) {
         Ok(Some(o)) => {
             i32::from(o.ready)
                 | (i32::from(o.bite) << 1)
@@ -174,7 +173,7 @@ pub unsafe extern "C" fn maapetit_cast_step_v1(
     if cast.is_null() || flags > 63 || held > 1 {
         return -1;
     }
-    let obs = Observation {
+    let obs = CastObservation {
         ready: flags & 1 != 0,
         line_out: false,
         bite: flags & 2 != 0,
@@ -185,19 +184,19 @@ pub unsafe extern "C" fn maapetit_cast_step_v1(
     };
     // SAFETY: the caller has exclusive access for the duration of step.
     match unsafe { &mut *cast }.step(now_ms, obs, held != 0, since_input_ms) {
-        Action::Aim => 0,
-        Action::Adjust => 1,
-        Action::Release => 2,
-        Action::Wait => 3,
-        Action::Hold => 4,
-        Action::Rest => 5,
-        Action::NotReady => 6,
-        Action::NoFish => 7,
-        Action::NoBite => 8,
-        Action::NoReel => 9,
-        Action::Finished => 10,
-        Action::Timeout => 11,
-        Action::Cancelled => 12,
+        CastAction::Aim => 0,
+        CastAction::Adjust => 1,
+        CastAction::Release => 2,
+        CastAction::Wait => 3,
+        CastAction::Hold => 4,
+        CastAction::Rest => 5,
+        CastAction::NotReady => 6,
+        CastAction::NoFish => 7,
+        CastAction::NoBite => 8,
+        CastAction::NoReel => 9,
+        CastAction::Finished => 10,
+        CastAction::Timeout => 11,
+        CastAction::Cancelled => 12,
     }
 }
 
@@ -217,6 +216,6 @@ pub unsafe extern "C" fn maapetit_cast_free_v1(cast: *mut Cast) {
 pub unsafe extern "C" fn maapetit_rod_button_v1(point: *mut i32) {
     if !point.is_null() {
         // SAFETY: caller provides aligned storage for a physical touch point.
-        unsafe { point.cast::<[i32; 2]>().write(petit_hud::aim::ROD_BUTTON) };
+        unsafe { point.cast::<[i32; 2]>().write(petit_hud::ROD_BUTTON) };
     }
 }

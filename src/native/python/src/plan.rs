@@ -40,7 +40,7 @@ type PythonPlan<'py> = (Vec<PyTarget>, Bound<'py, PyDict>, Vec<usize>);
 
 #[pyfunction]
 fn plan_flowers<'py>(py: Python<'py>, input: &[u8]) -> PyResult<PythonPlan<'py>> {
-    let plan = petit_task::flower::prepare(input).map_err(PlacementError::new_err)?;
+    let plan = petit_task::prepare_flowers(input).map_err(PlacementError::new_err)?;
     Ok((
         plan.targets.into_iter().map(PyTarget).collect(),
         plan.required.into_py_dict(py)?,
@@ -50,6 +50,6 @@ fn plan_flowers<'py>(py: Python<'py>, input: &[u8]) -> PyResult<PythonPlan<'py>>
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyTarget>()?;
-    m.add("MAX_PLACEMENT_SIDE", petit_task::flower::MAX_SIDE)?;
+    m.add("MAX_PLACEMENT_SIDE", petit_task::MAX_SIDE)?;
     m.add_function(wrap_pyfunction!(plan_flowers, m)?)
 }

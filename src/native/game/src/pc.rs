@@ -2,7 +2,7 @@
 pub mod steering;
 pub mod verification;
 
-use petit_task::patrol::TargetLock;
+use petit_task::TargetLock;
 
 #[derive(Default)]
 pub struct Sightings {

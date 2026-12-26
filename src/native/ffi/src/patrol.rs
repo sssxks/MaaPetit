@@ -1,4 +1,4 @@
-use petit_task::patrol::{Intent, Patrol, Shore};
+use petit_task::{Intent, Patrol, Shore};
 use std::slice;
 
 /// # Safety
@@ -10,7 +10,7 @@ pub unsafe extern "C" fn maapetit_shore_v1(mask: *const u8, len: u32, out: *mut 
     }
     // SAFETY: mask is readable for the validated length.
     let Some(coast) =
-        petit_hud::shore::measure(unsafe { slice::from_raw_parts(mask, len as usize) })
+        petit_hud::measure_shore(unsafe { slice::from_raw_parts(mask, len as usize) })
     else {
         return 0;
     };
@@ -86,7 +86,7 @@ pub unsafe extern "C" fn maapetit_patrol_free_v1(p: *mut Patrol) {
     }
 }
 
-use petit_hud::shore::{self, AREA, Tensor, VIEW_BYTES};
+use petit_hud::{AREA, Tensor, VIEW_BYTES};
 
 /// # Safety
 /// Supply disjoint readable BGRA bytes and writable aligned RGB floats.
@@ -106,7 +106,7 @@ pub unsafe extern "C" fn maapetit_coast_input_v1(
         return -1;
     }
     // SAFETY: exact element counts and alignment checked above, caller owns disjoint buffers.
-    unsafe { shore::preprocess(&*bgra.cast(), &mut *out.cast::<Tensor>()) };
+    unsafe { petit_hud::preprocess_shore(&*bgra.cast(), &mut *out.cast::<Tensor>()) };
     0
 }
 
@@ -128,6 +128,6 @@ pub unsafe extern "C" fn maapetit_coast_mask_v1(
         return -1;
     }
     // SAFETY: exact element counts and alignment checked above, caller owns disjoint buffers.
-    unsafe { shore::mask(&*logits.cast::<Tensor>(), &mut *mask.cast()) };
+    unsafe { petit_hud::shore_mask(&*logits.cast::<Tensor>(), &mut *mask.cast()) };
     0
 }

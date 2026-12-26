@@ -1,7 +1,4 @@
-use petit_hud::{
-    detection::{self, FishOutput, Label},
-    reticle::State,
-};
+use petit_hud::{FishOutput, Label, ReticleState};
 use std::{panic::catch_unwind, slice};
 
 /// Returns the required row count, or -1 on error. Short buffers are untouched.
@@ -24,7 +21,7 @@ pub unsafe extern "C" fn maapetit_fish_boxes_v1(
     }
     // SAFETY: checked model length and caller-provided readable storage.
     let output = unsafe { &*input.cast::<FishOutput>() };
-    let Ok(boxes) = catch_unwind(|| detection::fish(output)) else {
+    let Ok(boxes) = catch_unwind(|| petit_hud::detect_fish(output)) else {
         return -1;
     };
     if !boxes.is_empty() && boxes.len() <= capacity as usize {
@@ -43,10 +40,10 @@ pub unsafe extern "C" fn maapetit_fish_boxes_v1(
 #[unsafe(no_mangle)]
 pub extern "C" fn maapetit_reticle_decide_v1(state: i32, label: i32, confidence: f64) -> i32 {
     let state = match state {
-        0 => State::Unknown,
-        1 => State::Miss,
-        2 => State::Hit,
-        3 => State::Red,
+        0 => ReticleState::Unknown,
+        1 => ReticleState::Miss,
+        2 => ReticleState::Hit,
+        3 => ReticleState::Red,
         _ => return -1,
     };
     let label = match label {
@@ -56,12 +53,12 @@ pub extern "C" fn maapetit_reticle_decide_v1(state: i32, label: i32, confidence:
         3 => Label::Red,
         _ => return -1,
     };
-    match detection::reticle(state, label, confidence) {
+    match petit_hud::classify_reticle(state, label, confidence) {
         None => 0,
-        Some(State::Miss) => 1,
-        Some(State::Hit) => 2,
-        Some(State::Red) => 3,
-        Some(State::Unknown) => -1,
+        Some(ReticleState::Miss) => 1,
+        Some(ReticleState::Hit) => 2,
+        Some(ReticleState::Red) => 3,
+        Some(ReticleState::Unknown) => -1,
     }
 }
 

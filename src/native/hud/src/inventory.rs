@@ -1,8 +1,5 @@
 //! Full inventory cards at the foot of a normalized construction frame.
-use petit_flower::{
-    mask::{Bounds, components},
-    vision::Frame,
-};
+use petit_flower::{Bounds, Frame, components};
 
 pub const DOCK_TOP: usize = 594;
 const HEIGHT: usize = 720 - DOCK_TOP;

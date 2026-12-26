@@ -1,5 +1,5 @@
 use super::{PlacementError, plan::PyTarget};
-use petit_flower::placement::{self, Drag, Observation, Outcome, PREVIEW_RETRIES, Stack, Tile};
+use petit_flower::{Drag, Observation, Outcome, PREVIEW_RETRIES, Stack, Tile};
 use pyo3::prelude::*;
 use std::num::NonZeroU32;
 
@@ -16,7 +16,7 @@ fn place_flower(
 ) -> PyResult<bool> {
     let target = &target.0;
     let mut tile = Tile::Unchanged;
-    let result = placement::place::<PyErr>(
+    let result = petit_flower::place::<PyErr>(
         before,
         |retry| {
             let (blocked, released): (Option<bool>, bool) = drag.call1((retry,))?.extract()?;

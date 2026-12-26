@@ -1,7 +1,4 @@
-use petit_flower::{
-    grid::Grid,
-    vision::{self, Frame, Occlusion},
-};
+use petit_flower::{Frame, Grid, Occlusion};
 use std::{panic::catch_unwind, slice};
 
 #[derive(Clone, Copy)]
@@ -103,7 +100,7 @@ fn preview(image: &View<'_>, p: Probe) -> Option<Point> {
         name: p.flags & 8 != 0,
         near_header: p.flags & 16 != 0,
     };
-    let (x, y) = vision::preview_center(image, (p.x, p.y), grid, p.flags & 1 != 0, hud)?;
+    let (x, y) = petit_flower::preview_center(image, (p.x, p.y), grid, p.flags & 1 != 0, hud)?;
     Some(Point { x, y })
 }
 
@@ -160,7 +157,7 @@ pub unsafe extern "C" fn maapetit_flower_changed_v1(
     if a.size() != b.size() {
         return -1;
     }
-    catch_unwind(|| i32::from(vision::drop_visible(&a, &b, (x, y)))).unwrap_or(-1)
+    catch_unwind(|| i32::from(petit_flower::drop_visible(&a, &b, (x, y)))).unwrap_or(-1)
 }
 
 #[repr(C)]
@@ -179,8 +176,8 @@ pub struct Stack {
 }
 
 struct Reader {
-    icons: petit_flower::cards::Atlas,
-    digits: petit_flower::digits::Digits,
+    icons: petit_flower::Atlas,
+    digits: petit_flower::Digits,
 }
 
 impl Reader {
@@ -205,8 +202,8 @@ impl Reader {
             )
         };
         Some(Self {
-            icons: petit_flower::cards::Atlas::new(icons).ok()?,
-            digits: petit_flower::digits::Digits::new(digits, labels).ok()?,
+            icons: petit_flower::Atlas::new(icons).ok()?,
+            digits: petit_flower::Digits::new(digits, labels).ok()?,
         })
     }
 
@@ -234,7 +231,6 @@ pub unsafe extern "C" fn maapetit_flower_scan_v1(
     out: *mut Stack,
     capacity: u32,
 ) -> i32 {
-    use petit_hud::inventory;
     if atlas.is_null()
         || frame.is_null()
         || (out.is_null() && capacity != 0)
@@ -249,12 +245,12 @@ pub unsafe extern "C" fn maapetit_flower_scan_v1(
         if image.size() != (1280, 720) {
             return None;
         }
-        let boxes = inventory::boxes(&image, sx, sy, false);
+        let boxes = petit_hud::inventory_boxes(&image, sx, sy, false);
         let n = i32::try_from(boxes.len()).ok()?;
         if n > 0 && boxes.len() <= capacity as usize {
             let stacks = boxes
                 .into_iter()
-                .map(|b| Some(reader.read(&inventory::card(&image, b)?)))
+                .map(|b| Some(reader.read(&petit_hud::card(&image, b)?)))
                 .collect::<Option<Vec<_>>>()?;
             // SAFETY: the separate caller output fits all n initialized stacks.
             unsafe { out.copy_from_nonoverlapping(stacks.as_ptr(), stacks.len()) }

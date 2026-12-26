@@ -1,9 +1,6 @@
 //! Game-specific coordinates and timing for the touch layout.
-use petit_hud::navigation::{self, Gesture, Terrain};
-use petit_task::{
-    coastal_run::{Command, Gear, Run, Scan},
-    patrol::Shore,
-};
+use petit_hud::{Gesture, Terrain};
+use petit_task::{Command, Gear, Run, Scan, Shore};
 
 pub struct Session {
     pub task: Run,
@@ -35,7 +32,7 @@ impl Session {
         {
             // Valid until renewed. An independent host timer cancels a
             // stalled capture or inference, even if no more frames arrive.
-            let g = navigation::walk(dir, false);
+            let g = petit_hud::walk(dir, false);
             return Input::Move {
                 from: g.from,
                 to: g.to,
@@ -58,17 +55,17 @@ impl Session {
         let baseline = self.walking_since;
         let sample = baseline.is_none_or(|t| !self.continuous || now.saturating_sub(t) >= 900);
         let stalled = sample && self.terrain.stalled(pixels, baseline.is_some());
-        let shore = petit_hud::shore::measure(mask).map(|s| Shore {
+        let shore = petit_hud::measure_shore(mask).map(|s| Shore {
             normal: s.normal,
             distance: s.distance,
             pier_offset: s.pier_offset,
         });
         let target = self
             .task
-            .select_target(petit_hud::targets::reachable(mask, fish));
+            .select_target(petit_hud::reachable_fish(mask, fish));
         let gear = if !ready {
             Gear::Unavailable
-        } else if petit_hud::fishing::exhausted(pixels) {
+        } else if petit_hud::exhausted(pixels) {
             Gear::Exhausted
         } else {
             Gear::Ready
@@ -111,14 +108,14 @@ pub enum Input {
 pub fn input(command: Command) -> Input {
     match command {
         Command::Settle => Input::Delay(360),
-        Command::Walk(dir, short) => Input::Swipe(navigation::walk(dir, short)),
-        Command::Turn(angle) => Input::Swipe(navigation::turn(angle)),
-        Command::Face(target) => Input::Swipe(navigation::face(target)),
+        Command::Walk(dir, short) => Input::Swipe(petit_hud::walk(dir, short)),
+        Command::Turn(angle) => Input::Swipe(petit_hud::turn(angle)),
+        Command::Face(target) => Input::Swipe(petit_hud::face(target)),
         Command::Aim => Input::Aim(1150),
         Command::Adjust => Input::Adjust(470),
-        Command::Eat => Input::Swipe(navigation::eat()),
+        Command::Eat => Input::Swipe(petit_hud::eat()),
         Command::Retract => {
-            let rod = petit_hud::aim::ROD_BUTTON;
+            let rod = petit_hud::ROD_BUTTON;
             Input::Swipe(Gesture {
                 from: rod,
                 to: rod,
@@ -138,7 +135,7 @@ pub fn input(command: Command) -> Input {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use petit_task::coastal_run::Mode;
+    use petit_task::Mode;
 
     #[test]
     fn movement_samples_span_time_and_first_sighting_brakes_before_aim() {

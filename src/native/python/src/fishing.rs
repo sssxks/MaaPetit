@@ -1,9 +1,8 @@
-use petit_hud::fishing;
-use petit_task::coastal::{Action, Cast, Observation};
+use petit_task::{Cast, CastAction, CastObservation};
 use pyo3::{exceptions::PyValueError, prelude::*};
 
 #[pyclass]
-pub struct TargetLock(petit_game::pc::Sightings);
+pub struct TargetLock(petit_game::Sightings);
 
 #[pymethods]
 impl TargetLock {
@@ -18,7 +17,7 @@ impl TargetLock {
     }
 
     fn track(&mut self, points: Vec<[f32; 3]>) -> Option<(usize, &'static str)> {
-        use petit_game::pc::Approach;
+        use petit_game::Approach;
         let (index, approach) = self.0.track(&points)?;
         Some((
             index,
@@ -37,13 +36,13 @@ impl TargetLock {
 }
 
 #[pyclass(frozen)]
-pub struct FishingHud(fishing::Observation);
+pub struct FishingHud(petit_hud::FishingObservation);
 
 #[pymethods]
 impl FishingHud {
     #[new]
     fn new(bgra: &[u8]) -> PyResult<Self> {
-        fishing::observe(bgra)
+        petit_hud::observe_fishing(bgra)
             .map(Self)
             .ok_or_else(|| PyValueError::new_err("expected a packed 1280x576 BGRA frame"))
     }
@@ -76,12 +75,12 @@ pub struct FishingCast(Cast);
 impl FishingCast {
     #[staticmethod]
     fn aligned(ring: [f64; 2], fish: Vec<[f64; 2]>) -> bool {
-        petit_hud::aim::aligned(ring, &fish)
+        petit_hud::aligned(ring, &fish)
     }
 
     #[staticmethod]
     fn drag(point: [i32; 2], ring: [f64; 2], fish: Vec<[f64; 2]>) -> Option<(i32, i32)> {
-        petit_hud::aim::drag(point, ring, &fish).map(Into::into)
+        petit_hud::drag(point, ring, &fish).map(Into::into)
     }
 
     #[new]
@@ -99,7 +98,7 @@ impl FishingCast {
         fish: bool,
         hit: bool,
     ) -> &'static str {
-        let obs = Observation {
+        let obs = CastObservation {
             ready: hud.0.ready,
             line_out: hud.0.line_out,
             bite: hud.0.bite,
@@ -109,25 +108,25 @@ impl FishingCast {
             hit,
         };
         match self.0.step(now_ms, obs, held, since_input_ms) {
-            Action::Aim => "aim",
-            Action::Adjust => "adjust",
-            Action::Release => "release",
-            Action::Wait => "wait",
-            Action::Hold => "hold",
-            Action::Rest => "rest",
-            Action::NotReady => "not_ready",
-            Action::NoFish => "no_fish",
-            Action::NoBite => "no_bite",
-            Action::Cancelled => "cancelled",
-            Action::NoReel => "no_reel",
-            Action::Finished => "finished",
-            Action::Timeout => "timeout",
+            CastAction::Aim => "aim",
+            CastAction::Adjust => "adjust",
+            CastAction::Release => "release",
+            CastAction::Wait => "wait",
+            CastAction::Hold => "hold",
+            CastAction::Rest => "rest",
+            CastAction::NotReady => "not_ready",
+            CastAction::NoFish => "no_fish",
+            CastAction::NoBite => "no_bite",
+            CastAction::Cancelled => "cancelled",
+            CastAction::NoReel => "no_reel",
+            CastAction::Finished => "finished",
+            CastAction::Timeout => "timeout",
         }
     }
 }
 
 #[pyclass]
-pub struct FishingReel(petit_task::fishing::Reel);
+pub struct FishingReel(petit_task::Reel);
 
 #[pymethods]
 impl FishingReel {
@@ -167,7 +166,7 @@ impl FishingReel {
         pulse: f64,
         heartbeat: Option<f64>,
     ) -> &'static str {
-        use petit_task::fishing::Pull;
+        use petit_task::Pull;
         match self
             .0
             .tension_mut()
@@ -182,13 +181,13 @@ impl FishingReel {
 }
 
 #[pyclass]
-pub struct BiteWait(petit_task::fishing::BiteWait);
+pub struct BiteWait(petit_task::BiteWait);
 
 #[pymethods]
 impl BiteWait {
     #[new]
     fn new(timeout_s: f64) -> Self {
-        Self(petit_task::fishing::BiteWait::new(timeout_s))
+        Self(petit_task::BiteWait::new(timeout_s))
     }
 
     #[getter]
@@ -205,7 +204,7 @@ impl BiteWait {
     }
 
     fn step(&mut self, elapsed_s: f64, bite: bool, idle: bool) -> &'static str {
-        use petit_task::fishing::BiteAction;
+        use petit_task::BiteAction;
         match self.0.step(elapsed_s, bite, idle) {
             BiteAction::Wait => "wait",
             BiteAction::Hook => "hook",

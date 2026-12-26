@@ -1,4 +1,4 @@
-use petit_hud::catch::{self, Reader};
+use petit_hud::CatchReader;
 use std::{
     ffi::c_char,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -15,7 +15,7 @@ pub unsafe extern "C" fn maapetit_catch_new_v1(
     names_len: u32,
     keys: *const u8,
     keys_len: u32,
-) -> *mut Reader {
+) -> *mut CatchReader {
     if names.is_null() || keys.is_null() || names_len.max(keys_len) as usize > isize::MAX as usize {
         return ptr::null_mut();
     }
@@ -27,7 +27,7 @@ pub unsafe extern "C" fn maapetit_catch_new_v1(
         )
     };
     catch_unwind(|| {
-        let reader = Reader::new(str::from_utf8(names).ok()?, str::from_utf8(keys).ok()?)?;
+        let reader = CatchReader::new(str::from_utf8(names).ok()?, str::from_utf8(keys).ok()?)?;
         Some(Box::into_raw(Box::new(reader)))
     })
     .ok()
@@ -46,12 +46,12 @@ pub unsafe extern "C" fn maapetit_catch_bounds_v1(
     count: u32,
     out: *mut i32,
 ) -> i32 {
-    if band.is_null() || count as usize != catch::BAND_LEN || out.is_null() {
+    if band.is_null() || count as usize != petit_hud::BAND_LEN || out.is_null() {
         return -1;
     }
     // SAFETY: caller guarantees a readable band of the checked length.
-    let pixels = unsafe { slice::from_raw_parts(band, catch::BAND_LEN) };
-    match catch_unwind(|| catch::bounds(pixels)) {
+    let pixels = unsafe { slice::from_raw_parts(band, petit_hud::BAND_LEN) };
+    match catch_unwind(|| petit_hud::catch_bounds(pixels)) {
         Ok(Some(rect)) => {
             // SAFETY: out points to four writable coordinates.
             unsafe { out.cast::<[i32; 4]>().write(rect) };
@@ -67,7 +67,7 @@ pub unsafe extern "C" fn maapetit_catch_bounds_v1(
 /// # Safety
 /// Pass an exclusive live reader from maapetit_catch_new_v1.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn maapetit_catch_reset_v1(reader: *mut Reader) {
+pub unsafe extern "C" fn maapetit_catch_reset_v1(reader: *mut CatchReader) {
     // SAFETY: exclusive access is required for the duration of this call.
     if let Some(reader) = unsafe { reader.as_mut() } {
         reader.reset();
@@ -82,7 +82,7 @@ pub unsafe extern "C" fn maapetit_catch_reset_v1(reader: *mut Reader) {
 /// native-endian floats. No score pointer is retained.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn maapetit_catch_vote_v1(
-    reader: *mut Reader,
+    reader: *mut CatchReader,
     scores: *const f32,
     count: u32,
     classes: u32,
@@ -116,17 +116,17 @@ pub unsafe extern "C" fn maapetit_catch_vote_v1(
 /// # Safety
 /// Pass a live reader with no concurrent mutation.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn maapetit_catch_result_v1(reader: *const Reader) -> *const c_char {
+pub unsafe extern "C" fn maapetit_catch_result_v1(reader: *const CatchReader) -> *const c_char {
     // SAFETY: caller keeps the reader alive and immutable during this call.
     unsafe { reader.as_ref() }
-        .and_then(Reader::result)
+        .and_then(CatchReader::result)
         .map_or(ptr::null(), |name| name.as_ptr())
 }
 
 /// # Safety
 /// Pass null or transfer sole ownership of a live reader exactly once.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn maapetit_catch_free_v1(reader: *mut Reader) {
+pub unsafe extern "C" fn maapetit_catch_free_v1(reader: *mut CatchReader) {
     if !reader.is_null() {
         // SAFETY: caller transfers the unique allocation from new.
         drop(unsafe { Box::from_raw(reader) });

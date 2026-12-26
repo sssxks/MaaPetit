@@ -1,9 +1,18 @@
 //! Task payloads shared by the desktop agent and native clients.
-pub mod coastal;
-pub mod coastal_run;
-pub mod fishing;
-pub mod flower;
-pub mod patrol;
-pub mod placement;
-pub mod recast;
-pub mod target;
+mod coastal;
+mod coastal_run;
+mod fishing;
+mod flower;
+mod patrol;
+mod placement;
+mod recast;
+mod target;
+
+pub use coastal::{Action as CastAction, Cast, Observation as CastObservation};
+pub use coastal_run::{Command, End, Gear, Mode, PatrolLimits, Report, Request, Run, Scan};
+pub use fishing::{BiteAction, BiteWait, PULSE_MS, Pull, RELEASE_MS, Reel, ReelAction, Tension};
+pub use flower::{MAX_SIDE, Plan, prepare as prepare_flowers, stock as flower_stock};
+pub use patrol::{Intent, Patrol, Shore, TargetLock};
+pub use placement::next as next_placement;
+pub use recast::{Nearest, RouteRecast};
+pub use target::{Action as TargetAction, Outcome as TargetOutcome, Reporting, Target};

@@ -1,21 +1,21 @@
-use petit_game::pc::verification::{Escape, Verify};
-use petit_task::target::{Action, Outcome, Reporting, Target};
+use petit_game::{Escape, Verify};
+use petit_task::{Reporting, Target, TargetAction, TargetOutcome};
 use pyo3::{exceptions::PyValueError, prelude::*};
 
-fn action(value: Result<Action, &'static str>) -> PyResult<&'static str> {
+fn action(value: Result<TargetAction, &'static str>) -> PyResult<&'static str> {
     Ok(match value.map_err(PyValueError::new_err)? {
-        Action::Aim => "aim",
-        Action::Reel => "reel",
-        Action::Eat => "eat",
-        Action::Refresh => "refresh",
-        Action::Record => "record",
-        Action::Adapt => "adapt",
-        Action::Search => "search",
-        Action::SaveLoss => "save_loss",
-        Action::Lost => "lost",
-        Action::Done => "done",
-        Action::Stop => "stop",
-        Action::Deadline => "deadline",
+        TargetAction::Aim => "aim",
+        TargetAction::Reel => "reel",
+        TargetAction::Eat => "eat",
+        TargetAction::Refresh => "refresh",
+        TargetAction::Record => "record",
+        TargetAction::Adapt => "adapt",
+        TargetAction::Search => "search",
+        TargetAction::SaveLoss => "save_loss",
+        TargetAction::Lost => "lost",
+        TargetAction::Done => "done",
+        TargetAction::Stop => "stop",
+        TargetAction::Deadline => "deadline",
     })
 }
 
@@ -46,13 +46,13 @@ impl FishingTarget {
 
     fn aim(&mut self, status: &str, stopped: bool, reason: Option<&str>) -> PyResult<&'static str> {
         let outcome = match status {
-            "stopped" => Outcome::Stopped,
+            "stopped" => TargetOutcome::Stopped,
             "cancelled" if matches!(reason, Some("duration_reached" | "no_catch_reached")) => {
-                Outcome::Deadline
+                TargetOutcome::Deadline
             }
-            "cancelled" => Outcome::Cancelled,
-            "stamina" => Outcome::Stamina,
-            "hit_cast" | "fallback_cast" => Outcome::Released,
+            "cancelled" => TargetOutcome::Cancelled,
+            "stamina" => TargetOutcome::Stamina,
+            "hit_cast" | "fallback_cast" => TargetOutcome::Released,
             _ => return Err(PyValueError::new_err("invalid aim status")),
         };
         action(self.0.observe(outcome, stopped))
@@ -62,12 +62,12 @@ impl FishingTarget {
     fn reel(&mut self, status: &str, stopped: bool, has_frame: bool) -> PyResult<&'static str> {
         action(self.0.observe(
             match status {
-                "stopped" => Outcome::Stopped,
-                "caught" => Outcome::Caught { stopped },
-                "loss" => Outcome::Loss { has_frame },
-                "stamina" => Outcome::Stamina,
-                "deadline" => Outcome::Deadline,
-                "network" => Outcome::Network,
+                "stopped" => TargetOutcome::Stopped,
+                "caught" => TargetOutcome::Caught { stopped },
+                "loss" => TargetOutcome::Loss { has_frame },
+                "stamina" => TargetOutcome::Stamina,
+                "deadline" => TargetOutcome::Deadline,
+                "network" => TargetOutcome::Network,
                 _ => return Err(PyValueError::new_err("invalid reel status")),
             },
             false,

@@ -1,12 +1,12 @@
 //! Placement in the normalized 1280 × 720 construction view.
 //! No host OS or input backend is required to replay a calibration.
 
-use petit_flower::grid::{Grid, Point, Shape, Visibility};
+use petit_flower::{Grid, Point, Shape, Visibility};
 
 pub const BOTTOM_SHADE_Y: i32 = 600;
 
-pub fn occlusion(expected: Point, center: Point) -> petit_flower::vision::Occlusion {
-    petit_flower::vision::Occlusion {
+pub fn occlusion(expected: Point, center: Point) -> petit_flower::Occlusion {
+    petit_flower::Occlusion {
         shaded: expected.1 >= BOTTOM_SHADE_Y,
         near_header: expected.1 < 100,
         meter: over_load_meter(center),

@@ -1,7 +1,6 @@
 use petit_flower::{
-    INVALID_LAYOUT, INVALID_TERRAIN, Target,
-    inventory::{self, Inventory},
-    plan::{self, Checkpoint, INVALID_CONFIRMED, INVALID_PENDING, INVALID_RESERVE},
+    Checkpoint, INVALID_CONFIRMED, INVALID_LAYOUT, INVALID_PENDING, INVALID_RESERVE,
+    INVALID_TERRAIN, Inventory, Target,
 };
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -140,11 +139,11 @@ pub fn prepare(input: &[u8]) -> Result<Plan, String> {
     let mut confirmed = vec![];
     if track && !restart {
         let saved = checkpoint(params, &request["saved"])?;
-        let progress = plan::recover(targets, cols, saved, resume)?;
+        let progress = petit_flower::recover(targets, cols, saved, resume)?;
         confirmed = progress.confirmed;
         targets = progress.remaining;
     }
-    let required: Vec<_> = plan::requirements(&targets, &reserve)?
+    let required: Vec<_> = petit_flower::requirements(&targets, &reserve)?
         .into_iter()
         .map(|(name, n)| (name.to_owned(), n))
         .collect();
@@ -158,7 +157,7 @@ pub fn prepare(input: &[u8]) -> Result<Plan, String> {
         Some(value) => {
             let page: Vec<(String, Option<u32>)> =
                 serde_json::from_value(value.take()).map_err(|_| "花卡数据无效。")?;
-            inventory::select(required.iter().map(|(name, _)| name.as_str()), &page)
+            petit_flower::select(required.iter().map(|(name, _)| name.as_str()), &page)
         }
     };
     Ok(Plan {

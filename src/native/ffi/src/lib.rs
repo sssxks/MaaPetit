@@ -5,13 +5,18 @@ mod patrol;
 mod reticle;
 mod run;
 mod touch;
-pub mod vision;
+mod vision;
+
+pub use vision::{
+    FlowerAtlas, Image, Point, Probe, Stack, maapetit_flower_changed_v1,
+    maapetit_flower_preview_v1, maapetit_flower_read_v1, maapetit_flower_scan_v1,
+};
 
 use serde_json::{Value, json};
 use std::{panic::catch_unwind, ptr, slice};
 
 fn flower_plan(request: &[u8]) -> Value {
-    match petit_task::flower::prepare(request) {
+    match petit_task::prepare_flowers(request) {
         Ok(plan) => {
             let targets: Vec<_> = plan
                 .targets
@@ -63,7 +68,7 @@ pub unsafe extern "C" fn maapetit_flower_step_v1(
     // SAFETY: both buffers satisfy the shared ABI contract above.
     unsafe {
         respond(input, len, output, capacity, |request| {
-            petit_task::placement::next(request).unwrap_or_else(|error| json!({"error":error}))
+            petit_task::next_placement(request).unwrap_or_else(|error| json!({"error":error}))
         })
     }
 }
@@ -101,7 +106,7 @@ pub unsafe extern "C" fn maapetit_flower_stock_v1(
     // SAFETY: both buffers satisfy the shared ABI contract above.
     unsafe {
         respond(input, len, output, capacity, |request| {
-            petit_task::flower::stock(request).unwrap_or_else(|error| json!({"error":error}))
+            petit_task::flower_stock(request).unwrap_or_else(|error| json!({"error":error}))
         })
     }
 }

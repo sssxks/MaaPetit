@@ -1,4 +1,4 @@
-use petit_hud::reticle::{Detector, State};
+use petit_hud::{ReticleDetector, ReticleState};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     ptr, slice,
@@ -11,7 +11,7 @@ pub unsafe extern "C" fn maapetit_reticle_new_v1(
     miss: *const u8,
     hit: *const u8,
     len: u32,
-) -> *mut Detector {
+) -> *mut ReticleDetector {
     if miss.is_null() || hit.is_null() || len != 30 * 36 {
         return ptr::null_mut();
     }
@@ -22,7 +22,7 @@ pub unsafe extern "C" fn maapetit_reticle_new_v1(
             slice::from_raw_parts(hit, len as usize),
         )
     };
-    match catch_unwind(|| Detector::new(miss, hit)) {
+    match catch_unwind(|| ReticleDetector::new(miss, hit)) {
         Ok(Some(detector)) => Box::into_raw(Box::new(detector)),
         _ => ptr::null_mut(),
     }
@@ -33,7 +33,7 @@ pub unsafe extern "C" fn maapetit_reticle_new_v1(
 /// and capacity writable groups of four doubles in non-overlapping buffers.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn maapetit_reticle_candidates_v1(
-    detector: *mut Detector,
+    detector: *mut ReticleDetector,
     bgra: *const u8,
     len: u32,
     out: *mut f64,
@@ -56,10 +56,10 @@ pub unsafe extern "C" fn maapetit_reticle_candidates_v1(
         let dst = unsafe { slice::from_raw_parts_mut(out.cast::<[f64; 4]>(), found.len()) };
         for (slot, item) in dst.iter_mut().zip(&found) {
             let state = match item.state {
-                State::Unknown => 0.,
-                State::Miss => 1.,
-                State::Hit => 2.,
-                State::Red => 3.,
+                ReticleState::Unknown => 0.,
+                ReticleState::Miss => 1.,
+                ReticleState::Hit => 2.,
+                ReticleState::Red => 3.,
             };
             *slot = [item.cx as f64, item.cy as f64, item.score, state];
         }
@@ -70,7 +70,7 @@ pub unsafe extern "C" fn maapetit_reticle_candidates_v1(
 /// # Safety
 /// Pass null or an exclusively owned handle from maapetit_reticle_new_v1 once.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn maapetit_reticle_free_v1(detector: *mut Detector) {
+pub unsafe extern "C" fn maapetit_reticle_free_v1(detector: *mut ReticleDetector) {
     if !detector.is_null() {
         // SAFETY: sole ownership transfers back from the caller.
         drop(unsafe { Box::from_raw(detector) });

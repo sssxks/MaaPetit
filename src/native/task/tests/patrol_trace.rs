@@ -1,11 +1,7 @@
 //! Civi 3 field trace from the Java-hosted three-cast patrol. Only input
 //! transitions were logged. Elapsed rod times restart after the facing swipe,
 //! and the last input timestamp is approximated by its dispatch time.
-use petit_task::{
-    coastal::Observation,
-    coastal_run::{Command::*, End, Gear, Mode, Request, Run, Scan},
-    patrol::Shore,
-};
+use petit_task::{CastObservation, Command::*, End, Gear, Mode, Request, Run, Scan, Shore};
 
 #[test]
 fn three_cast_shoreline_with_two_tension_releases() {
@@ -42,7 +38,7 @@ fn three_cast_shoreline_with_two_tension_releases() {
     macro_rules! rod {
         ($t:expr,$flags:expr,$action:expr) => {{
             let f = $flags;
-            let obs = Observation {
+            let obs = CastObservation {
                 ready: f & 1 != 0,
                 line_out: false,
                 bite: f & 2 != 0,

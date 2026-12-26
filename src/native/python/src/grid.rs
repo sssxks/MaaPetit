@@ -1,6 +1,6 @@
 use super::PlacementError;
-use petit_flower::grid::{Grid, Point, Shape, Vector};
-use petit_hud::flower::{self, DRAG_BOTTOM, DRAG_TOP, DragArea};
+use petit_flower::{Grid, Point, Shape, Vector};
+use petit_hud::{DRAG_BOTTOM, DRAG_TOP, DragArea};
 use pyo3::prelude::*;
 
 #[pyclass(name = "Grid", module = "maapetit._native", frozen, eq)]
@@ -48,12 +48,12 @@ impl PyGrid {
 
 #[pyfunction]
 fn over_load_meter(point: Point) -> bool {
-    flower::over_load_meter(point)
+    petit_hud::over_load_meter(point)
 }
 
 #[pyfunction]
 fn clear_of_controls(point: Point, pitch: f64) -> bool {
-    flower::clear_of_controls(point, pitch)
+    petit_hud::clear_of_controls(point, pitch)
 }
 
 #[pyfunction]
@@ -63,7 +63,7 @@ fn same_tile(center: Point, point: Point, grid: &PyGrid) -> bool {
 
 #[pyfunction]
 fn reachable(center: Point, pointer: Point, grid: &PyGrid) -> bool {
-    flower::reachable(center, pointer, grid.0)
+    petit_hud::can_reach_tile(center, pointer, grid.0)
 }
 
 #[pyfunction(signature=(point, drag_top=DRAG_TOP, drag_bottom=DRAG_BOTTOM))]
@@ -102,13 +102,13 @@ fn layout_points(
 
 #[pyfunction]
 fn flower_drag_limits(size: Point, fullscreen: bool) -> (i32, i32, i32) {
-    let (side, area) = flower::drag_limits(size, fullscreen);
+    let (side, area) = petit_hud::drag_limits(size, fullscreen);
     (side, area.top, area.bottom)
 }
 
 #[pyfunction]
 fn flower_pickup(center: Point, size: Point, side: i32, bottom: i32) -> PyResult<[Point; 3]> {
-    flower::pickup(center, size, side, bottom).map_err(PlacementError::new_err)
+    petit_hud::pickup(center, size, side, bottom).map_err(PlacementError::new_err)
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -117,8 +117,8 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyGrid>()?;
     m.add("DRAG_TOP", DRAG_TOP)?;
     m.add("DRAG_BOTTOM", DRAG_BOTTOM)?;
-    m.add("DRAG_SIDE", flower::DRAG_SIDE)?;
-    m.add("HEADER_BOTTOM", flower::HEADER_BOTTOM)?;
+    m.add("DRAG_SIDE", petit_hud::DRAG_SIDE)?;
+    m.add("HEADER_BOTTOM", petit_hud::HEADER_BOTTOM)?;
     m.add_function(wrap_pyfunction!(over_load_meter, m)?)?;
     m.add_function(wrap_pyfunction!(clear_of_controls, m)?)?;
     m.add_function(wrap_pyfunction!(same_tile, m)?)?;

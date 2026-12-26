@@ -1,12 +1,33 @@
-pub mod aim;
-pub mod catch;
-pub mod detection;
-pub mod fishing;
-pub mod flower;
-pub mod inventory;
-pub mod navigation;
-pub mod reticle;
-pub mod shore;
-pub mod targets;
-pub mod tensor;
-pub mod viewport;
+mod aim;
+mod catch;
+mod detection;
+mod fishing;
+mod flower;
+mod inventory;
+mod navigation;
+mod reticle;
+mod shore;
+mod targets;
+mod tensor;
+mod viewport;
+
+pub use aim::{Center, ROD_BUTTON, aligned, drag};
+pub use catch::{BAND_LEN, Reader as CatchReader, bounds as catch_bounds};
+pub use detection::{Fish, FishOutput, Label, fish as detect_fish, reticle as classify_reticle};
+pub use fishing::{Observation as FishingObservation, exhausted, observe as observe_fishing};
+pub use flower::{
+    BOTTOM_SHADE_Y, DRAG_BOTTOM, DRAG_SIDE, DRAG_TOP, DragArea, HEADER_BOTTOM, clear_of_controls,
+    drag_limits, occlusion, over_load_meter, pickup, reachable as can_reach_tile,
+};
+pub use inventory::{Card, DOCK_TOP, boxes as inventory_boxes, card};
+pub use navigation::{Gesture, Terrain, eat, face, turn, walk};
+pub use reticle::{
+    Candidate as ReticleCandidate, Detector as ReticleDetector, State as ReticleState,
+};
+pub use shore::{
+    AREA, Coast, Tensor, VIEW_BYTES, mask as shore_mask, measure as measure_shore,
+    preprocess as preprocess_shore,
+};
+pub use targets::reachable as reachable_fish;
+pub use tensor::{bobber as bobber_tensor, fish as fish_tensor};
+pub use viewport::desktop_view;

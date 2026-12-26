@@ -7,10 +7,10 @@ mod plan;
 mod recast;
 mod vision;
 
-use petit_flower::grid::{Point, Shape};
+use petit_flower::{Point, Shape};
 use std::collections::HashMap;
 
-use petit_flower::inventory::{self, Inventory};
+use petit_flower::Inventory;
 use pyo3::{
     exceptions::PyException,
     prelude::*,
@@ -39,7 +39,7 @@ fn flower_inventory<'py>(
 
 #[pyfunction]
 fn select_flower(wanted: Vec<String>, page: Vec<(String, Option<u32>)>) -> Option<usize> {
-    inventory::select(wanted.iter().map(String::as_str), &page)
+    petit_flower::select(wanted.iter().map(String::as_str), &page)
 }
 
 #[pyfunction]
@@ -65,13 +65,10 @@ fn align_to_corners(
 
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    let [x, y] = petit_hud::aim::ROD_BUTTON;
+    let [x, y] = petit_hud::ROD_BUTTON;
     m.add("ROD_BUTTON", (x, y))?;
-    m.add("RED_HOLD_S", petit_task::fishing::PULSE_MS as f64 / 1000.)?;
-    m.add(
-        "RED_RELEASE_S",
-        petit_task::fishing::RELEASE_MS as f64 / 1000.,
-    )?;
+    m.add("RED_HOLD_S", petit_task::PULSE_MS as f64 / 1000.)?;
+    m.add("RED_RELEASE_S", petit_task::RELEASE_MS as f64 / 1000.)?;
     desktop_cast::register(m)?;
     m.add_class::<fishing::BiteWait>()?;
     m.add_class::<fishing::FishingReel>()?;

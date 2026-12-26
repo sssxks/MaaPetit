@@ -1,4 +1,4 @@
-use petit_task::recast::{self, Nearest};
+use petit_task::Nearest;
 use pyo3::{intern, prelude::*};
 
 fn center(fish: &Bound<'_, PyAny>) -> PyResult<(f64, f64)> {
@@ -45,7 +45,7 @@ fn match_fish_shadow<'py>(
 
 #[pyclass(module = "maapetit._native")]
 struct RouteRecast {
-    state: recast::RouteRecast<Py<PyAny>>,
+    state: petit_task::RouteRecast<Py<PyAny>>,
 }
 
 #[pymethods]
@@ -60,7 +60,7 @@ impl RouteRecast {
     ) -> PyResult<Self> {
         let start_distance = distance(&target)?;
         Ok(Self {
-            state: recast::RouteRecast {
+            state: petit_task::RouteRecast {
                 target: target.unbind(),
                 start_distance,
                 start_walk,

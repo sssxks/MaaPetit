@@ -1,8 +1,8 @@
 //! Touch coordinates for the construction HUD. The host owns the contact
 //! and must keep it down through preview, including on a cancelled drag.
-use petit_flower::grid::{Grid, Point, Shape, Vector};
-use petit_hud::flower::{self, DragArea};
-use petit_task::flower::MAX_SIDE;
+use petit_flower::{Grid, Point, Shape, Vector};
+use petit_hud::DragArea;
+use petit_task::MAX_SIDE;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -91,7 +91,7 @@ pub(super) fn touch(input: &[u8]) -> Result<Value, &'static str> {
     {
         return Err(INVALID);
     }
-    let (side, area) = flower::drag_limits((width, height), fullscreen);
+    let (side, area) = petit_hud::drag_limits((width, height), fullscreen);
     if side >= 640 || area.top >= area.bottom {
         return Err(INVALID);
     }
@@ -111,7 +111,7 @@ pub(super) fn touch(input: &[u8]) -> Result<Value, &'static str> {
                 return Err(INVALID);
             }
             let [press, lift, hold] =
-                flower::pickup(center, size, side, area.bottom)?.map(physical);
+                petit_hud::pickup(center, size, side, area.bottom)?.map(physical);
             Ok(json!({"press":press,"lift":lift,"hold":hold,"recall":physical(recall)}))
         }
         Action::Layout {
@@ -142,7 +142,7 @@ pub(super) fn touch(input: &[u8]) -> Result<Value, &'static str> {
                     }
                     let cursor = area.cursor(point);
                     json!({"center":point,"cursor":cursor,"touch":physical(cursor),
-                       "covered":!flower::clear_of_controls(point,grid.pitch())})
+                       "covered":!petit_hud::clear_of_controls(point,grid.pitch())})
                 })
                 .collect();
             Ok(json!({"corners":shape.corners().collect::<Vec<_>>(),"sites":sites}))

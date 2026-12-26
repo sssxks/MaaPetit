@@ -1,9 +1,6 @@
 //! Drive a Rust coastal task from an external capture/input loop.
-use petit_game::touch::{Input, Session};
-use petit_task::{
-    coastal::{Action, Observation},
-    coastal_run::{End, Mode, PatrolLimits, Request, Run},
-};
+use petit_game::{Input, Session};
+use petit_task::{CastAction, CastObservation, End, Mode, PatrolLimits, Request, Run};
 use std::{ptr, slice};
 
 #[unsafe(no_mangle)]
@@ -205,7 +202,7 @@ pub unsafe extern "C" fn maapetit_run_frame_v1(
         }
         Request::Aim | Request::Bite | Request::Reel => s.task.frame(
             now,
-            Observation {
+            CastObservation {
                 ready,
                 line_out: flags & 64 != 0,
                 bite: flags & 2 != 0,
@@ -292,10 +289,10 @@ pub unsafe extern "C" fn maapetit_run_result_v1(
         End::Blocked => "blocked",
         End::Exhausted => "exhausted",
         End::Interrupted => "interrupted",
-        End::Rod(Action::NotReady) => "not_ready",
-        End::Rod(Action::NoFish) => "no_fish",
-        End::Rod(Action::NoBite) => "no_bite",
-        End::Rod(Action::Cancelled) => "cancelled",
+        End::Rod(CastAction::NotReady) => "not_ready",
+        End::Rod(CastAction::NoFish) => "no_fish",
+        End::Rod(CastAction::NoBite) => "no_bite",
+        End::Rod(CastAction::Cancelled) => "cancelled",
         End::Rod(_) => "timeout",
     };
     let json = serde_json::json!({
