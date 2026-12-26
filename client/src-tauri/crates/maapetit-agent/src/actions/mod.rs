@@ -47,6 +47,8 @@ pub(super) const ACTIONS: &[(&str, Action)] = &[
     ("maapetit.claim_encyclopedia", claim::encyclopedia),
     ("maapetit.claim_bazaar_daily", claim::bazaar),
     #[cfg(windows)]
+    ("maapetit.glen_auto_select_daily_fish", glen::run),
+    #[cfg(windows)]
     ("maapetit.shop_item_scan", shop::run),
     #[cfg(windows)]
     ("maapetit.star_visit", claim::star_visit),
