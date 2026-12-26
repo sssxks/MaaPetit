@@ -1,6 +1,7 @@
 //! Desktop adapter for the shared patrol, cast, bite and tension state machines.
 mod aim;
 mod alert;
+mod check;
 mod competition;
 mod equip;
 mod float;
@@ -94,6 +95,7 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
         let mut timed_out = false;
         let mut since_release = start;
         let mut float = None;
+        let mut verifying = None::<check::Check>;
         loop {
             let phase = run.request();
             if phase == Request::Scan {
@@ -104,6 +106,15 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
                 }
             }
             mouse.check(session, &window)?;
+            if phase == Request::Scan {
+                if let Some(yaw) = verifying.take().and_then(check::Check::restore) {
+                    if !session.turn(yaw, 0) {
+                        return Err(INTERRUPTED);
+                    }
+                    wait(session, 80)?;
+                    mouse.check(session, &window)?;
+                }
+            }
             let frame = session.capture().ok_or("钓鱼截图失败。")?;
             if (frame.width(), frame.height()) != (1280, 720) {
                 return Err("钓鱼需要 1280×720 的识别画面。");
@@ -156,6 +167,32 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
                         }
                     }
                     run.scan_with_pier(now(), scan, pier)
+                }
+                Request::Aim if !mouse.held() && matches!(area, Area::Coast) => {
+                    let check = verifying.as_mut().ok_or(INVALID)?;
+                    sample.ready = ready();
+                    if sample.ready {
+                        let view = models.confirm(&frame)?;
+                        let step = check.observe(&view.fish, || view.ocean_left())?;
+                        match step {
+                            check::Step::Next(yaw) => {
+                                if let Some(yaw) = yaw {
+                                    mouse.check(session, &window)?;
+                                    if !session.turn(yaw, 0) {
+                                        return Err(INTERRUPTED);
+                                    }
+                                }
+                                wait(session, check.delay_ms()?)?;
+                                continue;
+                            }
+                            check::Step::Lock(point, grade) => {
+                                aim.lock(point, grade);
+                                sample.fish = true;
+                            }
+                            check::Step::Skip => {}
+                        }
+                    }
+                    mouse.advance(&mut run, now(), sample)
                 }
                 Request::Aim => {
                     sample.ready = mouse.held() || ready();
@@ -280,6 +317,11 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
                     walker.walk(session, direction, short, options.sprint)?
                 }
                 Command::Turn(angle) => walker.turn(session, angle)?,
+                Command::Face(point) if matches!(area, Area::Coast) => {
+                    let check = check::Check::new(point, gold);
+                    wait(session, check.delay_ms()?)?;
+                    verifying = Some(check);
+                }
                 Command::Face(point) => {
                     aim.lock(point, gold);
                     wait(session, 100)?;

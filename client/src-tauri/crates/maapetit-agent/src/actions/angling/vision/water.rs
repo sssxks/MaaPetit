@@ -32,6 +32,20 @@ pub(super) fn open_sea(mask: &[u8]) -> bool {
     false
 }
 
+/// Compare the water in each half of the desktop's 110..600 band.
+/// Weight partial rows exactly as nearest-neighbour enlargement does.
+pub(super) fn ocean_left(mask: &[u8]) -> Option<bool> {
+    let mut area = [0usize; 2];
+    for (row, cells) in mask.chunks_exact(320).enumerate().take(160).skip(29) {
+        let top = (row * 15).div_ceil(4).max(110);
+        let height = ((row + 1) * 15).div_ceil(4) - top;
+        for (count, half) in area.iter_mut().zip(cells.chunks_exact(160)) {
+            *count += half.iter().filter(|&&c| c == 1).count() * height * 4;
+        }
+    }
+    (area[0].max(area[1]) * 25 >= 640 * 490).then_some(area[0] >= area[1])
+}
+
 /// Test the same 22 px near-shore buffer as a 3×3 L2 distance transform.
 /// Only the nearest pixel of each water cell can matter. The shortest
 /// route costs 0.955 per straight step and 1.3693 per diagonal step.
@@ -161,6 +175,23 @@ pub(super) fn same_pond(mask: &[u8], x: f32, y: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ocean_side_ignores_hud_piers_and_the_bottom_of_the_frame() {
+        let mut mask = vec![0; AREA];
+        mask[..29 * 320].fill(1);
+        mask[160 * 320..].fill(1);
+        assert_eq!(ocean_left(&mask), None);
+        for row in mask.chunks_exact_mut(320).skip(30).take(100) {
+            row[..160].fill(2);
+            row[160..].fill(1);
+        }
+        assert_eq!(ocean_left(&mask), Some(false));
+        mask.fill(1);
+        assert_eq!(ocean_left(&mask), Some(true));
+        mask[29 * 320] = 0;
+        assert_eq!(ocean_left(&mask), Some(false));
+    }
+
     #[test]
     fn nearshore_buffer_uses_desktop_distance_and_ignores_piers() {
         let mut mask = vec![0; AREA];

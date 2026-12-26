@@ -36,6 +36,10 @@ impl Scan {
     pub(in crate::actions::angling) fn points(&self) -> Vec<[f32; 3]> {
         self.fish.iter().map(point).collect()
     }
+    pub(super) fn ocean_left(&self) -> Option<bool> {
+        water::ocean_left(&self.mask)
+    }
+
     pub(super) fn boundaries(&self) -> (Option<petit_task::Shore>, Option<petit_task::PierEdge>) {
         let (coast, edge) = hud::boundaries(&self.mask);
         let shore = coast.map(|c| petit_task::Shore {
@@ -56,6 +60,7 @@ impl Scan {
 #[derive(Clone, Copy)]
 enum Scene {
     Coast,
+    Confirm,
     Inland,
     Bazaar,
 }
@@ -91,7 +96,8 @@ fn unobstructed(bgra: &[u8], fish: &Fish) -> bool {
 }
 
 fn scan(mut fish: Vec<Fish>, mask: Vec<u8>, scene: Scene) -> Scan {
-    if matches!(scene, Scene::Coast) && !fish.is_empty() && !water::open_sea(&mask) {
+    if matches!(scene, Scene::Coast | Scene::Confirm) && !fish.is_empty() && !water::open_sea(&mask)
+    {
         fish.clear();
     }
     fish.retain(|fish| {
@@ -106,8 +112,11 @@ fn scan(mut fish: Vec<Fish>, mask: Vec<u8>, scene: Scene) -> Scan {
             // The desktop camera can see a wider strip of shallow water
             // than the touch controller. Round once at the reference
             // resolution before looking up the segmented pier.
-            Scene::Coast => {
-                petit_game::CoastalReach::Patrol.contains(y.into(), d.into())
+            Scene::Coast | Scene::Confirm => {
+                // The verification pass applies the wider limit for its
+                // current angle, always following the original fish.
+                (matches!(scene, Scene::Confirm)
+                    || petit_game::CoastalReach::Patrol.contains(y.into(), d.into()))
                     && water::at(&mask, x.round_ties_even().min(1279.), y.round_ties_even()) != 2
                     && water::near_sea(&mask, fish.center())
             }
@@ -261,6 +270,12 @@ impl Vision {
         self.prepare(frame)?;
         self.observe(Scene::Coast)
     }
+
+    pub(super) fn confirm(&mut self, frame: &Frame<'_>) -> Result<Scan> {
+        self.prepare(frame)?;
+        self.observe(Scene::Confirm)
+    }
+
     pub(in crate::actions::angling) fn inland(&mut self, frame: &Frame<'_>) -> Result<Scan> {
         self.prepare(frame)?;
         self.observe(Scene::Inland)
@@ -272,7 +287,7 @@ impl Vision {
 
     fn observe(&mut self, scene: Scene) -> Result<Scan> {
         let mask = match scene {
-            Scene::Coast => self.sea.segment(&self.view, water::coast)?,
+            Scene::Coast | Scene::Confirm => self.sea.segment(&self.view, water::coast)?,
             Scene::Inland => {
                 let model = match &mut self.pond {
                     Some(model) => model,
@@ -283,7 +298,7 @@ impl Vision {
             Scene::Bazaar => water::bazaar::<4>(&self.view),
         };
         let fish = self.shadows(match scene {
-            Scene::Coast => hud::coastal_shadows,
+            Scene::Coast | Scene::Confirm => hud::coastal_shadows,
             Scene::Inland | Scene::Bazaar => hud::detect_fish,
         })?;
         Ok(scan(fish, mask, scene))
