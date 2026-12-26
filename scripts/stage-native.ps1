@@ -54,6 +54,10 @@ $interface.controller = @($interface.controller | Where-Object name -EQ 'petit_w
 $interface.resource[0].controller = @('petit_windows')
 $interface.auto_update_ui = $false
 $interface.auto_update_maafw = $false
+# The desktop updater checks these feeds independently of the PI update flags.
+# Official releases ship a different agent and would overwrite this local build.
+$interface.Remove('mirrorchyan_rid')
+$interface.Remove('github')
 
 # Verify the staged DLLs and use the actual registrations of this build.
 $previous = $env:MAAFW_BINARY_PATH
