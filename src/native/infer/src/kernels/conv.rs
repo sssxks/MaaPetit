@@ -93,7 +93,14 @@ mod arm;
 #[cfg(target_arch = "x86_64")]
 mod x86;
 
-type TileKernel = unsafe fn(&Conv, &[u8], &mut [u8]);
+// A complete pixel tile is requantized to bytes. Token tiles keep their
+// real-valued output and can end with fewer live rows than the kernel tile.
+enum Tile<'a> {
+    Pixels(&'a mut [u8]),
+    Tokens(&'a [f32], &'a mut [f32]),
+}
+
+type TileKernel = unsafe fn(&Conv, &[u8], Tile<'_>);
 
 /// A kernel is selected once at session creation, before entering the hot path.
 #[derive(Clone, Copy)]
@@ -202,7 +209,17 @@ impl Cpu {
                 }
                 input[c.channels..].fill(128);
             }
-            self.dense_tile(c, patch, &scales[..count], dst);
+            if let Some(kernel) = self.run {
+                assert_eq!(dst.len(), count * c.outputs);
+                // SAFETY: CPU dispatch checked the ISA, the packed matrix is
+                // validated, and scratch holds a full initialized input tile.
+                // Only the first count rows are stored by the token epilogue.
+                unsafe {
+                    kernel(c, patch, Tile::Tokens(&scales[..count], dst));
+                }
+            } else {
+                self.dense_tile(c, patch, &scales[..count], dst);
+            }
         }
     }
 
@@ -268,7 +285,7 @@ impl Cpu {
                     // SAFETY: detect checks ISA support. Validated model geometry
                     // guarantees exactly tile * depth input bytes and tile * O output bytes.
                     unsafe {
-                        kernel(c, patch, out);
+                        kernel(c, patch, Tile::Pixels(out));
                     }
                     start += tile;
                 }
@@ -290,7 +307,7 @@ impl Cpu {
                     window(c, x, dims, start + i, row);
                 }
                 // SAFETY: same full input and output tile as above.
-                unsafe { kernel(c, patch, tmp) };
+                unsafe { kernel(c, patch, Tile::Pixels(tmp)) };
                 tail.copy_from_slice(&tmp[..tail.len()]);
                 if !c.activation.is_empty() {
                     super::lookup::activate(tail, &c.activation);

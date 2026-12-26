@@ -1,4 +1,4 @@
-use super::Conv;
+use super::{Conv, Tile};
 use core::arch::aarch64::*;
 
 /// Convert unsigned inputs to signed by subtracting 128 in the dot product.
@@ -18,7 +18,7 @@ pub(super) fn center_bias(c: &mut Conv) {
 /// SAFETY: SDOT is available, the bias has been centered, and four complete
 /// pixels of input and output are provided. Packed K and O have zero tails.
 #[target_feature(enable = "dotprod")]
-pub(super) unsafe fn dot(c: &Conv, patch: &[u8], out: &mut [u8]) {
+pub(super) unsafe fn dot(c: &Conv, patch: &[u8], mut out: Tile<'_>) {
     let depth = c.depth();
     let sign = vdupq_n_u8(128);
     let zero = vdupq_n_s32(c.zero as i32);
@@ -71,6 +71,31 @@ pub(super) unsafe fn dot(c: &Conv, patch: &[u8], out: &mut [u8]) {
                 }
                 k += 4;
             }
+            let out = match &mut out {
+                Tile::Pixels(dst) => dst,
+                Tile::Tokens(scales, dst) => {
+                    for (i, (&factor, row)) in scales.iter().zip(sums).enumerate() {
+                        for (j, sum) in row.into_iter().enumerate() {
+                            let col = o + 4 * j;
+                            if col >= c.outputs {
+                                break;
+                            }
+                            let scale = vld1q_f32(c.scale.as_ptr().add(col));
+                            let v = vmulq_n_f32(vmulq_f32(vcvtq_f32_s32(sum), scale), factor);
+                            let at = i * c.outputs + col;
+                            if col + 4 <= c.outputs {
+                                vst1q_f32(dst.as_mut_ptr().add(at), v);
+                            } else {
+                                let mut tail = [0.; 4];
+                                vst1q_f32(tail.as_mut_ptr(), v);
+                                dst[at..at + c.outputs - col]
+                                    .copy_from_slice(&tail[..c.outputs - col]);
+                            }
+                        }
+                    }
+                    continue;
+                }
+            };
             for (i, row) in sums.into_iter().enumerate() {
                 let narrow = |j: usize| {
                     let scale = vld1q_f32(c.scale.as_ptr().add(o + 4 * j));

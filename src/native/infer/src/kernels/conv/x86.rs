@@ -1,10 +1,10 @@
-use crate::op::Conv;
+use super::{Conv, Tile};
 use std::arch::x86_64::*;
 
 /// Eight consecutive pixels by sixteen output channels.
 /// SAFETY: caller selected AVX-512 VNNI/BW and provided one full tile.
 #[target_feature(enable = "avx512vnni,avx512bw,avx512vl")]
-pub(super) unsafe fn vnni(c: &Conv, patch: &[u8], out: &mut [u8]) {
+pub(super) unsafe fn vnni(c: &Conv, patch: &[u8], mut out: Tile<'_>) {
     let depth = c.depth();
     let zero = _mm512_set1_epi32(c.zero as i32);
     // SAFETY: constants are padded to O=16, K=4. A block reads 16*depth
@@ -27,6 +27,17 @@ pub(super) unsafe fn vnni(c: &Conv, patch: &[u8], out: &mut [u8]) {
             }
             let scale = _mm512_loadu_ps(c.scale.as_ptr().add(o));
             let mask = u16::MAX >> (16 - (c.outputs - o).min(16));
+            let out = match &mut out {
+                Tile::Pixels(dst) => dst,
+                Tile::Tokens(scales, dst) => {
+                    for (p, (&factor, sum)) in scales.iter().zip(sums).enumerate() {
+                        let v = _mm512_mul_ps(_mm512_cvtepi32_ps(sum), scale);
+                        let v = _mm512_mul_ps(v, _mm512_set1_ps(factor));
+                        _mm512_mask_storeu_ps(dst.as_mut_ptr().add(p * c.outputs + o), mask, v);
+                    }
+                    continue;
+                }
+            };
             for (p, sum) in sums.into_iter().enumerate() {
                 let scaled = _mm512_mul_ps(_mm512_cvtepi32_ps(sum), scale);
                 let v = _mm512_add_epi32(
@@ -52,7 +63,7 @@ pub(super) unsafe fn vnni(c: &Conv, patch: &[u8], out: &mut [u8]) {
 unsafe fn ymm(
     c: &Conv,
     patch: &[u8],
-    out: &mut [u8],
+    mut out: Tile<'_>,
     dot: impl Fn(__m256i, __m256i, __m256i) -> __m256i,
 ) {
     let depth = c.depth();
@@ -76,6 +87,24 @@ unsafe fn ymm(
             }
             let scale = _mm256_loadu_ps(c.scale.as_ptr().add(o));
             let channels = (c.outputs - o).min(8);
+            let out = match &mut out {
+                Tile::Pixels(dst) => dst,
+                Tile::Tokens(scales, dst) => {
+                    for (p, (&factor, sum)) in scales.iter().zip(sums).enumerate() {
+                        let v = _mm256_mul_ps(_mm256_cvtepi32_ps(sum), scale);
+                        let v = _mm256_mul_ps(v, _mm256_set1_ps(factor));
+                        let offset = p * c.outputs + o;
+                        if channels == 8 {
+                            _mm256_storeu_ps(dst.as_mut_ptr().add(offset), v);
+                        } else {
+                            let mut tail = [0.; 8];
+                            _mm256_storeu_ps(tail.as_mut_ptr(), v);
+                            dst[offset..offset + channels].copy_from_slice(&tail[..channels]);
+                        }
+                    }
+                    continue;
+                }
+            };
             for (p, sum) in sums.into_iter().enumerate() {
                 let v = _mm256_mul_ps(_mm256_cvtepi32_ps(sum), scale);
                 let bounded = _mm256_min_ps(
@@ -96,7 +125,7 @@ unsafe fn ymm(
 }
 
 #[target_feature(enable = "avx2,avxvnni")]
-pub(super) unsafe fn avx_vnni(c: &Conv, patch: &[u8], out: &mut [u8]) {
+pub(super) unsafe fn avx_vnni(c: &Conv, patch: &[u8], out: Tile<'_>) {
     // SAFETY: dispatch checked the feature and all tile lengths.
     unsafe {
         ymm(c, patch, out, |sum, a, b| {
@@ -106,7 +135,7 @@ pub(super) unsafe fn avx_vnni(c: &Conv, patch: &[u8], out: &mut [u8]) {
 }
 
 #[target_feature(enable = "avx2")]
-pub(super) unsafe fn avx2(c: &Conv, patch: &[u8], out: &mut [u8]) {
+pub(super) unsafe fn avx2(c: &Conv, patch: &[u8], out: Tile<'_>) {
     // SAFETY: dispatch checked AVX2 and all tile lengths.
     unsafe {
         ymm(c, patch, out, |sum, a, b| {
