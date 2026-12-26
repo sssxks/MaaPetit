@@ -124,7 +124,7 @@ impl Picker<'_, '_> {
         }
         self.closed = true;
         self.shop.click(if confirm { 753 } else { 521 }, 544)?;
-        self.shop.pause(310)?;
+
         self.shop
             .until(|f| !f.picker() && f.panel(), "未返回料理详情")?;
         Ok(())
@@ -137,6 +137,16 @@ impl ServingPicker for Picker<'_, '_> {
         let mut next = None;
         self.shop.until(
             |f| {
+                // Once Unity hit-tests the dialog, Cancel gains an orange outline.
+                // Price rows alone can look aligned before the first wheel is accepted.
+                if page.offset == 0
+                    && patch(f.pixels(), [469, 505, 108, 18])
+                        .filter(|&[b, _, r]| r > 215 && b < 100)
+                        .nth(100)
+                        .is_none()
+                {
+                    return false;
+                }
                 let Some(cells) = f.cells(page.visible()) else {
                     return false;
                 };
@@ -214,7 +224,8 @@ impl Shop<'_> {
         target: Option<&Target>,
     ) -> Result<Vec<u32>> {
         self.click(829, 531)?;
-        self.pause(310)?;
+        self.until(|f| f.picker(), "未打开逐份窗口")?;
+        self.hover(521, 544)?;
         let mut reader = self.reader.borrow_mut();
         let reader = &mut *reader;
         with_price_queue(

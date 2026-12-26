@@ -97,15 +97,20 @@ impl Shop<'_> {
             .then_some(())
             .ok_or(INTERRUPTED)
     }
-    fn wheel(&self, x: i32, y: i32, ticks: i32) -> Result {
-        let (ctrl, window) = self.session.foreground().ok_or(INTERRUPTED)?;
+    fn hover(&self, x: i32, y: i32) -> Result {
+        let (ctrl, _) = self.session.foreground().ok_or(INTERRUPTED)?;
         // SAFETY: controller borrowed for this callback. No mouse button is held.
         let hover =
             unsafe { maa_framework::sys::MaaControllerPostTouchMove(ctrl.raw(), 0, x, y, 0) };
         if !ctrl.wait(hover).succeeded() {
             return Err(INTERRUPTED);
         }
+        Ok(())
+    }
+    fn wheel(&self, x: i32, y: i32, ticks: i32) -> Result {
+        self.hover(x, y)?;
         self.pause(55)?;
+        let (_, window) = self.session.foreground().ok_or(INTERRUPTED)?;
         // Maa 6.0 does not forward scroll reliably through the agent IPC.
         // Send a single wheel impulse under the already positioned pointer.
         use windows::Win32::UI::Input::KeyboardAndMouse::*;
