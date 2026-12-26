@@ -9,6 +9,10 @@ mod color_template;
 mod flower;
 #[cfg(windows)]
 mod glen;
+#[cfg(windows)]
+mod harvest;
+#[cfg(windows)]
+mod journal;
 mod input;
 mod inspect;
 mod key;
