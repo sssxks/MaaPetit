@@ -99,7 +99,7 @@ fn distribution(i: usize, steps: &mut [Step], shapes: &[Shape]) {
         return;
     }
     let t = steps[i].inputs[0];
-    if !transpose(&steps[t], &[0, 1, 3, 2]) {
+    if !matches!(steps[t].op, Op::Transpose(_)) {
         return;
     }
     let q = steps[t].inputs[0];
@@ -107,10 +107,19 @@ fn distribution(i: usize, steps: &mut [Step], shapes: &[Shape]) {
         return;
     };
     let s = steps[q].inputs[0];
-    if !matches!(steps[s].op, Op::Softmax(2)) {
-        return;
-    }
-    let r = steps[s].inputs[0];
+    // Exporters either put the bins on axis 1 before softmax, or
+    // leave them on axis 2 and move them directly into the last slot.
+    let r = match steps[s].op {
+        Op::Softmax(2) if transpose(&steps[t], &[0, 1, 3, 2]) => steps[s].inputs[0],
+        Op::Softmax(1) if transpose(&steps[t], &[0, 2, 3, 1]) => {
+            let swap = steps[s].inputs[0];
+            if !transpose(&steps[swap], &[0, 2, 1, 3]) {
+                return;
+            }
+            steps[swap].inputs[0]
+        }
+        _ => return,
+    };
     if !matches!(&steps[r].op,Op::Reshape(d) if matches!(d[..],[1,4,16,_])) {
         return;
     }
@@ -124,14 +133,24 @@ fn distribution(i: usize, steps: &mut [Step], shapes: &[Shape]) {
     let mut levels = Vec::new();
     let mut inputs = Vec::new();
     for &d in &steps[j].inputs {
-        let Op::Dequantize(logit) = steps[d].op else {
-            return;
+        // Reshape and scalar dequantization commute.
+        let (logit, transpose_id) = match steps[d].op {
+            Op::Dequantize(q) => {
+                let view = &steps[steps[d].inputs[0]];
+                if !matches!(view.op, Op::Reshape(_)) {
+                    return;
+                }
+                (q, view.inputs[0])
+            }
+            Op::Reshape(_) => {
+                let dequant = &steps[steps[d].inputs[0]];
+                let Op::Dequantize(q) = dequant.op else {
+                    return;
+                };
+                (q, dequant.inputs[0])
+            }
+            _ => return,
         };
-        let view = steps[d].inputs[0];
-        if !matches!(steps[view].op, Op::Reshape(_)) {
-            return;
-        }
-        let transpose_id = steps[view].inputs[0];
         if !transpose(&steps[transpose_id], &[0, 3, 1, 2]) {
             return;
         }
