@@ -197,7 +197,13 @@ impl Aim {
         // clear views of the head, put the bait a little ahead of it.
         let mut lateral = (self.velocity[0] * lead).clamp(-32., 32.);
         if direction != 0. {
-            lateral = direction * (lateral * direction).max(18.);
+            let mut advance = (lateral * direction).max(18.);
+            if self.point == ROD_BUTTON
+                && let Some(facing) = &self.facing
+            {
+                advance = advance.max(facing.opening_lead(age));
+            }
+            lateral = direction * advance;
         }
         let target = [
             error[0] + lateral,
@@ -231,7 +237,6 @@ impl Session {
         }
         let at = now.saturating_sub(age);
         let stray = self.aim.lost_before_drag(at, &frame);
-        let first_heading = self.aim.facing.is_none();
         self.aim.facing = Facing::observe(self.aim.facing.take(), at, &frame);
         let direction = self.aim.facing.as_ref().map_or(0., Facing::direction);
         let AimFrame {
@@ -241,7 +246,7 @@ impl Session {
         let correct = if hit && self.aim.correction.is_none() && fish.len() == 1 {
             // A single heading can only defer an early release while the
             // previous drag is still settling. Steering needs two votes.
-            if first_heading
+            if direction == 0.
                 && self.aim.pending.is_some()
                 && since.saturating_sub(age) < Drag::SETTLED_MS
                 && let (Some(heading), Some(offset)) = (frame.heading, error)
@@ -685,6 +690,41 @@ mod tests {
             ..partial
         };
         assert_eq!(s.aim(681, 228, 48, settled), Some(Input::Release));
+    }
+
+    #[test]
+    fn lead_a_swimmer_on_the_opening_drag_without_adding_a_frame() {
+        let mut s = held();
+        for (t, since, age, x, y, heading) in [
+            (242, 212, 42, 633., 197., Some(Heading::Left)),
+            (289, 259, 51, 632., 204.5, None),
+            (338, 308, 32, 629., 220., Some(Heading::Left)),
+        ] {
+            let fish = [[x, y]];
+            s.aim(
+                t,
+                since,
+                age,
+                AimFrame {
+                    fish: &fish,
+                    heading,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        let opening = AimFrame {
+            fish: &[[623.5, 228.5]],
+            ring: Some([626., 228.5]),
+            heading: Some(Heading::Left),
+            hit: false,
+        };
+        // The newest observations are only 33 ms apart. The tail has been
+        // visible across 139 ms and the fish has already travelled 9.5 px.
+        assert_eq!(
+            s.aim(389, 359, 50, opening),
+            Some(Input::Drag([2117, 790], 48))
+        );
     }
 
     #[test]

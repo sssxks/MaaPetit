@@ -46,6 +46,23 @@ impl Facing {
         Some(vote)
     }
 
+    /// Project only the first sweep. The next observation mixes fish
+    /// movement with camera follow, so it needs the drag response instead.
+    pub(super) fn opening_lead(&self, age: u64) -> f64 {
+        let (start, x) = self.first;
+        let (now, [end, _]) = self.last;
+        let dt = now.saturating_sub(start);
+        let travel = (end - x) * self.direction();
+        // Reject the same impossible opening speeds as the tracker.
+        if !(95..=300).contains(&dt) || travel < 6. || travel > 0.25 * dt as f64 {
+            return 0.;
+        }
+        // Aim into the first half of the flight. Keep the prediction
+        // within the solid ring even when the zoom magnifies travel.
+        let horizon = (age.min(120) + 350) as f64;
+        (travel * horizon / dt as f64).min(32.)
+    }
+
     pub(super) fn direction(&self) -> f64 {
         if self.confirmed && !self.interrupted {
             heading_x(self.heading)
