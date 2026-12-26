@@ -109,6 +109,7 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
             let mut sample = CastObservation::default();
             let command = match phase {
                 Request::Scan => {
+                    journal.between_casts(&frame);
                     let gear = if !ready() {
                         Gear::Unavailable
                     } else if !options.patrol_only && exhausted(&frame) {
@@ -148,6 +149,7 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
                     mouse.advance(&mut run, now(), sample)
                 }
                 Request::Bite => {
+                    journal.between_casts(&frame);
                     let idle = tab(&frame);
                     sample.ready = idle && rod.matches(pixels, 1104, 108);
                     sample.line_out = !idle && rod.matches(pixels, 1176, 90);

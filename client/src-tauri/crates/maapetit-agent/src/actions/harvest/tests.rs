@@ -58,6 +58,27 @@ fn bubble(frame: &mut [u8]) {
 }
 
 #[test]
+fn two_casts_of_the_same_species_need_an_intervening_clear_frame() {
+    let mut watcher = Watcher::default();
+    let mut frame = canvas();
+    toast(&mut frame, 411, 90, false);
+    let start = Instant::now();
+    let read = |_| Some(vec![gain(411, "草鱼"), hit("×1", 146, 411)]);
+    assert_eq!(watcher.sample(&frame, true, start, read).len(), 1);
+    watcher.between_casts(&frame);
+    assert!(watcher
+        .sample(&frame, true, start + Duration::from_secs(1), read)
+        .is_empty());
+    watcher.between_casts(&canvas());
+    assert_eq!(
+        watcher
+            .sample(&frame, true, start + Duration::from_secs(4), read)
+            .len(),
+        1
+    );
+}
+
+#[test]
 fn named_grass_carp_is_upgraded_by_first_radiant_dialogue_only_once() {
     let mut watcher = Watcher::default();
     let mut frame = canvas();

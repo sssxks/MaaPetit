@@ -28,6 +28,19 @@ pub(super) struct Watcher {
 }
 
 impl Watcher {
+    /// Between independent casts only sample whether the previous toast is
+    /// still visible. No OCR or event emission during the bite wait.
+    pub(super) fn between_casts(&mut self, bgr: &[u8]) {
+        if bgr.len() == 1280 * 720 * 3
+            && (self.toast.is_some()
+                || self.visible.is_some()
+                || self.stack.iter().any(Option::is_some))
+            && Toast::detect(bgr.as_chunks::<3>().0).is_none()
+        {
+            *self = Self::default();
+        }
+    }
+
     pub(super) fn observe(&mut self, frame: &Frame<'_>, dialogue: bool) -> Vec<Event> {
         if (frame.width(), frame.height()) != (1280, 720) {
             return vec![];
