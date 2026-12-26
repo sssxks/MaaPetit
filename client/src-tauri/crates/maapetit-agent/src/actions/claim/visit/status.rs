@@ -133,20 +133,19 @@ pub(super) fn arrival(
         if let Some(reason) = rejection(&text) {
             return Err(reason);
         }
-        if !pending
-            && [
-                "访问请求已发",
-                "拜访请求已发",
-                "已发送访问请求",
-                "已发送拜访请求",
-            ]
-            .iter()
-            .any(|word| text.contains(word))
-        {
+        let waiting = [
+            "访问请求已发",
+            "拜访请求已发",
+            "已发送访问请求",
+            "已发送拜访请求",
+        ]
+        .iter()
+        .any(|word| text.contains(word));
+        if waiting && !pending {
             pending = true;
             report(Kind::WaitingResponse, "拜访请求已发出，等待对方回应");
         }
-        if Panel::detect(&frame, reader).is_none() {
+        if !waiting && Panel::detect(&frame, reader).is_none() {
             if skip(&hits) {
                 ui.perform(Command::Key(27), 650)?;
                 report(Kind::Success, "已识别并跳过到达动画");

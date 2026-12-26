@@ -198,3 +198,55 @@ fn ignores_dimmed_door_behind_dialogs() {
     }
     assert!(!panel::home(&shot));
 }
+
+#[test]
+fn slight_brightness_shift_does_not_enable_a_disabled_button() {
+    let mut shot = screen(8, false);
+    for v in &mut shot.bgr {
+        *v = v.saturating_sub(10);
+    }
+    let mut reader = Recognition {
+        body: "ABCD1234",
+        prefix: "USA-",
+    };
+    let panel = Panel::detect(&shot, &mut reader).unwrap();
+    assert!(!panel.ready(
+        &panel.row(&shot),
+        &mut reader,
+        &Code::parse("USA-ABCD1234").unwrap()
+    ));
+}
+
+#[test]
+fn pending_request_does_not_count_old_return_home_icon_as_arrival() {
+    struct Reply(Cell<usize>);
+    impl Ui for Reply {
+        type Screen<'a> = Shot;
+        fn capture(&self) -> Result<Shot> {
+            let mut shot = canvas();
+            place(&mut shot, "return_home", 825, 22, false);
+            shot.toast = match self.0.get() {
+                0 | 1 => "拜访请求已发送",
+                2 => "对方已关闭访问权限",
+                _ => panic!("expected terminal rejection"),
+            };
+            Ok(shot)
+        }
+        fn perform(&self, cmd: Command, _: u64) -> Result {
+            assert!(matches!(cmd, Command::Wait));
+            self.0.set(self.0.get() + 1);
+            Ok(())
+        }
+    }
+    let events = RefCell::new(Vec::new());
+    let result = status::arrival(
+        &Reply(Cell::new(0)),
+        &mut Recognition {
+            body: "",
+            prefix: "",
+        },
+        &|kind, _| events.borrow_mut().push(kind),
+    );
+    assert_eq!(result, Err("目标星球未开放访问"));
+    assert_eq!(events.into_inner(), [status::Kind::WaitingResponse]);
+}

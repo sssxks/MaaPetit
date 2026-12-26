@@ -35,6 +35,17 @@ macro_rules! icon {
 static PASTE: LazyLock<Template> = LazyLock::new(|| Template::new(icon!("star_code_paste")));
 static USE: LazyLock<Template> = LazyLock::new(|| Template::new(icon!("star_code_use")));
 static VISIT: LazyLock<Template> = LazyLock::new(|| Template::new(icon!("star_code_visit")));
+static DISABLED: LazyLock<(Vec<u8>, u8)> = LazyLock::new(|| {
+    let values: Vec<_> = icon!("star_code_visit")
+        .pixels()
+        .map(|p| {
+            let [r, g, b, _] = p.0.map(u32::from);
+            ((29 * b + 150 * g + 77 * r + 128) >> 8) as u8
+        })
+        .collect();
+    let median = *values.clone().select_nth_unstable(values.len() / 2).1;
+    (values, median)
+});
 static MULTIPLAYER: LazyLock<Template> =
     LazyLock::new(|| Template::new(icon!("multiplayer_entry")));
 static HOME: LazyLock<[Template; 2]> = LazyLock::new(|| {
@@ -51,27 +62,23 @@ struct Template {
     size: Point,
     samples: Vec<(usize, usize, i32)>,
     energy: f64,
-    median: u8,
 }
 
 #[derive(Clone, Copy)]
 struct Hit {
     at: Point,
-    score: f64,
     mean: f64,
 }
 
 impl Template {
     fn new(icon: RgbaImage) -> Self {
         let mut samples = Vec::new();
-        let mut values = Vec::new();
         for (x, y, p) in icon.enumerate_pixels() {
             let [r, g, b, a] = p.0.map(i32::from);
             if a == 0 {
                 continue;
             }
             let v = (29 * b + 150 * g + 77 * r + 128) >> 8;
-            values.push(v as u8);
             if x % 2 == 0 && y % 2 == 0 {
                 samples.push((x as usize, y as usize, v));
             }
@@ -83,12 +90,10 @@ impl Template {
         for (_, _, v) in &mut samples {
             *v = *v * n - sum;
         }
-        let mid = values.len() / 2;
         Self {
             size: (icon.width() as i32, icon.height() as i32),
             samples,
             energy,
-            median: *values.select_nth_unstable(mid).1,
         }
     }
 
@@ -119,7 +124,6 @@ impl Template {
                 if quality > high {
                     best = Some(Hit {
                         at: (x + dx + self.size.0 / 2, y + dy + self.size.1 / 2),
-                        score,
                         mean: f64::from(sum) / n,
                     });
                     high = quality;
@@ -173,24 +177,30 @@ pub(super) struct Panel {
 impl Panel {
     pub(super) fn detect(frame: &impl Screen, reader: &mut impl LineReader) -> Option<Self> {
         let paste = PASTE.find(frame, [818, 308, 84, 62], false, 0.76)?.at;
-        let (submit, inverted) =
-            if let Some(hit) = VISIT.find(frame, [595, 462, 122, 50], true, 0.76) {
-                USE.find(frame, [486, 147, 132, 47], false, 0.76)?;
-                ((640, hit.at.1), hit.score < 0.)
-            } else {
-                if !english_tab(frame, reader)
-                    || label(frame, reader, [620, 467, 77, 39]).as_deref() != Some("VISIT")
-                {
-                    return None;
-                }
-                ((640, 487), true)
-            };
+        let submit = if let Some(hit) = VISIT.find(frame, [595, 462, 122, 50], true, 0.76) {
+            USE.find(frame, [486, 147, 132, 47], false, 0.76)?;
+            (640, hit.at.1)
+        } else {
+            if !english_tab(frame, reader)
+                || label(frame, reader, [620, 467, 77, 39]).as_deref() != Some("VISIT")
+            {
+                return None;
+            }
+            (640, 487)
+        };
         let mut button = crop(frame, [submit.0 - 32, submit.1 - 15, 96, 30]).into_raw();
+        // English and Chinese share a disabled background but have different glyphs.
+        let (disabled, background) = &*DISABLED;
+        let change = button
+            .iter()
+            .zip(disabled)
+            .map(|(v, old)| usize::from(v.abs_diff(*old)))
+            .sum::<usize>();
         let median = *button.select_nth_unstable(1440).1;
         Some(Self {
             paste,
             submit,
-            enabled: inverted && median.abs_diff(VISIT.median) > 6,
+            enabled: median.abs_diff(*background) > 6 && change > 18 * button.len(),
         })
     }
     pub(super) fn same(self, other: Self) -> bool {
