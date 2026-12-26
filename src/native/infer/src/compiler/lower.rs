@@ -24,10 +24,11 @@ fn float_shape(value: &ValueInfo<'_>) -> Result<Vec<usize>> {
         .collect()
 }
 
-struct Builder<'a> {
-    weights: Weights<'a>,
-    ids: HashMap<&'a str, usize>,
-    shapes: Vec<Shape>,
+pub(super) struct Builder<'a> {
+    pub(super) integers: HashMap<&'a str, Vec<i64>>,
+    pub(super) weights: Weights<'a>,
+    pub(super) ids: HashMap<&'a str, usize>,
+    pub(super) shapes: Vec<Shape>,
     steps: Vec<Step>,
 }
 
@@ -36,6 +37,7 @@ pub(super) fn lower(graph: &Graph<'_>) -> Result<Model> {
         bail!("expected one input and one output")
     };
     let mut b = Builder {
+        integers: HashMap::new(),
         weights: graph.initializer.iter().map(|t| (t.name(), t)).collect(),
         ids: HashMap::new(),
         shapes: Vec::new(),
@@ -80,18 +82,20 @@ impl<'a> Builder<'a> {
             .weights
             .get(key)
             .with_context(|| format!("unknown value {key}"))?;
-        ensure!(t.data_type() == DataType::Float, "invalid float operand");
         self.emit(
             key,
             vec![],
             Op::Constant {
                 dims: dimensions(t.dims())?,
-                data: t.as_f32().context("missing float payload")?.into_owned(),
+                data: super::params::floats(t)?.into_owned(),
             },
         )
     }
 
     fn lower(&mut self, n: &'a Node<'a>) -> Result<()> {
+        if self.fold(n)? {
+            return Ok(());
+        }
         let op = n.op_type.as_str();
         let key = (n.domain, op);
         let input_slots: Vec<usize> = match key {
@@ -118,10 +122,15 @@ impl<'a> Builder<'a> {
         let p = Params {
             node: n,
             weights: &self.weights,
+            integers: &self.integers,
         };
         if key == ("", "Split") {
             let axis = axis_of(0)?;
-            let lengths = dimensions(&p.ints(1)?)?;
+            let lengths = if let Some(d) = n.list("split") {
+                dimensions(d)?
+            } else {
+                dimensions(&p.ints(1)?)?
+            };
             let dims = dims.clone();
             ensure!(lengths.len() == n.output.len(), "split outputs");
             let mut offset = 0;
@@ -186,7 +195,11 @@ impl<'a> Builder<'a> {
                 }
             }
             ("", "Slice") => {
-                ensure!(n.input.len() == 4, "expected static unit slice");
+                ensure!(
+                    n.input.len() == 4
+                        || (n.input.len() == 5 && p.ints(4)?.iter().all(|&d| d == 1)),
+                    "expected static unit slice"
+                );
                 let (starts, ends, axes) = (p.ints(1)?, p.ints(2)?, p.ints(3)?);
                 ensure!(
                     starts.len() == axes.len() && ends.len() == axes.len(),

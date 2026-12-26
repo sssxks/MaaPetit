@@ -5,10 +5,11 @@ edition = "2024"
 publish = false
 
 [features]
-compiler = ["dep:onnx-rs"]
+compiler = ["dep:onnx-rs", "dep:half"]
 
 [dependencies]
 anyhow = "1"
+half = { version = "2", optional = true, default-features = false }
 bytemuck = "1"
 postcard = {version = "1", default-features = false, features = ["use-std"]}
 serde = {version = "1", features = ["derive"]}

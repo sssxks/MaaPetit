@@ -1,3 +1,4 @@
+mod fold;
 mod lower;
 mod node;
 mod optimize;

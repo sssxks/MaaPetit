@@ -14,7 +14,29 @@ pub(super) fn dimensions(raw: &[i64]) -> Result<Vec<usize>> {
         .collect()
 }
 
+pub(super) fn floats<'a>(t: &'a TensorProto<'_>) -> Result<Cow<'a, [f32]>> {
+    let data = match t.data_type() {
+        DataType::Float => t.as_f32().context("missing floats")?,
+        DataType::Float16 => {
+            let raw = t.as_raw().context("expected raw FP16 weights")?;
+            let (pairs, tail) = raw.as_chunks::<2>();
+            ensure!(tail.is_empty(), "truncated FP16 data");
+            Cow::Owned(
+                pairs
+                    .iter()
+                    .map(|&v| half::f16::from_le_bytes(v).to_f32())
+                    .collect(),
+            )
+        }
+        _ => anyhow::bail!("expected floating point tensor"),
+    };
+    let n = elements(&dimensions(t.dims())?)?;
+    ensure!(data.len() == n, "invalid float tensor length");
+    Ok(data)
+}
+
 pub(super) struct Params<'a> {
+    pub integers: &'a HashMap<&'a str, Vec<i64>>,
     pub node: &'a Node<'a>,
     pub weights: &'a Weights<'a>,
 }
@@ -29,15 +51,23 @@ impl<'a> Params<'a> {
     }
 
     pub fn ints(&self, index: usize) -> Result<Cow<'a, [i64]>> {
+        if let Some(key) = self.node.input.get(index)
+            && let Some(values) = self.integers.get(key)
+        {
+            return Ok(Cow::Borrowed(values));
+        }
         let t = self.get(index)?;
         ensure!(t.data_type() == DataType::Int64, "expected int64");
         t.as_i64().context("missing integers")
     }
 
+    pub fn int_scalar(&self, index: usize) -> Result<i64> {
+        let data = self.ints(index)?;
+        ensure!(data.len() == 1, "expected scalar integer");
+        Ok(data[0])
+    }
     pub fn floats(&self, index: usize) -> Result<Cow<'a, [f32]>> {
-        let t = self.get(index)?;
-        ensure!(t.data_type() == DataType::Float, "expected float");
-        t.as_f32().context("missing floats")
+        floats(self.get(index)?)
     }
 
     pub fn bytes(&self, index: usize, kind: DataType) -> Result<Cow<'a, [u8]>> {
