@@ -1,4 +1,5 @@
 //! Foreground reward tasks, calibrated for the 1280 × 720 game view.
+mod bazaar;
 mod encyclopedia;
 mod events;
 mod footprints;
@@ -346,13 +347,24 @@ fn run(
         Ok(()) => "任务已停止",
         Err(error) => error,
     };
-    message::write(args.node_name, &format!("【{name}】{text}"));
+    let message = format!("【{name}】{text}");
+    if result.is_err() {
+        message::notify(context, args.node_name, &message);
+    } else {
+        message::write(args.node_name, &message);
+    }
     ok
 }
 
 pub(super) fn mail(context: &Context, args: &ActionArgs<'_>) -> bool {
     run(context, args, "领取飞件箱", |ui| {
         mail::claim(ui, args.param)
+    })
+}
+
+pub(super) fn bazaar(context: &Context, args: &ActionArgs<'_>) -> bool {
+    run(context, args, "星空街市每日交游", |ui| {
+        bazaar::claim(ui)
     })
 }
 

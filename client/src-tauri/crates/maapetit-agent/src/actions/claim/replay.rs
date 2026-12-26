@@ -22,6 +22,7 @@ impl Screen for Snapshot {
             .filter(|&&(_, x, y)| {
                 (left..left + width).contains(&x) && (top..top + height).contains(&y)
             })
+            .filter(|&&(text, _, _)| !text.ends_with(".png"))
             .map(|&(text, x, y)| TextHit {
                 text: text.into(),
                 rect: Rect {
@@ -34,8 +35,11 @@ impl Screen for Snapshot {
             })
             .collect())
     }
-    fn locate(&self, _: &str, _: Roi, _: f64) -> Option<Point> {
-        None
+    fn locate(&self, name: &str, [x, y, w, h]: Roi, _: f64) -> Option<Point> {
+        self.0.iter().find_map(|&(template, a, b)| {
+            (template == name && (x..x + w).contains(&a) && (y..y + h).contains(&b))
+                .then_some((a, b))
+        })
     }
     fn pixels(&self) -> &[u8] {
         self.1.map_or(&[], |data| data.as_slice())
@@ -323,4 +327,81 @@ fn navigation_beacon_ignores_uniform_cyan_sky() {
         super::markers::beacon(&Snapshot(&[], Some(&BEACON))),
         Some((840, 210))
     );
+}
+
+const BAZAAR: Snapshot = Snapshot::text(&[("街市导览", 1135, 45)]);
+const GUIDE: Snapshot = Snapshot::text(&[("街市导览", 88, 45), ("每日交游", 228, 170)]);
+const NPC: Snapshot = Snapshot::text(&[
+    ("exploration/interact_f.png", 860, 422),
+    ("艾莎莎尼", 950, 420),
+]);
+#[test]
+fn follow_map_beacon_then_claim_bazaar_rewards() {
+    static RIGHT: LazyLock<Vec<u8>> = LazyLock::new(|| beacon_at(840, 240));
+    static CENTER: LazyLock<Vec<u8>> = LazyLock::new(|| beacon_at(640, 240));
+    const MAP: Snapshot =
+        Snapshot::text(&[("友邻", 110, 545), ("nav/npc_aisashani.png", 315, 628)]);
+    const CARD: Snapshot = Snapshot::text(&[
+        ("友邻", 110, 545),
+        ("艾莎莎尼", 1095, 450),
+        ("寻找友邻", 1135, 527),
+    ]);
+    const CHOICES: Snapshot =
+        Snapshot::text(&[("艾莎莎尼", 400, 505), ("去星空街市，逛街！", 992, 327)]);
+    const CLAIM: Snapshot = Snapshot::text(&[
+        ("街市导览", 90, 42),
+        ("每日交游", 230, 166),
+        ("去完成", 350, 523),
+        ("领取", 880, 560),
+    ]);
+    let replay = Replay::new(
+        &[
+            (HUD, Command::Action("map")),
+            (MAP, Click((110, 545))),
+            (MAP, Click((315, 628))),
+            (CARD, Click((1135, 527))),
+            (MAP, Command::Action("map")),
+            (Snapshot(HUD.0, Some(&RIGHT)), Command::Turn(96, 0)),
+            (Snapshot(HUD.0, Some(&CENTER)), Command::Hold(b'W', 400)),
+            (NPC, Command::Action("interact")),
+            (CHOICES, Click((992, 327))),
+            (BAZAAR, Key(116)),
+            (CLAIM, Click((880, 560))),
+            (REWARD, Click((640, 675))),
+            (GUIDE, Key(27)),
+        ],
+        BAZAAR,
+    );
+    super::bazaar::claim(&replay).unwrap();
+    replay.complete();
+}
+
+#[test]
+fn arrival_is_not_assumed_after_an_unrelated_dialogue() {
+    const OTHER: Snapshot = Snapshot::text(&[("艾莎莎尼", 400, 505), ("购买街市礼盒", 992, 327)]);
+    let replay = Replay::new(&[(NPC, Command::Action("interact"))], OTHER);
+    assert!(super::bazaar::claim(&replay).is_err());
+    replay.complete();
+}
+
+#[test]
+fn wrong_portrait_does_not_start_tracking() {
+    const MAP: Snapshot =
+        Snapshot::text(&[("友邻", 110, 545), ("nav/npc_aisashani.png", 315, 628)]);
+    const WRONG: Snapshot = Snapshot::text(&[
+        ("友邻", 110, 545),
+        ("其他友邻", 1095, 450),
+        ("寻找友邻", 1135, 527),
+    ]);
+    let replay = Replay::new(
+        &[
+            (MAP, Click((110, 545))),
+            (MAP, Click((315, 628))),
+            (WRONG, Command::Swipe((880, 628), (180, 628))),
+            (WRONG, Command::Action("map")),
+        ],
+        HUD,
+    );
+    assert!(super::bazaar::claim(&replay).is_err());
+    replay.complete();
 }
