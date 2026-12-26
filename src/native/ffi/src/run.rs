@@ -308,29 +308,62 @@ pub unsafe extern "C" fn maapetit_run_bite_hud_v1(
     elapsed: u64,
     dip: *mut i32,
 ) -> i32 {
-    if p.is_null() || dip.is_null() {
+    if dip.is_null() {
         return -1;
     }
-    // SAFETY: the session belongs exclusively to the caller.
-    let session = unsafe { &mut *p };
+    let mut sample = [0; 7];
+    // SAFETY: the caller supplies the session and frame. The diagnostic
+    // buffer is private to this invocation.
+    let flags = unsafe { maapetit_run_bite_hud_v2(p, data, len, elapsed, sample.as_mut_ptr()) };
+    if flags >= 0 {
+        // SAFETY: the caller owns the single writable measurement.
+        unsafe { dip.write(sample[0]) };
+    }
+    flags
+}
+
+/// Return the strongest hook candidate alongside the bobber reading.
+/// A partial hook is useful evidence but never changes the HUD flags.
+///
+/// # Safety
+/// Supply an exclusive live session, exactly one packed 1280×576 BGRA
+/// frame, and seven writable i32s. Buffers must be live and disjoint.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_run_bite_hud_v2(
+    p: *mut Session,
+    data: *const u8,
+    len: u32,
+    elapsed: u64,
+    out: *mut i32,
+) -> i32 {
+    if p.is_null() || out.is_null() || data.is_null() || len != 1280 * 576 * 4 {
+        return -1;
+    }
+    // SAFETY: the caller owns the session and the validated frame.
+    let (session, frame) = unsafe { (&mut *p, slice::from_raw_parts(data, len as usize)) };
     if session.request() != Request::Bite {
         return -1;
     }
-    // SAFETY: same buffer contract. This also validates the frame dimensions.
-    let flags = unsafe { crate::coastal::maapetit_coastal_observe_v2(data, len) };
-    if flags < 0 {
+    let Ok(Some((hud, hook))) = std::panic::catch_unwind(|| petit_hud::observe_hook(frame)) else {
         return -1;
-    }
-    // SAFETY: validated frame length and non-null output above.
-    let frame = unsafe { slice::from_raw_parts(data, len as usize) };
-    let ms = match session.first_dip(frame, elapsed) {
+    };
+    let dip = match session.first_dip(frame, elapsed) {
         petit_hud::Dip::Unlocated => -1,
         petit_hud::Dip::Watching => 0,
         petit_hud::Dip::Observed(t) => i32::try_from(t).unwrap_or(-1),
     };
-    // SAFETY: the caller owns this writable output.
-    unsafe { dip.write(ms) };
-    flags
+    let sample = [
+        dip,
+        hook.score() as i32,
+        hook.x as i32,
+        hook.y as i32,
+        hook.size as i32,
+        hook.shank as i32,
+        hook.background as i32,
+    ];
+    // SAFETY: the caller supplies all seven writable slots.
+    unsafe { out.cast::<[i32; 7]>().write(sample) };
+    crate::coastal::flags(hud)
 }
 
 /// Read the initial search center even when the bobber was never found.
@@ -533,6 +566,65 @@ pub unsafe extern "C" fn maapetit_run_result_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hook_diagnostics_replace_stale_coordinates_and_do_not_advance_the_cast() {
+        let mut s = Session::continuous(Run::new(Mode::Single, 0));
+        let mut frame = vec![0u8; 1280 * 576 * 4];
+        let mut sample = [99; 7];
+        let obs = CastObservation {
+            ready: true,
+            fish: true,
+            ..Default::default()
+        };
+        s.frame(0, obs, false, 0, false).unwrap();
+        s.frame(
+            400,
+            CastObservation {
+                hit: true,
+                ..Default::default()
+            },
+            true,
+            400,
+            true,
+        )
+        .unwrap();
+        assert_eq!(s.request(), Request::Bite);
+        let len = frame.len() as u32;
+        // SAFETY: the session, frame and result slots are disjoint and live.
+        unsafe {
+            assert_eq!(
+                maapetit_run_bite_hud_v2(
+                    &mut s,
+                    frame.as_ptr(),
+                    len - 1,
+                    2100,
+                    sample.as_mut_ptr()
+                ),
+                -1
+            );
+            assert_eq!(sample, [99; 7]);
+            assert_eq!(
+                maapetit_run_bite_hud_v2(&mut s, frame.as_ptr(), len, 2150, sample.as_mut_ptr()),
+                0
+            );
+            assert_eq!(sample, [-1, 0, 0, 0, 0, 0, 0]);
+            let mut dip = 99;
+            assert_eq!(
+                maapetit_run_bite_hud_v1(&mut s, frame.as_ptr(), len, 2200, &mut dip),
+                0
+            );
+            assert_eq!(dip, sample[0]);
+            frame.fill(255);
+            let flags =
+                maapetit_run_bite_hud_v2(&mut s, frame.as_ptr(), len, 2260, sample.as_mut_ptr());
+            assert_eq!(
+                flags,
+                crate::coastal::maapetit_coastal_observe_v2(frame.as_ptr(), len)
+            );
+        }
+        assert_eq!(s.request(), Request::Bite);
+    }
 
     #[test]
     fn surf_washing_across_the_wheel_does_not_end_a_fight() {

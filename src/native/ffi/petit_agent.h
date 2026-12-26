@@ -187,6 +187,11 @@ int32_t maapetit_run_frame_v1(petit_run *run, uint64_t now, uint32_t flags,
  * Supply non-overlapping BGRA and output buffers. */
 int32_t maapetit_run_bite_hud_v1(petit_run *run, const uint8_t *bgra, uint32_t len,
     uint64_t elapsed_ms, int32_t *first_dip_ms);
+/* Same HUD flags, input and timing as v1. sample = [first_dip_ms, score,
+ * left, top, size, hook_pixels, background_pixels] in source coordinates.
+ * A score of 0 means no candidate. Only the HUD flags drive input. */
+int32_t maapetit_run_bite_hud_v2(petit_run *run, const uint8_t *bgra, uint32_t len,
+    uint64_t elapsed_ms, int32_t sample[7]);
 /* Search center in 1280x576 source pixels, available after release.
  * Returns 1 for a tracked cast, 0 without an anchor, -1 for invalid arguments. */
 int32_t maapetit_run_bobber_anchor_v1(const petit_run *run, uint32_t anchor[2]);

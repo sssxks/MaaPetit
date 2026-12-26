@@ -201,20 +201,22 @@ pub unsafe extern "C" fn maapetit_coastal_observe_v2(data: *const u8, len: u32) 
     // SAFETY: exact fixed size checked above, validity guaranteed by caller.
     let bgra = unsafe { slice::from_raw_parts(data, len as usize) };
     match catch_unwind(|| petit_hud::observe_fishing(bgra)) {
-        Ok(Some(o)) => {
-            i32::from(o.ready)
-                | (i32::from(o.bite) << 1)
-                | (i32::from(o.reel) << 2)
-                | (i32::from(o.red) << 3)
-                | (i32::from(o.line_out) << 6)
-                | if o.reel_glare {
-                    crate::run::REEL_GLARE as i32
-                } else {
-                    0
-                }
-        }
+        Ok(Some(o)) => flags(o),
         _ => -1,
     }
+}
+
+pub(super) fn flags(o: petit_hud::FishingObservation) -> i32 {
+    i32::from(o.ready)
+        | (i32::from(o.bite) << 1)
+        | (i32::from(o.reel) << 2)
+        | (i32::from(o.red) << 3)
+        | (i32::from(o.line_out) << 6)
+        | if o.reel_glare {
+            crate::run::REEL_GLARE as i32
+        } else {
+            0
+        }
 }
 
 #[unsafe(no_mangle)]
