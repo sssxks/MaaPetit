@@ -3,6 +3,8 @@ mod bazaar;
 mod encyclopedia;
 mod events;
 mod footprints;
+#[cfg(windows)]
+mod local_ocr;
 mod mail;
 mod markers;
 #[cfg(test)]
