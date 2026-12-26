@@ -25,11 +25,11 @@ fn window(c: &Conv, x: &[u8], dims: &[usize], pixel: usize, output: &mut [u8]) {
     output[k * k * c.channels..].fill(0);
 }
 
-pub(crate) fn convolve(c: &Conv, x: &[u8], dims: &[usize], dst: &mut [u8], scratch: &mut [u8]) {
+fn scalar(c: &Conv, x: &[u8], dims: &[usize], start: usize, dst: &mut [u8], scratch: &mut [u8]) {
     let depth = c.depth();
     let input = &mut scratch[..depth];
     for (i, row) in dst.chunks_exact_mut(c.outputs).enumerate() {
-        window(c, x, dims, i, input);
+        window(c, x, dims, start + i, input);
         for (block, out) in row.chunks_mut(16).enumerate() {
             let mut sums = [0i32; 16];
             let offset = block * 16;
@@ -56,6 +56,132 @@ pub(crate) fn convolve(c: &Conv, x: &[u8], dims: &[usize], dst: &mut [u8], scrat
                     c.activation[q as usize]
                 };
             }
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+mod x86;
+
+type TileKernel = unsafe fn(&Conv, &[u8], &mut [u8]);
+
+/// A kernel is selected once at session creation, before entering the hot path.
+#[derive(Clone, Copy)]
+pub struct Cpu {
+    pub(crate) name: &'static str,
+    tile: usize,
+    run: Option<TileKernel>,
+}
+
+impl Cpu {
+    pub fn name(self) -> &'static str {
+        self.name
+    }
+
+    pub fn portable() -> Self {
+        Self {
+            name: "portable",
+            tile: 1,
+            run: None,
+        }
+    }
+
+    pub fn detect() -> Self {
+        #[cfg(target_arch = "x86_64")]
+        if is_x86_feature_detected!("avx512vnni")
+            && is_x86_feature_detected!("avx512bw")
+            && is_x86_feature_detected!("avx512vl")
+        {
+            return Self {
+                name: "avx512vnni",
+                tile: 8,
+                run: Some(x86::vnni),
+            };
+        }
+        Self::portable()
+    }
+
+    pub(crate) fn scratch(self, depth: usize) -> usize {
+        depth * self.tile
+    }
+
+    pub(crate) fn convolve(
+        self,
+        c: &Conv,
+        x: &[u8],
+        dims: &[usize],
+        dst: &mut [u8],
+        scratch: &mut [u8],
+    ) {
+        let mut start = 0;
+        if let Some(kernel) = self.run {
+            let depth = c.depth();
+            let tile = self.tile;
+            let step = tile * c.outputs;
+            for out in dst.chunks_exact_mut(step) {
+                let direct = c.kernel == 1 && c.stride == 1 && c.channels == depth;
+                let patch = if direct {
+                    &x[start * depth..(start + tile) * depth]
+                } else {
+                    let block = &mut scratch[..depth * tile];
+                    for (index, row) in block.chunks_exact_mut(depth).enumerate() {
+                        window(c, x, dims, start + index, row);
+                    }
+                    block
+                };
+                // SAFETY: detect checks ISA support. Validated model geometry
+                // guarantees exactly tile * depth input bytes and tile * O output bytes.
+                unsafe {
+                    kernel(c, patch, out);
+                }
+                if !c.activation.is_empty() {
+                    for v in out {
+                        *v = c.activation[*v as usize];
+                    }
+                }
+                start += tile;
+            }
+        }
+        scalar(c, x, dims, start, &mut dst[start * c.outputs..], scratch);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dispatched_dot_products_match_scalar_on_borders_and_channel_tails() {
+        for (channels, outputs, kernel, stride) in [(3, 17, 3, 2), (16, 2, 1, 1), (5, 16, 3, 1)] {
+            let mut c = Conv {
+                channels,
+                outputs,
+                kernel,
+                stride,
+                pad_value: 75,
+                zero: 123,
+                weights: vec![],
+                bias: vec![17; outputs.next_multiple_of(16)],
+                scale: vec![1. / 233.; outputs.next_multiple_of(16)],
+                activation: (0..=255).rev().collect(),
+            };
+            c.weights = (0..c.depth() * outputs.next_multiple_of(16))
+                .map(|k| (k * 91) as u8)
+                .collect();
+            c.validate().unwrap();
+            let x: Vec<_> = (0..7 * 11 * channels).map(|i| (i * 137) as u8).collect();
+            let run = |cpu: Cpu| {
+                let mut out = vec![0; 7usize.div_ceil(stride) * 11usize.div_ceil(stride) * outputs];
+                cpu.convolve(
+                    &c,
+                    &x,
+                    &[1, 7, 11, channels],
+                    &mut out,
+                    &mut vec![0; cpu.scratch(c.depth())],
+                );
+                out
+            };
+            assert_eq!(run(Cpu::detect()), run(Cpu::portable()));
         }
     }
 }

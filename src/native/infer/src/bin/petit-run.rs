@@ -11,7 +11,13 @@ fn main() -> Result<()> {
         !args.is_empty() && args.len() <= 2,
         "usage: petit-run MODEL.petit [TRACE_DIRECTORY] < frames.f32 > predictions.f32"
     );
-    let mut session = Session::new(Model::load(&std::fs::read(&args[0])?)?);
+    let cpu = if std::env::var_os("PETIT_SCALAR").is_some() {
+        petit_infer::Cpu::portable()
+    } else {
+        petit_infer::Cpu::detect()
+    };
+    eprintln!("kernel: {}", cpu.name());
+    let mut session = Session::with_cpu(Model::load(&std::fs::read(&args[0])?)?, cpu);
     let mut stdin = io::stdin().lock();
     let mut stdout = io::stdout().lock();
     let mut count = 0;

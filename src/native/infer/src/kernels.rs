@@ -2,7 +2,7 @@ mod conv;
 mod float;
 mod movement;
 
-pub(crate) use conv::convolve;
+pub use conv::Cpu;
 pub(crate) use float::{binary, resize, softmax};
 pub(crate) use movement::{concat, gather, pad, slice, transpose};
 

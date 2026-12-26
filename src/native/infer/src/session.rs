@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 /// One reusable execution context. Write directly into input_mut() before each run.
 pub struct Session {
     model: Model,
+    cpu: kernels::Cpu,
     arena: Vec<f32>,
     scratch: Vec<u8>,
 }
@@ -22,6 +23,9 @@ pub struct Observation<'a> {
 
 impl Session {
     pub fn new(model: Model) -> Self {
+        Self::with_cpu(model, kernels::Cpu::detect())
+    }
+    pub fn with_cpu(model: Model, cpu: kernels::Cpu) -> Self {
         let depth = model
             .steps
             .iter()
@@ -33,7 +37,8 @@ impl Session {
             .unwrap_or(0);
         Self {
             arena: vec![0.; model.words],
-            scratch: vec![0; depth],
+            scratch: vec![0; cpu.scratch(depth)],
+            cpu,
             model,
         }
     }
@@ -68,7 +73,7 @@ impl Session {
                     after,
                     end: offset + words,
                 };
-                dispatch(&step.op, &src, shape, out, &mut self.scratch);
+                dispatch(self.cpu, &step.op, &src, shape, out, &mut self.scratch);
             }
             if let Some(start) = start {
                 let elapsed = start.elapsed();
@@ -125,7 +130,14 @@ impl Inputs<'_> {
     }
 }
 
-fn dispatch(op: &Op, x: &Inputs<'_>, shape: &Shape, out: &mut [f32], scratch: &mut [u8]) {
+fn dispatch(
+    cpu: kernels::Cpu,
+    op: &Op,
+    x: &Inputs<'_>,
+    shape: &Shape,
+    out: &mut [f32],
+    scratch: &mut [u8],
+) {
     let dims = &shape.dims;
     let n = shape.len();
     macro_rules! movement{
@@ -143,7 +155,7 @@ fn dispatch(op: &Op, x: &Inputs<'_>, shape: &Shape, out: &mut [f32], scratch: &m
             kernels::quantize(x.words(0), *q, &mut bytemuck::cast_slice_mut(out)[..n])
         }
         Op::Dequantize(q) => kernels::dequantize(x.bytes(0), *q, out),
-        Op::Conv(c) => kernels::convolve(
+        Op::Conv(c) => cpu.convolve(
             c,
             x.bytes(0),
             x.dims(0),

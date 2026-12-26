@@ -8,5 +8,6 @@ mod shape;
 
 #[cfg(feature = "compiler")]
 pub use compiler::{compile, inspect};
+pub use kernels::Cpu;
 pub use model::Model;
 pub use session::{Observation, Session};
