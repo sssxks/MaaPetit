@@ -180,7 +180,7 @@ gradle -p android assembleDebug "-PfishModel=$q8/spatial/fish_det.onnx" "-Psearc
 
 ### ARM64 激活函数查表实验
 
-沿用上一节生成的两个 INT8 模型。使用完整 Android NDK，包含 sysroot 和 Clang 的 NEON 头文件。项目从与应用相同版本的 ORT Android AAR 提取 C API 头文件。
+沿用上一节生成的两个 INT8 模型。安装 Rust 的 `aarch64-linux-android` 目标和包含 sysroot 的 Android NDK。项目从与应用相同版本的 ORT Android AAR 提取 C API 头文件。
 
 ```powershell
 $q8 = "$PWD/.build/riir-android/q8"
@@ -190,7 +190,7 @@ gradle -p android assembleDebug lintDebug "-PlookupModels=$q8/lookup"
 
 `lookupModels` 同时提供完整和搜索模型，不能与 `fishModel`、`searchModel` 混用。普通构建不包含自定义库。恢复上一节的构建参数就能对照。不要单独把查表模型交给未注册 `petit.Lookup` 的运行时。
 
-[转换工具](../tools/fuse_fish.py) 在 ORT 完成 CPU 布局优化后，将 45 组量化激活和 12 组包含浮点转换的激活各自对所有 256 个字节输入求值。保留每组原始的量化舍入和饱和行为。[NEON 内核](src/debug/c/lookup.c) 使用四组 64 字节表执行替换。优化图依赖 ORT 的内部算子和布局，已验证环境是 ORT 1.22.0、Windows x64 生成和 Android arm64 执行。换版本或模型后应重新生成并核对输出。
+[转换工具](../tools/fuse_fish.py) 在 ORT 完成 CPU 布局优化后，将 45 组量化激活和 12 组包含浮点转换的激活各自对所有 256 个字节输入求值。保留每组原始的量化舍入和饱和行为。[Rust NEON 内核](src/debug/rust/lookup.rs) 使用四组 64 字节表执行替换。[C 适配层](src/debug/c/lookup.c) 负责 ORT 注册、张量校验和并行分块。优化图依赖 ORT 的内部算子和布局，已验证环境是 ORT 1.22.0、Windows x64 生成和 Android arm64 执行。换版本或模型后应重新生成并核对输出。
 
 使用相同画面分别回放 full 和 fast，固定线程数和海岸后端。开启 `-e operators yes` 后检查 `Lookup` 和 `QLinearConv` 各自的次数和耗时，另跑不含跟踪的耗时对照。先比较同一分辨率的结果，再评估自动切换。
 
