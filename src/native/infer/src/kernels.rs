@@ -76,12 +76,13 @@ fn add_slice(lhs: &[u8], rhs: &[u8], [a, b, c]: [Quant; 3], dst: &mut [u8]) {
 
 pub(crate) fn max_pool(src: &[u8], dims: &[usize], size: usize, dst: &mut [u8]) {
     let (h, w, c) = (dims[1], dims[2], dims[3]);
-    let pad = size / 2;
+    let before = (size - 1) / 2;
+    let after = size / 2;
     for (i, output) in dst.chunks_exact_mut(c).enumerate() {
         let (y, x) = (i / w, i % w);
         output.fill(0);
-        for row in y.saturating_sub(pad)..(y + pad + 1).min(h) {
-            for col in x.saturating_sub(pad)..(x + pad + 1).min(w) {
+        for row in y.saturating_sub(before)..(y + after + 1).min(h) {
+            for col in x.saturating_sub(before)..(x + after + 1).min(w) {
                 let start = (row * w + col) * c;
                 for (out, &v) in output.iter_mut().zip(&src[start..start + c]) {
                     *out = (*out).max(v);

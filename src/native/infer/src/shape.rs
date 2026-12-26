@@ -217,7 +217,7 @@ pub(crate) fn infer(step: &Step, values: &[Shape]) -> Result<Shape> {
         MaxPool { size } => {
             x.expect(Byte)?;
             ensure!(
-                rank == 4 && dims[0] == 1 && *size == 5,
+                rank == 4 && dims[0] == 1 && matches!(size, 2 | 5),
                 "unsupported max pool"
             );
             Ok(x.clone())

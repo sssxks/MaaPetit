@@ -59,15 +59,21 @@ impl Params<'_> {
         let groups = usize::try_from(node.int("group", 1))?;
         let channels = c.checked_mul(groups).context("channel overflow")?;
         let pad = (k / 2) as i64;
+        let upper = k == 2
+            && groups == 1
+            && node.string("auto_pad", b"NOTSET") == b"SAME_UPPER"
+            && node.list("pads").is_none()
+            && node.list("strides").unwrap_or(&[1, 1]) == [1, 1];
         let stride = node.list("strides").unwrap_or(&[1, 1]);
         ensure!(
             (1..=4096).contains(&outputs)
                 && (1..=4096).contains(&channels)
-                && matches!(k, 1 | 3)
+                && (matches!(k, 1 | 3) || upper)
                 && w == k
                 && (groups == 1 || (groups == outputs && c == 1 && k == 3))
-                && node.string("auto_pad", b"NOTSET") == b"NOTSET"
-                && node.list("pads").unwrap_or(&[0; 4]) == [pad; 4]
+                && (upper
+                    || (node.string("auto_pad", b"NOTSET") == b"NOTSET"
+                        && node.list("pads").unwrap_or(&[0; 4]) == [pad; 4]))
                 && node.list("dilations").is_none_or(|d| d == [1, 1])
                 && node.list("kernel_shape").is_none_or(|d| d == [k as i64; 2])
                 && matches!(stride, [1, 1] | [2, 2]),
@@ -79,13 +85,27 @@ impl Params<'_> {
             vec![0.; outputs]
         };
         ensure!(bias.len() == outputs, "expected per-channel bias");
+        let weights = self.floats(1)?;
+        // SAME_UPPER places the extra padding at the bottom and right.
+        // Embed the four taps in the existing centered 3x3 kernel.
+        let (size, weights) = if upper {
+            let taps = weights
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|&[a, b, c, d]| [0., 0., 0., 0., a, b, 0., c, d])
+                .collect();
+            (3, taps)
+        } else {
+            (k, weights.into_owned())
+        };
         Ok(Filter {
             outputs,
             channels,
-            size: k,
+            size,
             stride: stride[0] as usize,
             depthwise: groups != 1,
-            weights: self.floats(1)?.into_owned(),
+            weights,
             bias,
         })
     }
@@ -108,7 +128,7 @@ impl Activation {
 pub(crate) enum Reference {
     Conv(Filter),
     Activate(Activation),
-    MaxPool5,
+    MaxPoolSame(usize),
     MaxPool2,
     GlobalMean,
     Nearest2x,
@@ -132,7 +152,7 @@ impl Reference {
                 }
                 vec![1, f.outputs, oh, ow]
             }
-            Self::Activate(_) | Self::MaxPool5 => input.dims.clone(),
+            Self::Activate(_) | Self::MaxPoolSame(_) => input.dims.clone(),
             Self::MaxPool2 => vec![1, c, h / 2, w / 2],
             Self::GlobalMean => vec![1, c, 1, 1],
             Self::Nearest2x => vec![1, c, h * 2, w * 2],
@@ -173,13 +193,15 @@ impl Reference {
                     *dst = src.iter().sum::<f32>() / n as f32;
                 }
             }
-            Self::MaxPool5 => {
+            Self::MaxPoolSame(size) => {
+                let before = (size - 1) / 2;
+                let after = size / 2;
                 let (h, w) = (dims[2], dims[3]);
                 for (src, dst) in x.chunks_exact(h * w).zip(y.chunks_exact_mut(h * w)) {
                     for (i, out) in dst.iter_mut().enumerate() {
                         let (r, c) = (i / w, i % w);
-                        let rows = r.saturating_sub(2)..(r + 3).min(h);
-                        let cols = c.saturating_sub(2)..(c + 3).min(w);
+                        let rows = r.saturating_sub(before)..(r + after + 1).min(h);
+                        let cols = c.saturating_sub(before)..(c + after + 1).min(w);
                         *out = rows
                             .flat_map(|row| &src[row * w + cols.start..row * w + cols.end])
                             .copied()
@@ -284,6 +306,18 @@ impl Filter {
 }
 
 #[cfg(test)]
+#[test]
+fn same_upper_max_pool_looks_down_and_right_in_both_layouts() {
+    let x = [3u8, 7, 5, 8, 2, 1];
+    let mut actual = [0; 6];
+    crate::kernels::max_pool(&x, &[1, 2, 3, 1], 2, &mut actual);
+    assert_eq!(actual, [8, 7, 5, 8, 2, 1]);
+    let mut y = [0.; 6];
+    Reference::MaxPoolSame(2).run(&x.map(f32::from), &[1, 1, 2, 3], &mut y);
+    assert_eq!(y, actual.map(f32::from));
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -291,7 +325,7 @@ mod tests {
     fn pooling_ignores_padding_even_for_negative_channels() {
         let x = [-4., -5., -6., -2., -3., 1., 7., 2., 9., 3.];
         let mut out = [0.; 10];
-        Reference::MaxPool5.run(&x, &[1, 2, 1, 5], &mut out);
+        Reference::MaxPoolSame(5).run(&x, &[1, 2, 1, 5], &mut out);
         assert_eq!(out, [-4., -2., -2., -2., -2., 7., 9., 9., 9., 9.]);
     }
 }

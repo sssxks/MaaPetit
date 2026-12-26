@@ -240,12 +240,12 @@ impl Calibrator {
                             packed(plan.push(&name, vec![src], Op::Lookup(table))?, q)
                         }
                     }
-                    Reference::MaxPool2 | Reference::MaxPool5 => {
+                    Reference::MaxPool2 | Reference::MaxPoolSame(_) => {
                         let (src, x) = plan.image(v(0), ranges[inputs[0]])?;
-                        let pool = if matches!(*layer, Reference::MaxPool2) {
-                            Op::MaxPool2x2
+                        let pool = if let Reference::MaxPoolSame(size) = *layer {
+                            Op::MaxPool { size }
                         } else {
-                            Op::MaxPool { size: 5 }
+                            Op::MaxPool2x2
                         };
                         packed(plan.push(&name, vec![src], pool)?, x)
                     }

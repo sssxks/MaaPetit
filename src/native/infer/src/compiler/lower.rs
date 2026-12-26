@@ -264,13 +264,21 @@ impl<'a> Builder<'a> {
             ("", "MaxPool") if n.list("kernel_shape") == Some(&[2, 2]) => {
                 ensure!(
                     n.list("pads").unwrap_or(&[0; 4]) == [0; 4]
-                        && n.list("strides") == Some(&[2, 2])
                         && n.int("ceil_mode", 0) == 0
-                        && n.list("dilations").is_none_or(|d| d == [1, 1])
-                        && n.string("auto_pad", b"NOTSET") == b"NOTSET",
-                    "expected stride-two unpadded max pool"
+                        && n.list("dilations").is_none_or(|d| d == [1, 1]),
+                    "unsupported 2x2 max pooling"
                 );
-                Op::Calibration(Box::new(Reference::MaxPool2))
+                let pool = match (
+                    n.list("strides").unwrap_or(&[1, 1]),
+                    n.string("auto_pad", b"NOTSET"),
+                ) {
+                    ([2, 2], b"NOTSET") => Reference::MaxPool2,
+                    ([1, 1], b"SAME_UPPER") if n.list("pads").is_none() => {
+                        Reference::MaxPoolSame(2)
+                    }
+                    _ => bail!("unsupported 2x2 max pooling geometry"),
+                };
+                Op::Calibration(Box::new(pool))
             }
             ("", "MaxPool") | ("com.microsoft", "NhwcMaxPool") => {
                 ensure!(
@@ -283,7 +291,7 @@ impl<'a> Builder<'a> {
                     "expected 5x5 same max pool"
                 );
                 if n.domain.is_empty() {
-                    Op::Calibration(Box::new(Reference::MaxPool5))
+                    Op::Calibration(Box::new(Reference::MaxPoolSame(5)))
                 } else {
                     Op::MaxPool { size: 5 }
                 }
