@@ -8,6 +8,7 @@
 | `task` | 任务参数、目标复核、钓鱼与摆花状态机 | [钓鱼目标](task/src/target.rs)、 [整阵](task/src/flower.rs)、[单格](task/src/placement.rs) |
 | `game` | 把界面观测转换为任务输入，处理平台相关的视角、坐标和动作映射 | [PC](game/src/pc.rs)、[触屏](game/src/touch.rs) |
 | `hud` | 画面识别、布局与手势标定 | [海岸](hud/src/shore.rs)、 [建造界面](hud/src/flower.rs)、[卡片定位](hud/src/inventory.rs) |
+| `infer` | 离线校准、INT8 推理和算子分析 | [生成和验证模型](infer/README.md)、[运行会话](infer/src/session.rs) |
 | `python` | PyO3 扩展 `maapetit._native`，连接 NumPy 和同步输入回调 | [桌面任务](../maapetit/agent/action/flower_placement.py) |
 | `ffi` | 调用方持有内存的 C ABI、触屏坐标映射和 JVM 示例 | [C 头文件](ffi/petit_agent.h)、[Java](ffi/examples/FlowerPlan.java)、[Android 样例](../../android/README.md) |
 

@@ -139,6 +139,23 @@ adb shell am instrument -w -e mode replay -e scan yes -e threads 2 -e operators 
 
 实机巡逻加 `-e timings yes` 记录取帧、处理、请求至决策、画面交付至决策、排队时间，以及预取状态和输入位移。巡逻行中的时间以毫秒为单位，`fast` 表示本帧使用搜索模型。收竿后另记一行以微秒为单位的采样、可选存图、OCR 会话初始化和识别耗时。实际抛竿会消耗体力。
 
+### Rust INT8 推理
+
+先按 [校准和验证说明](../src/native/infer/README.md) 生成模型。下面从仓库根目录运行，`gradle` 和 NDK 的准备同上。指定鱼影目录需要同时提供 `fish_det.petit` 和 `fish_search.petit`。
+
+```powershell
+$models = (Resolve-Path .build/int8).Path
+gradle -p android assembleDebug "-PpetitModels=$models/fish"
+gradle -p android assembleDebug "-PpetitModels=$models/fish" "-PcoastModel=$models/coastal/coastal_seg.petit"
+```
+
+第一行构建命令只切换鱼影，巡逻仍优先让 NNAPI 处理海岸。第二行同时让 CPU 运行海岸分割，便于在没有合适 NNAPI 驱动的设备上对照。可以单独用 `-PreticleModel=绝对路径/reticle_cls.petit` 指定已校准的准星分类器。未指定时继续用随仓库提供的 ONNX。手机上的调试 APK 仍保留渔获文字识别等所需的 ONNX Runtime。
+
+- 启用编译版鱼影时，移动中才使用快速搜索，至少每隔 300 ms 重新运行完整检测。原地确认和瞄准都用完整模型。
+- 跑离线画面时用 `-e mode replay -e format png -e scan yes -e threads 3 -e shoreProvider auto -e search auto`。分别用 `full` 和 `fast` 固定检测分辨率。用 `-e operators yes` 另采算子耗时。用 `-e masks yes` 可导出逐帧的 320×192 分割类别。
+- 同一张图里，海岸与鱼影的推理可能并发。`scanUs` 从读位图开始到两路结果齐备，`shoreUs` 从 HUD 完成量到分割结束，包括视口变换和提交。`viewUs`、`submitUs` 单列这两段。各项存在重叠，不能相加得到总耗时。
+- 用无线调试长测时，让 `am instrument` 在手机端把标准输出重定向到自己的测试日志，结束后再取回。逐帧把日志送回电脑可能在网络不稳时阻塞巡逻。
+
 ### 试验性 INT8 模型
 
 默认构建保留原权重。鱼影和海岸模型均接受相同的 FP32 张量。准备互不重叠的校准和验证游戏截图，使用默认布局的横屏完整画面。下面从仓库根目录运行，$cal 和 $val 为两个 PowerShell 路径数组。鱼影验证使用桌面动态库，其他系统用 --dll 指定对应路径。
