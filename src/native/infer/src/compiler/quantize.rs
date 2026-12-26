@@ -3,7 +3,7 @@
 //! are affine per tensor. Only the model boundaries and decoder need floats.
 use super::calibration::{Calibrator, Range};
 use super::params::{pack, remap};
-use super::reference::{Filter, Reference};
+use super::reference::{Activation, Filter, Reference};
 use crate::Model;
 use crate::op::{Binary, Depthwise, Op, Quant, Step};
 use crate::shape::{self, Shape};
@@ -140,7 +140,8 @@ impl Calibrator {
         }
         let mut clips = vec![None; model.steps()];
         for (i, s) in model.steps.iter().enumerate() {
-            if matches!(&s.op,Op::Calibration(op) if matches!(**op,Reference::Clip(_))) {
+            if matches!(&s.op,Op::Calibration(op) if matches!(**op,Reference::Activate(Activation::Clip(_))))
+            {
                 let src = s.inputs[0];
                 if uses[src] == 1
                     && matches!(&model.steps[src].op,Op::Calibration(op) if matches!(**op,Reference::Conv(_)))
@@ -166,7 +167,7 @@ impl Calibrator {
                         let kernel = filter.quantize(x, q)?;
                         packed(plan.push(&name, vec![src], kernel)?, q)
                     }
-                    Reference::Clip(ceiling) => {
+                    Reference::Activate(f) => {
                         if clips[inputs[0]] == Some(i) {
                             v(0)
                         } else {
@@ -174,8 +175,8 @@ impl Calibrator {
                             let table = (0..=255)
                                 .map(|b| {
                                     let raw = (b as f32 - x.zero as f32) * x.scale;
-                                    ((raw.clamp(0., ceiling) / q.scale).round_ties_even()
-                                        + q.zero as f32) as u8
+                                    ((f.apply(raw) / q.scale).round_ties_even() + q.zero as f32)
+                                        as u8
                                 })
                                 .collect();
                             packed(plan.push(&name, vec![src], Op::Lookup(table))?, q)
@@ -205,6 +206,17 @@ impl Calibrator {
                         packed(plan.push(&name, vec![flat], up)?, x)
                     }
                 },
+                Op::Slice { start, dims } if v(0).quant.is_some() => {
+                    let nhwc = |x: &[usize]| vec![x[0], x[2], x[3], x[1]];
+                    let op = Op::Slice {
+                        start: nhwc(&start),
+                        dims: nhwc(&dims),
+                    };
+                    Value {
+                        id: plan.push(&name, vec![v(0).id], op)?,
+                        quant: v(0).quant,
+                    }
+                }
                 Op::Resize { height, width }
                     if v(0).quant.is_some()
                         && i + 1 < ranges.len()

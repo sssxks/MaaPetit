@@ -182,6 +182,10 @@ pub(super) fn optimize(mut steps: Vec<Step>, shapes: &[Shape]) -> Vec<Step> {
             }
         }
     }
+    compact(steps)
+}
+
+pub(super) fn compact(steps: Vec<Step>) -> Vec<Step> {
     let mut live = vec![false; steps.len()];
     *live.last_mut().unwrap() = true;
     for (i, s) in steps.iter().enumerate().rev() {

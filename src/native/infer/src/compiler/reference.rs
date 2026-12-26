@@ -57,9 +57,23 @@ impl Params<'_> {
     }
 }
 
+pub(crate) enum Activation {
+    Clip(f32),
+    Silu,
+}
+
+impl Activation {
+    pub(super) fn apply(&self, a: f32) -> f32 {
+        match self {
+            Self::Silu => a * (1. / (1. + (-a).exp())),
+            Self::Clip(max) => a.clamp(0., *max),
+        }
+    }
+}
+
 pub(crate) enum Reference {
     Conv(Filter),
-    Clip(f32),
+    Activate(Activation),
     MaxPool5,
     Nearest2x,
 }
@@ -82,7 +96,7 @@ impl Reference {
                 }
                 vec![1, f.outputs, oh, ow]
             }
-            Self::Clip(_) | Self::MaxPool5 => input.dims.clone(),
+            Self::Activate(_) | Self::MaxPool5 => input.dims.clone(),
             Self::Nearest2x => vec![1, c, h * 2, w * 2],
         };
         elements(&dims)?;
@@ -95,9 +109,9 @@ impl Reference {
     pub(crate) fn run(&self, x: &[f32], dims: &[usize], y: &mut [f32]) {
         match self {
             Self::Conv(f) => f.run(x, dims[2], dims[3], y),
-            Self::Clip(max) => {
+            Self::Activate(f) => {
                 for (v, &a) in y.iter_mut().zip(x) {
-                    *v = a.clamp(0., *max);
+                    *v = f.apply(a);
                 }
             }
             Self::MaxPool5 => {

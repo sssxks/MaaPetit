@@ -1,6 +1,6 @@
-use super::Reference;
 use super::node::{Attributes, axis, reshape};
 use super::params::{Params, Weights, dimensions, remap};
+use super::reference::{Activation, Reference};
 use crate::Model;
 use crate::op::{Binary, Op, Step};
 use crate::shape::{self, Shape};
@@ -48,7 +48,21 @@ pub(super) fn reference(graph: &Graph<'_>) -> Result<Model> {
         b.shapes.iter().all(|s| s.kind == shape::Kind::Float),
         "calibration expects a floating point network"
     );
-    Model::prepare(b.steps)
+    let mut steps = b.steps;
+    // Combine only x * sigmoid(x). Keep a shared sigmoid live for other consumers.
+    for i in 1..steps.len() {
+        if !matches!(steps[i].op, Op::Binary(Binary::Mul)) || b.shapes[i].dims.len() != 4 {
+            continue;
+        }
+        let (a, b) = (steps[i].inputs[0], steps[i].inputs[1]);
+        // The tape is topologically ordered, so the sigmoid must follow x.
+        let (src, gate) = (a.min(b), a.max(b));
+        if matches!(steps[gate].op, Op::Sigmoid) && steps[gate].inputs == [src] {
+            steps[i].inputs = vec![src];
+            steps[i].op = Op::Calibration(Box::new(Reference::Activate(Activation::Silu)));
+        }
+    }
+    Model::prepare(super::optimize::compact(steps))
 }
 
 fn parse<'a>(graph: &'a Graph<'a>) -> Result<Builder<'a>> {
@@ -169,7 +183,9 @@ impl<'a> Builder<'a> {
         };
         let command = match key {
             ("", "Conv") => Op::Calibration(Box::new(Reference::Conv(p.filter()?))),
-            ("", "Relu") => Op::Calibration(Box::new(Reference::Clip(f32::INFINITY))),
+            ("", "Relu") => Op::Calibration(Box::new(Reference::Activate(Activation::Clip(
+                f32::INFINITY,
+            )))),
             ("", "Clip") => {
                 let a = p.floats(1)?;
                 let b = p.floats(2)?;
@@ -177,7 +193,7 @@ impl<'a> Builder<'a> {
                     *a == [0.] && b.len() == 1 && b[0] > 0.,
                     "expected clipped ReLU"
                 );
-                Op::Calibration(Box::new(Reference::Clip(b[0])))
+                Op::Calibration(Box::new(Reference::Activate(Activation::Clip(b[0]))))
             }
             ("", "QuantizeLinear") => Op::Quantize(p.quant(1)?),
             ("", "DequantizeLinear") => Op::Dequantize(p.quant(1)?),
