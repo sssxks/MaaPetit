@@ -38,7 +38,34 @@ final class CoastMask implements AutoCloseable {
 
     String finishProfile() throws OrtException { return session.endProfiling(); }
 
-    CoastMask(Context context, ScanOptions tuning, String profile) throws IOException, OrtException {
+    private final ScanOptions.Shore provider;
+
+    String configuration() { return "shore=" + provider + " parallel=" + (worker != null); }
+
+    static CoastMask open(Context context, ScanOptions options, String profile) throws IOException, OrtException {
+        if (options.shore() != ScanOptions.Shore.AUTO) return new CoastMask(context, options, profile);
+        if (android.os.Build.VERSION.SDK_INT >= 29
+                && OrtEnvironment.getAvailableProviders().contains(ai.onnxruntime.OrtProvider.NNAPI)) {
+            try {
+                var mask = new CoastMask(context, options.withShore(ScanOptions.Shore.NNAPI_FP16), profile);
+                // Some drivers defer compilation until the first run. Probe once
+                // before the joystick is down, never switch models mid-gesture.
+                try {
+                    mask.infer();
+                    return mask;
+                } catch (OrtException | RuntimeException | Error error) {
+                    mask.close();
+                    throw error;
+                }
+            } catch (OrtException | UnsupportedOperationException unavailable) {
+                android.util.Log.w("MaaPetit", "NNAPI unavailable, using serial CPU scans", unavailable);
+            }
+        }
+        return new CoastMask(context, options.withShore(ScanOptions.Shore.CPU), profile);
+    }
+
+    private CoastMask(Context context, ScanOptions tuning, String profile) throws IOException, OrtException {
+        provider = tuning.shore();
         try (var stream = new DataInputStream(context.getAssets().open("coastal_seg.onnx"));
              var options = new OrtSession.SessionOptions()) {
             // Android AssetInputStream reports the remaining asset length.

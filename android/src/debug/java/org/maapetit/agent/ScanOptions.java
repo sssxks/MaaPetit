@@ -8,21 +8,26 @@ import java.util.EnumSet;
 
 /** Device-specific ORT settings. The task sees only the resulting observations. */
 record ScanOptions(int fishThreads, int shoreThreads, boolean spin, Shore shore, boolean parallel) {
-    enum Shore { CPU, NNAPI, NNAPI_FP16 }
+    enum Shore { AUTO, CPU, NNAPI, NNAPI_FP16 }
 
     static ScanOptions parse(String mode, Bundle args) {
         boolean test = "benchmark".equals(mode) || "replay".equals(mode);
         boolean patrol = "patrol".equals(mode);
         int fish = test || patrol ? count(args, "threads", patrol ? 3 : 0) : 0;
         boolean spin = !test || !"no".equals(args.getString("spin"));
-        Shore shore = switch (args.getString("shoreProvider", "cpu")) {
+        Shore shore = switch (args.getString("shoreProvider", patrol ? "auto" : "cpu")) {
+            case "auto" -> Shore.AUTO;
             case "cpu" -> Shore.CPU;
             case "nnapi" -> Shore.NNAPI;
             case "nnapi16" -> Shore.NNAPI_FP16;
-            default -> throw new IllegalArgumentException("Expected cpu, nnapi or nnapi16");
+            default -> throw new IllegalArgumentException("Expected auto, cpu, nnapi or nnapi16");
         };
         return new ScanOptions(fish, test ? count(args, "shoreThreads", 2) : 2, spin, shore,
-                "yes".equals(args.getString("parallel")));
+                "yes".equals(args.getString("parallel", shore == Shore.AUTO ? "yes" : "no")));
+    }
+
+    ScanOptions withShore(Shore selected) {
+        return new ScanOptions(fishThreads, shoreThreads, spin, selected, parallel && selected != Shore.CPU);
     }
 
     private static int count(Bundle args, String key, int fallback) {

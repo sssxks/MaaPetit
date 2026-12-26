@@ -105,7 +105,7 @@ public final class CoastalRun extends Instrumentation {
             Debug.startMethodTracingSampling(trace.getAbsolutePath(), 32 * 1024 * 1024, 5000);
         }
         try (var mask = "yes".equals(args.getString("scan"))
-                ? new CoastMask(getTargetContext(), options, profile("shore")) : null) {
+                ? CoastMask.open(getTargetContext(), options, profile("shore")) : null) {
             String result;
             if (mask != null && "yes".equals(args.getString("masks"))) {
                 var path = new File(getTargetContext().getCacheDir(), "coast-masks.bin");
@@ -178,7 +178,8 @@ public final class CoastalRun extends Instrumentation {
             }
             configureCapture(game, mode);
             if ("benchmark".equals(mode)) {
-                try (var mask = new CoastMask(getTargetContext(), options, null)) {
+                try (var mask = CoastMask.open(getTargetContext(), options, null)) {
+                    report(mask.configuration());
                     return benchmark(game, core, models, mask);
                 }
             }
@@ -189,7 +190,8 @@ public final class CoastalRun extends Instrumentation {
                 return "鱼影 " + scene.fish().size() + " 条，鱼竿" +
                         ((flags & CoastalCore.READY) != 0 ? "已就绪" : "未就绪");
             }
-            try (var mask = patrol != null ? new CoastMask(getTargetContext(), options, null) : null) {
+            try (var mask = patrol != null ? CoastMask.open(getTargetContext(), options, null) : null) {
+                if (mask != null) report(mask.configuration());
                 return drive(game, core, models, mask, patrol);
             }
         }
