@@ -63,3 +63,4 @@ mod tests;
 
 mod desktop;
 mod food;
+mod model;
