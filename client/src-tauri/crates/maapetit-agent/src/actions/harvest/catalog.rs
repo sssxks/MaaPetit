@@ -63,14 +63,9 @@ static NAMES: LazyLock<HashMap<String, Species>> = LazyLock::new(|| {
             }
         }
     }
-    for row in include_str!("../glen/species.txt").lines() {
-        let mut parts = row.split('|');
-        if let Some(species) = parts
-            .next()
-            .and_then(|name| names.get(&fold(name)))
-            .copied()
-        {
-            for alias in parts {
+    for fish in petit_task::FishSpecies::all() {
+        if let Some(species) = names.get(&fold(fish.name)).copied() {
+            for alias in fish.aliases() {
                 names.entry(fold(alias)).or_insert(species);
             }
         }

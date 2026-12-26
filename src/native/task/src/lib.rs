@@ -7,6 +7,7 @@ mod flower;
 mod patrol;
 mod placement;
 mod recast;
+mod species;
 mod target;
 
 pub use coastal::{Action as CastAction, Cast, CastTiming, Observation as CastObservation};
@@ -21,4 +22,5 @@ pub use flower::{MAX_SIDE, Plan, prepare as prepare_flowers, stock as flower_sto
 pub use patrol::{Intent, Patrol, PierEdge, Shore, TargetLock};
 pub use placement::next as next_placement;
 pub use recast::{Nearest, RouteRecast};
+pub use species::{FishRarity, FishSpecies};
 pub use target::{Action as TargetAction, Outcome as TargetOutcome, Reporting, Target};

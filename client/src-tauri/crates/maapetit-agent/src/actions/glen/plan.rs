@@ -1,9 +1,10 @@
 //! Compile the daily ledger into species quotas. A draft never consumes quota.
 use super::super::zh;
 
+use petit_task::FishSpecies;
 use serde::Deserialize;
 use serde_json::Value;
-use std::{collections::HashMap, sync::LazyLock};
+use std::collections::HashMap;
 use unicode_normalization::UnicodeNormalization;
 
 type Species = &'static str;
@@ -12,18 +13,8 @@ type Counts = HashMap<Species, u32>;
 // Each row starts with the canonical ledger name, followed by its exact UI
 // names and observed OCR aliases. Do not guess clipped names at point of sale.
 fn species(text: &str) -> Option<Species> {
-    static FISH: LazyLock<HashMap<Species, Species>> = LazyLock::new(|| {
-        let mut map = HashMap::new();
-        for row in include_str!("species.txt").lines() {
-            let name = row.split('|').next().unwrap();
-            for word in row.split('|') {
-                map.insert(word, name);
-            }
-        }
-        map
-    });
-    if let Some(&name) = FISH.get(text.trim()) {
-        return Some(name);
+    if let Some(fish) = FishSpecies::lookup(text.trim()) {
+        return Some(fish.name);
     }
     let folded = zh::normalize(&text.nfkc().collect::<String>());
     let key = if folded.is_ascii() {
@@ -37,7 +28,7 @@ fn species(text: &str) -> Option<Species> {
     } else {
         folded.split_whitespace().collect()
     };
-    FISH.get(key.as_str()).copied()
+    FishSpecies::lookup(&key).map(|fish| fish.name)
 }
 
 fn add(counts: &mut Counts, map: &Value) {
