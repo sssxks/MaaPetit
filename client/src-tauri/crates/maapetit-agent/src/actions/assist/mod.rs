@@ -14,7 +14,9 @@ use serde::Deserialize;
 use std::time::{Duration, Instant};
 
 use super::{color_template as template, input, journal::Journal, key, message};
+pub(super) use dialogue::LandingDialogue;
 pub(super) use food::exhaustion;
+pub(super) use sprint::running;
 
 pub(super) fn left_pressed() -> bool {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};

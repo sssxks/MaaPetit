@@ -22,6 +22,56 @@ struct Controls {
     choices: Policy,
 }
 
+/// Used only after a confirmed catch. This path has no menu selection policy.
+pub(in crate::actions) struct LandingDialogue {
+    detector: Detector,
+    skip: Binding,
+    last: Option<(Line, Instant)>,
+}
+
+impl LandingDialogue {
+    pub(in crate::actions) fn new(context: &Context) -> Result<Self, &'static str> {
+        Ok(Self {
+            detector: Detector::load(Path::new("resource/image")).ok_or("无法读取对话模板。")?,
+            skip: key::resolve(context, "skip").ok_or("对话推进键配置无效。")?,
+            last: None,
+        })
+    }
+
+    pub(in crate::actions) fn tick(
+        &mut self,
+        session: &Session<'_>,
+        frame: &Frame<'_>,
+    ) -> Result<bool, &'static str> {
+        if (frame.width(), frame.height()) != (1280, 720) {
+            return Ok(false);
+        }
+        let Some(line) = self.detector.advance_line(frame.bgr().as_chunks::<3>().0) else {
+            return Ok(false);
+        };
+        if self.last.as_ref().is_some_and(|(previous, at)| {
+            at.elapsed() < Duration::from_millis(650)
+                || (at.elapsed() < Duration::from_secs(6) && previous.same(&line))
+        }) {
+            return Ok(false);
+        }
+        let fresh = session.capture().ok_or("鱼获对话截图失败。")?;
+        if (fresh.width(), fresh.height()) != (1280, 720)
+            || !self
+                .detector
+                .advance_line(fresh.bgr().as_chunks::<3>().0)
+                .is_some_and(|current| current.same(&line))
+        {
+            return Ok(false);
+        }
+        if !session.press(self.skip, Duration::ZERO) {
+            return Err("无法发送鱼获对话推进键。");
+        }
+        self.last = Some((line, Instant::now()));
+        Ok(true)
+    }
+}
+
 pub(super) struct Dialogue {
     detector: Detector,
     controls: Option<Controls>,

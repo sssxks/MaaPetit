@@ -50,6 +50,9 @@ pub(super) enum State {
 }
 
 impl Detector {
+    pub(super) fn advance_line(&mut self, pixels: &Pixels) -> Option<super::Line> {
+        (self.observe(pixels) == State::Advance).then(|| super::Line::read(pixels))
+    }
     pub(super) fn load(root: &Path) -> Option<Self> {
         let load = |name: &str| Template::load(&root.join(name));
         Some(Self {
@@ -197,9 +200,11 @@ mod tests {
         assert_eq!(detector.observe(&pixels), State::None);
         stamp(&mut pixels, &root, "dialogue/bubble_quote.png", 900, 520);
         assert_eq!(detector.observe(&pixels), State::Typing);
+        assert!(detector.advance_line(&pixels).is_none());
         let mut arrow = pixels.clone();
         stamp(&mut arrow, &root, "dialogue/continue_cream.png", 630, 689);
         assert_eq!(detector.observe(&arrow), State::Advance);
+        assert!(detector.advance_line(&arrow).is_some());
         for x in [612, 635, 655] {
             fill(&mut pixels, [x, 668, 10, 10], [48; 3]);
         }
@@ -209,6 +214,11 @@ mod tests {
         fill(&mut pixels, [900, 200, 150, 40], [106, 211, 244]);
         fill(&mut pixels, [950, 210, 60, 6], [30; 3]);
         assert_eq!(detector.observe(&pixels), State::Choice);
+        stamp(&mut pixels, &root, "dialogue/continue_cream.png", 630, 689);
+        assert!(
+            detector.advance_line(&pixels).is_none(),
+            "an arrow behind menu options cannot authorize a landing skip"
+        );
         assert_eq!(
             detector.options.iter().map(|p| p.y).collect::<Vec<_>>(),
             [200, 100]
