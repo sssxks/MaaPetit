@@ -17,7 +17,8 @@ pub struct AimCamera {
 }
 
 impl AimCamera {
-    /// Screen translation in reference pixels since the previous valid BGR frame.
+    /// Screen translation in pixels since the previous packed 1280 × 720 BGR frame.
+    /// Invalid lengths return zero without discarding the previous valid frame.
     pub fn observe(&mut self, bgr: &[u8]) -> [f64; 2] {
         if bgr.len() != 1280 * 720 * 3 {
             return [0.; 2];
@@ -95,7 +96,7 @@ fn prep(bgr: &[u8], gray: &mut [u8]) {
 #[target_feature(enable = "sse4.1")]
 fn prep_sse(bgr: &[u8], gray: &mut [u8]) {
     use std::arch::x86_64::*;
-    for (y, row) in gray.chunks_exact_mut(W).enumerate() {
+    for (y, row) in gray.as_chunks_mut::<W>().0.iter_mut().enumerate() {
         let mut sums = [_mm_setzero_ps(); W];
         for (src, wy) in source_rows(bgr, y) {
             for (x, sum) in sums.iter_mut().enumerate() {
@@ -125,7 +126,7 @@ fn prep_sse(bgr: &[u8], gray: &mut [u8]) {
 }
 
 fn prep_scalar(bgr: &[u8], gray: &mut [u8]) {
-    for (y, row) in gray.chunks_exact_mut(W).enumerate() {
+    for (y, row) in gray.as_chunks_mut::<W>().0.iter_mut().enumerate() {
         let mut sums = [[0f32; 3]; W];
         for (src, wy) in source_rows(bgr, y) {
             for (x, sum) in sums.iter_mut().enumerate() {
@@ -161,6 +162,7 @@ fn moments(data: &[u8], width: usize, height: usize) -> [u32; 2] {
     [s, q]
 }
 
+// Sum of squared deviations. Even the full crop's squared pixels fit u32.
 fn energy([sum, squares]: [u32; 2], n: usize) -> f64 {
     squares as f64 - (sum as f64).powi(2) / n as f64
 }
@@ -169,7 +171,7 @@ const STRIDE: usize = W + 1;
 
 fn integrate(image: &[u8], table: &mut Vec<[u32; 2]>) {
     table.resize(STRIDE * (H + 1), [0; 2]);
-    for (y, row) in image.chunks_exact(W).enumerate() {
+    for (y, row) in image.as_chunks::<W>().0.iter().enumerate() {
         let mut s = 0;
         let mut q = 0;
         for (x, &p) in row.iter().enumerate() {
@@ -235,7 +237,7 @@ mod x86 {
     pub(super) unsafe fn vnni(template: &[u8], search: &[u8], products: &mut [i32; NX * NY]) {
         const TAIL: u64 = (1 << (TW - 64)) - 1;
         let bias = _mm512_set1_epi8(-128);
-        for (y, row) in products.chunks_exact_mut(NX).enumerate() {
+        for (y, row) in products.as_chunks_mut::<NX>().0.iter_mut().enumerate() {
             for block in 0..NX.div_ceil(BLOCK) {
                 let x = (block * BLOCK).min(NX - BLOCK);
                 let out = &mut row[x..x + BLOCK];
@@ -270,7 +272,7 @@ mod x86 {
     pub(super) unsafe fn avx2(template: &[u8], search: &[u8], products: &mut [i32; NX * NY]) {
         let bias = _mm256_set1_epi16(128);
         let mask = _mm256_setr_epi16(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, -1, -1, -1, -1);
-        for (y, row) in products.chunks_exact_mut(NX).enumerate() {
+        for (y, row) in products.as_chunks_mut::<NX>().0.iter_mut().enumerate() {
             for block in 0..NX.div_ceil(BLOCK) {
                 let x = (block * BLOCK).min(NX - BLOCK);
                 let out = &mut row[x..x + BLOCK];
@@ -329,18 +331,21 @@ fn estimate(
     scores.resize(NX * NY, 0.);
     let mut votes = [Vote::default(); 4];
     let mut count = 0;
+    // Each search begins PX/PY before its template. Anchor the far two
+    // edges independently because the crop has odd dimensions.
     for sy in [0, H - 2 * PY - TH] {
         for sx in [0, W - 2 * PX - TW] {
             let template = &prev[(sy + PY) * W + sx + PX..];
             let stats = moments(template, TW, TH);
-            let variance = energy(stats, TW * TH);
-            if variance < 3.5 * 3.5 * (TW * TH) as f64 {
+            let template_energy = energy(stats, TW * TH);
+            if template_energy < 3.5 * 3.5 * (TW * TH) as f64 {
                 continue;
             }
-            let mean = stats[0] as f64 / (TW * TH) as f64;
-            let norm = variance.sqrt();
+            let mean = stats[0] as f64 / (TW * TH) as f64 - 128.;
+            let norm = template_energy.sqrt();
             let mut products = [0; NX * NY];
             correlate(template, &curr[sy * W + sx..], &mut products);
+            // TM_CCOEFF_NORMED. Keep row-major order and the first maximum.
             let mut best = 0;
             for y in 0..NY {
                 for x in 0..NX {
@@ -349,8 +354,7 @@ fn estimate(
                     let denom = energy(win, TW * TH).sqrt() * norm;
                     let i = y * NX + x;
                     scores[i] = if denom > 0. {
-                        ((cross as f64 - (mean - 128.) * win[0] as f64) / denom).clamp(-1., 1.)
-                            as f32
+                        ((cross as f64 - mean * win[0] as f64) / denom).clamp(-1., 1.) as f32
                     } else {
                         0.
                     };
@@ -373,7 +377,7 @@ fn estimate(
 
 fn refine(scores: &[f32], i: usize) -> [f64; 2] {
     let axis = |pos: usize, margin: usize, stride: usize| {
-        let mut x = pos as f64 - margin as f64;
+        let mut x = pos as f64;
         if pos > 0 && pos < 2 * margin {
             let a = scores[i - stride] as f64;
             let b = scores[i] as f64;
@@ -383,7 +387,7 @@ fn refine(scores: &[f32], i: usize) -> [f64; 2] {
                 x += (0.5 * (a - c) / d).clamp(-0.5, 0.5);
             }
         }
-        x * 4.
+        (x - margin as f64) * 4.
     };
     [axis(i % NX, PX, 1), axis(i / NX, PY, NX)]
 }
