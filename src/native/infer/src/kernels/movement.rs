@@ -1,6 +1,22 @@
 use crate::session::Inputs;
 
 pub(crate) fn transpose<T: Copy>(x: &[T], dims: &[usize], perm: &[usize], out: &mut [T]) {
+    // Collapse adjacent unchanged dimensions into matrix axes. This
+    // avoids doing a division per dimension for every byte of a feature map.
+    let matrix = match (dims, perm) {
+        ([n, c, h, w], [0, 2, 3, 1]) => Some((*n, *c, h * w)),
+        ([n, h, w, c], [0, 3, 1, 2]) => Some((*n, h * w, *c)),
+        ([a, b, c, d], [0, 1, 3, 2]) => Some((a * b, *c, *d)),
+        ([h, w, c], [2, 0, 1]) => Some((1, h * w, *c)),
+        _ => None,
+    };
+    if let Some((_, rows, cols)) = matrix {
+        let size = rows * cols;
+        for (src, dst) in x.chunks_exact(size).zip(out.chunks_exact_mut(size)) {
+            transpose_matrix(src, rows, cols, dst);
+        }
+        return;
+    }
     let mut strides = [1; 8];
     for i in (1..dims.len()).rev() {
         strides[i - 1] = strides[i] * dims[i];
@@ -70,5 +86,45 @@ pub(crate) fn concat(inputs: &Inputs<'_>, axis: usize, tables: &[Vec<u8>], out: 
             }
         }
         start += n;
+    }
+}
+
+fn transpose_matrix<T: Copy>(src: &[T], rows: usize, cols: usize, dst: &mut [T]) {
+    if rows == 1 || cols == 1 {
+        dst.copy_from_slice(src);
+    } else if rows == 3 {
+        let (a, bc) = src.split_at(cols);
+        let (b, c) = bc.split_at(cols);
+        for (pixel, ((&r, &g), &b)) in dst
+            .as_chunks_mut::<3>()
+            .0
+            .iter_mut()
+            .zip(a.iter().zip(b).zip(c))
+        {
+            *pixel = [r, g, b];
+        }
+    } else if cols == 2 {
+        let (a, b) = dst.split_at_mut(rows);
+        for (&[u, v], (x, y)) in src.as_chunks::<2>().0.iter().zip(a.iter_mut().zip(b)) {
+            *x = u;
+            *y = v;
+        }
+    } else {
+        let mut start = 0;
+        while start + 8 <= rows {
+            let s = &src[start * cols..(start + 8) * cols];
+            for (x, row) in dst.chunks_exact_mut(rows).enumerate() {
+                let tile = &mut row[start..start + 8];
+                for (k, v) in tile.iter_mut().enumerate() {
+                    *v = s[k * cols + x];
+                }
+            }
+            start += 8;
+        }
+        for (i, line) in src[start * cols..].chunks_exact(cols).enumerate() {
+            for (&value, row) in line.iter().zip(dst.chunks_exact_mut(rows)) {
+                row[start + i] = value;
+            }
+        }
     }
 }
