@@ -64,6 +64,27 @@ pub unsafe extern "C" fn maapetit_coastal_aligned_v1(
 }
 
 /// # Safety
+/// Supply count readable, aligned (center x, center y, width, height) tuples.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_coastal_aligned_v2(
+    rx: f64,
+    ry: f64,
+    fish: *const f64,
+    count: u32,
+) -> i32 {
+    if count > 5040 || (count > 0 && (fish.is_null() || !fish.is_aligned())) {
+        return -1;
+    }
+    let boxes = if count == 0 {
+        &[]
+    } else {
+        // SAFETY: caller supplies count quadruples, capped at model capacity.
+        unsafe { slice::from_raw_parts(fish.cast::<[f64; 4]>(), count as usize) }
+    };
+    i32::from(petit_hud::aligned_boxes([rx, ry], boxes))
+}
+
+/// # Safety
 /// Supply count readable, aligned pairs of f64 coordinates and two aligned
 /// writable i32 coordinates. The buffers must not overlap.
 #[unsafe(no_mangle)]

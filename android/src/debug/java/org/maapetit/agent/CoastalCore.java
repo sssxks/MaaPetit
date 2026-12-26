@@ -13,7 +13,7 @@ final class CoastalCore {
         int maapetit_coastal_rgba_v1(Pointer plane, int length, int[] bgra, int capacity);
         int maapetit_coastal_observe_v2(int[] bgra, int length);
         int maapetit_coastal_view_v1(int[] bgra, int length, int[] view, int capacity);
-        int maapetit_coastal_aligned_v1(double rx, double ry, double[] fish, int count);
+        int maapetit_coastal_aligned_v2(double rx, double ry, double[] fish, int count);
         int maapetit_coastal_drag_v1(int[] point, double rx, double ry, double[] fish, int count);
         int maapetit_coastal_input_v1(int[] view, int bytes, int cx, int cy, Pointer out, int count);
         Pointer maapetit_reticle_new_v1(byte[] miss, byte[] hit, int size);
@@ -86,8 +86,16 @@ final class CoastalCore {
     static boolean aligned(CoastalModels.Detection scene) {
         var ring = scene.reticle();
         if (ring == null || ring.state() != CoastalModels.State.HIT) return false;
-        int result = AGENT.maapetit_coastal_aligned_v1(ring.cx(), ring.cy(),
-                scene.fish().isEmpty() ? null : centers(scene), scene.fish().size());
+        double[] boxes = new double[scene.fish().size() * 4];
+        int i = 0;
+        for (var fish : scene.fish()) {
+            boxes[i++] = fish.cx();
+            boxes[i++] = fish.cy();
+            boxes[i++] = fish.w();
+            boxes[i++] = fish.h();
+        }
+        int result = AGENT.maapetit_coastal_aligned_v2(ring.cx(), ring.cy(),
+                boxes.length == 0 ? null : boxes, scene.fish().size());
         if (result < 0) throw new IllegalStateException("Invalid fish coordinates");
         return result == 1;
     }

@@ -13,6 +13,8 @@ enum petit_coastal_flag {
 };
 /* Solid reticle near a fish or occluded target. Supply count pairs of model coordinates. */
 int32_t maapetit_coastal_aligned_v1(double rx, double ry, const double *fish, uint32_t count);
+/* Solid reticle with count (center x, center y, width, height) tuples. */
+int32_t maapetit_coastal_aligned_v2(double rx, double ry, const double *fish, uint32_t count);
 int32_t maapetit_coastal_observe_v1(const uint8_t *bgra, uint32_t len);
 /* Also reports PETIT_LINE_OUT for patrol recovery. */
 int32_t maapetit_coastal_observe_v2(const uint8_t *bgra, uint32_t len);

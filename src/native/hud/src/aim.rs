@@ -7,32 +7,54 @@ fn in_view([x, y]: Center) -> bool {
     (0.0..1280.0).contains(&x) && (0.0..720.0).contains(&y)
 }
 
-fn nearest_offset(ring: Center, fish: &[Center]) -> Option<Center> {
+fn nearest(
+    ring: Center,
+    targets: impl Iterator<Item = (Center, [f64; 2])>,
+) -> Option<(Center, [f64; 2])> {
     if !in_view(ring) {
         return None;
     }
-    fish.iter()
-        .copied()
-        .filter(|&center| in_view(center))
-        .map(|[x, y]| [x - ring[0], y - ring[1]])
-        .min_by(|a, b| {
+    targets
+        .filter(|&(center, _)| in_view(center))
+        .map(|([x, y], size)| ([x - ring[0], y - ring[1]], size))
+        .min_by(|(a, _), (b, _)| {
             let distance = |p: &Center| p[0] * p[0] + p[1] * p[1];
             distance(a).total_cmp(&distance(b))
         })
 }
 
+fn points(fish: &[Center]) -> impl Iterator<Item = (Center, [f64; 2])> {
+    fish.iter().map(|&center| (center, [0.; 2]))
+}
+
+fn centered([dx, dy]: Center) -> bool {
+    dx.abs() <= 32. && dy.abs() <= 70.
+}
+
 /// A solid reticle can still graze a moving school. Correct visible offsets
 /// before release. When the fish is occluded the reticle remains the only cue.
 pub fn aligned(ring: Center, fish: &[Center]) -> bool {
+    in_view(ring) && nearest(ring, points(fish)).is_none_or(|(offset, _)| centered(offset))
+}
+
+/// Called only for a solid reticle. A large moving shadow can cross the
+/// reticle between two adjustments. Accept its central ellipse now, while
+/// keeping both the cap on grazing hits and the old tolerance for small fish.
+pub fn aligned_boxes(ring: Center, fish: &[[f64; 4]]) -> bool {
+    let boxes = fish.iter().map(|&[x, y, w, h]| ([x, y], [w, h]));
     in_view(ring)
-        && nearest_offset(ring, fish).is_none_or(|[dx, dy]| dx.abs() <= 32. && dy.abs() <= 70.)
+        && nearest(ring, boxes).is_none_or(|([dx, dy], [w, h])| {
+            let rx = (0.36 * w).clamp(32., 54.);
+            let ry = (0.85 * h).clamp(70., 85.);
+            centered([dx, dy]) || (dx / rx).powi(2) + (dy / ry).powi(2) <= 1.
+        })
 }
 
 /// Match the closest fish in the 1280×720 model view to the reticle, then
 /// apply the calibrated drag in physical touch coordinates. Keep the last
 /// point when either detection is missing, so release preserves the aim.
 pub fn drag(point: [i32; 2], ring: Center, fish: &[Center]) -> Option<[i32; 2]> {
-    let [dx, dy] = nearest_offset(ring, fish)?;
+    let ([dx, dy], _) = nearest(ring, points(fish))?;
     Some([
         (f64::from(point[0]) + dx * 0.59)
             .round()
@@ -44,6 +66,16 @@ pub fn drag(point: [i32; 2], ring: Center, fish: &[Center]) -> Option<[i32; 2]> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn take_a_solid_hit_before_a_large_shadow_swims_out_of_reach() {
+        assert!(aligned_boxes([466., 393.], &[[459., 464.5, 172., 105.]]));
+        assert!(aligned_boxes([435., 337.], &[[395.5, 379., 151., 86.]]));
+        assert!(!aligned_boxes([435., 337.], &[[395.5, 379., 61., 60.]]));
+        assert!(!aligned_boxes([365., 411.], &[[245., 579., 188., 140.]]));
+        assert!(aligned_boxes([365., 411.], &[]));
+        assert!(!aligned_boxes([f64::NAN, 411.], &[]));
+    }
 
     #[test]
     fn grazing_hits_from_field_runs_need_correction() {
