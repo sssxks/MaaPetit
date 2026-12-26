@@ -9,6 +9,7 @@ members = [
     "crates/maapetit-config",
     "crates/maapetit-core",
     "crates/maapetit-daemon",
+    "crates/maapetit-diagnostic-images",
     "crates/maapetit-game-time",
     "crates/maapetit-island",
     "crates/maapetit-maa",
@@ -26,6 +27,7 @@ members = [
 resolver = "2"
 
 [workspace.dependencies]
+maapetit-diagnostic-images = { path = "crates/maapetit-diagnostic-images" }
 maapetit-app = { path = "crates/maapetit-app" }
 maapetit-assets = { path = "crates/maapetit-assets" }
 maapetit-account = { path = "crates/maapetit-account" }

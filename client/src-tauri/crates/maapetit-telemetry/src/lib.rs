@@ -1,5 +1,5 @@
 //! Telemetry lifecycle, task evidence and diagnostic uploads.
-mod diagnostic_images;
+use maapetit_diagnostic_images as diagnostic_images;
 mod diagnostic_upload;
 mod task_diagnostics;
 mod telemetry;

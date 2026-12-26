@@ -3095,6 +3095,7 @@ dependencies = [
  "chrono",
  "image",
  "maa-framework",
+ "maapetit-diagnostic-images",
  "npyz",
  "petit-flower",
  "petit-game",
@@ -3238,6 +3239,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "maapetit-diagnostic-images"
+version = "2.7.1-maapetit.36"
+dependencies = [
+ "image",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "maapetit-game-time"
 version = "2.7.1-maapetit.36"
 dependencies = [
@@ -3346,9 +3356,9 @@ dependencies = [
 name = "maapetit-telemetry"
 version = "2.7.1-maapetit.36"
 dependencies = [
- "image",
  "log",
  "maapetit-config",
+ "maapetit-diagnostic-images",
  "maapetit-storage",
  "machine-uid",
  "reqwest 0.12.28",

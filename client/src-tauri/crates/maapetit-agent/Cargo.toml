@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+maapetit-diagnostic-images.workspace = true
 chrono.workspace = true
 image = { version = "=0.25.9", default-features = false, features = ["png"] }
 maa-framework.workspace = true
