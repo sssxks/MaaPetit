@@ -87,6 +87,20 @@ impl Model {
         })
     }
 
+    pub(super) fn inland(&mut self, bgra: &[u8]) -> Result<Vec<u8>> {
+        if self.shape[3] == 320 {
+            return self.segment(bgra, |planes| super::inland::decode(planes, None));
+        }
+        super::inland::prepare(bgra, &mut self.input);
+        self.infer(&[1, 4, 288, 480], |data| {
+            let planes = data.as_chunks::<{ 480 * 288 }>().0;
+            Ok(super::inland::decode(
+                planes.first_chunk().ok_or(SHAPE_ERROR)?,
+                Some(&planes[3]),
+            ))
+        })
+    }
+
     pub(super) fn classify(
         &mut self,
         bgra: &[u8],

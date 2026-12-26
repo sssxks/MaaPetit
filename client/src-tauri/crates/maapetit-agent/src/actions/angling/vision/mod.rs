@@ -1,5 +1,6 @@
 //! Desktop fishing inputs and outputs are 1280×720 reference pixels.
 //! A terrain cell is 4×3.75 pixels. Shore distances are fractions of height.
+mod inland;
 mod model;
 #[cfg(test)]
 mod replay;
@@ -113,6 +114,7 @@ pub(in crate::actions::angling) struct Vision {
     detector: Model,
     sea: Model,
     pond: Option<Model>,
+    version: inland::Version,
     classifier: Model,
     rings: ReticleDetector,
 }
@@ -157,7 +159,20 @@ impl Vision {
             sea: Model::open(&root.join("model/coastal/coastal_seg.onnx"), 320, 192, 2)?,
             classifier: Model::open(&root.join("model/coastal/reticle_cls.onnx"), 96, 96, 1)?,
             pond: None,
+            version: inland::Version::V7,
         })
+    }
+
+    pub(in crate::actions::angling) fn set_line_model(&mut self, name: &str) {
+        let version = match name.trim().to_ascii_lowercase().as_str() {
+            "v4" => inland::Version::Classic,
+            "v6" => inland::Version::V6,
+            _ => inland::Version::V7,
+        };
+        if version != self.version {
+            self.version = version;
+            self.pond = None;
+        }
     }
 
     fn prepare(&mut self, frame: &Frame<'_>) -> Result<()> {
@@ -212,14 +227,9 @@ impl Vision {
             Scene::Inland => {
                 let model = match &mut self.pond {
                     Some(model) => model,
-                    None => self.pond.insert(Model::open(
-                        &self.root.join("model/inland/inland_seg_v4.onnx"),
-                        320,
-                        192,
-                        2,
-                    )?),
+                    None => self.pond.insert(self.version.load(&self.root)?),
                 };
-                model.segment(&self.view, water::inland)?
+                model.inland(&self.view)?
             }
             Scene::Bazaar => water::bazaar(&self.view),
         };

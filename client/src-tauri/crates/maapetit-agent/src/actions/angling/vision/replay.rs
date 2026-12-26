@@ -38,7 +38,10 @@ fn packaged_fishing_models() {
     let sea = v.observe(Scene::Coast).unwrap();
     assert!(sea.points().is_empty());
     assert_eq!(sea.mask.len(), hud::AREA);
-    assert!(v.observe(Scene::Inland).unwrap().fish.is_empty());
+    for version in ["v4", "v6", "v7"] {
+        v.set_line_model(version);
+        assert!(v.observe(Scene::Inland).unwrap().fish.is_empty());
+    }
     assert!(v.locate().unwrap().is_none());
     let ring = ReticleCandidate {
         cx: 650,

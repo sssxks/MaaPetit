@@ -18,23 +18,6 @@ pub(super) fn coast(logits: &Tensor) -> Vec<u8> {
     mask
 }
 
-pub(super) fn inland([land, line, water]: &Tensor) -> Vec<u8> {
-    // v4 combines soil with background. Probability(water) >= 0.5 iff
-    // the other two logits, relative to water, sum to at most one.
-    let raw = GrayImage::from_fn(320, 192, |x, y| {
-        let i = (y * 320 + x) as usize;
-        let wet = water[i] >= land[i]
-            && water[i] >= line[i]
-            && (land[i] - water[i]).exp() + (line[i] - water[i]).exp() <= 1.;
-        image::Luma([u8::from(wet) * 255])
-    });
-    let mut mask = open(&raw, Norm::L1, 1).into_raw();
-    for v in &mut mask {
-        *v = u8::from(*v > 0);
-    }
-    mask
-}
-
 fn components(mask: &mut GrayImage, foreground: u8, min_size: usize) {
     let labels = connected_components(mask, Connectivity::Eight, image::Luma([255 - foreground]));
     let mut counts = vec![(0usize, false); 1];
