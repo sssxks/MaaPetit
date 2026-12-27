@@ -19,7 +19,13 @@ pub(super) struct Region {
 }
 
 /// Consume an 8-connected mask. The pixel list stays valid through the visitor.
-pub(super) fn components(mut mask: Vec<u8>, mut visit: impl FnMut(Region, &[usize])) {
+pub(super) fn components(mask: Vec<u8>, visit: impl FnMut(Region, &[usize])) {
+    regions::<W, H>(mask, visit)
+}
+pub(super) fn regions<const W: usize, const H: usize>(
+    mut mask: Vec<u8>,
+    mut visit: impl FnMut(Region, &[usize]),
+) {
     let mut pixels = Vec::new();
     for i in 0..mask.len() {
         if mask[i] == 0 {
@@ -82,6 +88,15 @@ pub(super) fn filter(mask: Vec<u8>, mut keep: impl FnMut(Region) -> bool) -> Vec
 // Each doubling extends a flat min/max filter using the previous two endpoints.
 // Filtering a 41x41 window takes four passes per axis, with neutral image borders.
 pub(super) fn morph(data: &mut [u8], scratch: &mut [u8], rx: usize, ry: usize, dilate: bool) {
+    rect::<W>(data, scratch, rx, ry, dilate)
+}
+pub(super) fn rect<const W: usize>(
+    data: &mut [u8],
+    scratch: &mut [u8],
+    rx: usize,
+    ry: usize,
+    dilate: bool,
+) {
     // Symmetric dilation/erosion needs the centre too. Start with radius one,
     // then combine overlapping windows at offsets of at most twice the radius.
     let mut flip = false;
@@ -95,7 +110,7 @@ pub(super) fn morph(data: &mut [u8], scratch: &mut [u8], rx: usize, ry: usize, d
                 (&*data, &mut *scratch)
             };
             let combine = |x: u8, y: u8| if dilate { x.max(y) } else { x.min(y) };
-            let len = if step == 1 { W } else { SIZE };
+            let len = if step == 1 { W } else { src.len() };
             let shift = d * step;
             for (a, b) in src.chunks_exact(len).zip(dst.chunks_exact_mut(len)) {
                 for i in 0..shift {

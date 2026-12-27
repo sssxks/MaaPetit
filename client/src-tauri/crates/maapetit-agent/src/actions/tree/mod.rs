@@ -74,3 +74,4 @@ mod low;
 mod mask;
 mod model;
 mod pitch;
+mod ridge;

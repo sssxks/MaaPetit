@@ -78,7 +78,7 @@ impl Model {
             probs: vec![0.; 5 * N],
         })
     }
-    fn infer<const C: usize>(&mut self, bgr: &[u8]) -> Option<&[f32]> {
+    pub(super) fn infer<const C: usize>(&mut self, bgr: &[u8]) -> Option<&[f32]> {
         if bgr.len() != AREA * 3 {
             return None;
         }

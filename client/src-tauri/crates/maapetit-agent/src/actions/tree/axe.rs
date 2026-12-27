@@ -193,7 +193,7 @@ pub(super) fn highlighted(bgr: &[u8], (cx, cy): (i32, i32)) -> bool {
 }
 
 // OpenCV's MORPH_ELLIPSE rounds the horizontal radius on each scanline.
-fn ellipse(input: &[u8], w: usize, r: usize, dilate: bool) -> Vec<u8> {
+pub(super) fn ellipse(input: &[u8], w: usize, r: usize, dilate: bool) -> Vec<u8> {
     let mut out = vec![if dilate { 0 } else { 255 }; input.len()];
     let height = input.len() / w;
     for k in 0..=2 * r {
