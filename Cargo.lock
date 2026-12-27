@@ -4548,6 +4548,7 @@ dependencies = [
  "anyhow",
  "image",
  "jni 0.21.1",
+ "libc",
  "petit-audio",
  "petit-flower",
  "petit-game",

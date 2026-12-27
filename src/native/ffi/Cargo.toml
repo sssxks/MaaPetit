@@ -21,6 +21,7 @@ petit-task.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
+libc.workspace = true
 jni = { version = "0.21.1", optional = true }
 petit-audio = { workspace = true, optional = true }
 
