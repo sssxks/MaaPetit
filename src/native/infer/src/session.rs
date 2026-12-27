@@ -370,7 +370,14 @@ fn dispatch(
         Op::Concat { axis, tables } => {
             let data = bytemuck::cast_slice_mut(out);
             let len = if shape.kind == Kind::Byte { n } else { n * 4 };
-            kernels::concat(x, *axis, tables, &mut data[..len]);
+            let rows = dims[..*axis].iter().product::<usize>();
+            let stride = len / rows;
+            let grain = 32768
+                .max(len.div_ceil(frame.threads() * 4))
+                .next_multiple_of(stride);
+            frame.chunks(&mut data[..len], grain, |offset, dst, _| {
+                kernels::concat(x, tables, rows, stride, offset / stride, dst);
+            });
         }
         Op::MaxPool2x2 => kernels::max_pool2(
             x.bytes(0),
@@ -479,6 +486,46 @@ fn dispatch(
 mod tests {
     use super::*;
     use crate::op::{Binary, Projection, Quant, Step};
+
+    #[test]
+    fn parallel_concat_keeps_the_same_input_row_across_uneven_chunks() -> Result<()> {
+        let step = |op, inputs| Step {
+            name: String::new(),
+            op,
+            inputs,
+        };
+        let q = Quant { scale: 1., zero: 0 };
+        let model = Model::prepare(vec![
+            step(Op::Input(vec![8193, 7]), vec![]),
+            step(Op::Quantize(q), vec![0]),
+            step(
+                Op::Slice {
+                    start: vec![0, 1],
+                    dims: vec![8193, 3],
+                },
+                vec![1],
+            ),
+            step(
+                Op::Concat {
+                    axis: 1,
+                    tables: vec![vec![], (0..=255).rev().collect()],
+                },
+                vec![1, 2],
+            ),
+            step(Op::Dequantize(q), vec![3]),
+        ])?;
+        let mut session = Session::parallel(model, kernels::Cpu::detect(), 3)?;
+        for (i, v) in session.input_mut().iter_mut().enumerate() {
+            *v = f32::from(i as u8);
+        }
+        for (i, row) in session.run().as_chunks::<10>().0.iter().enumerate() {
+            let source = |j| f32::from((7 * i + j) as u8);
+            let expected: [f32; 7] = std::array::from_fn(source);
+            assert_eq!(row[..7], expected);
+            assert_eq!(row[7..], [1, 2, 3].map(|j| 255. - source(j)));
+        }
+        Ok(())
+    }
 
     #[test]
     fn box_filter_preserves_both_classes_and_rejects_mixed_anchor_layouts() -> Result<()> {

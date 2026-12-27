@@ -104,15 +104,23 @@ pub(crate) fn pad<T: Copy + Default>(x: &[T], width: usize, n: usize, out: &mut 
     }
 }
 
-pub(crate) fn concat(inputs: &Inputs<'_>, axis: usize, tables: &[Vec<u8>], out: &mut [u8]) {
-    let rows: usize = inputs.dims(0)[..axis].iter().product();
-    let stride = out.len() / rows;
+pub(crate) fn concat(
+    inputs: &Inputs<'_>,
+    tables: &[Vec<u8>],
+    rows: usize,
+    stride: usize,
+    first: usize,
+    out: &mut [u8],
+) {
     let mut start = 0;
     for i in 0..inputs.len() {
         let x = inputs.bytes(i);
         let n = x.len() / rows;
         let table = tables.get(i).filter(|v| !v.is_empty());
-        for (src, dst) in x.chunks_exact(n).zip(out.chunks_exact_mut(stride)) {
+        for (src, dst) in x[first * n..]
+            .chunks_exact(n)
+            .zip(out.chunks_exact_mut(stride))
+        {
             let y = &mut dst[start..start + n];
             if let Some(t) = table {
                 super::lookup(src, t, y);
