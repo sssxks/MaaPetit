@@ -240,6 +240,9 @@ impl Session {
     ) -> Option<Command> {
         let command = self.scan_frame(now, ready, pixels, mask, fish)?;
         self.record_scan(now, ready, !fish.is_empty(), command);
+        if ready {
+            self.sample_scan(now, pixels);
+        }
         Some(command)
     }
 

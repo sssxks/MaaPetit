@@ -1,6 +1,7 @@
 //! Attribute intervals between decisions to the last issued command.
 //! These are wall-clock exposures, not CPU times or distances travelled.
 mod passes;
+mod samples;
 use super::{Session, approach::Sighting};
 use petit_hud::OutOfReach;
 use petit_task::{Command, Gear};
@@ -74,6 +75,8 @@ pub(super) struct Search {
     active: Option<(u64, Phase)>,
     #[serde(skip)]
     missing: Option<Sighting>,
+    #[serde(skip)]
+    samples: Option<samples::Samples>,
 }
 
 #[derive(Default, Serialize)]

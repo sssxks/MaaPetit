@@ -6,7 +6,7 @@ use petit_hud::{OutOfReach, near_sea, water_target};
 use serde::Serialize;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Band {
+pub(super) enum Band {
     Shallows,
     Farther,
     Below,
@@ -33,7 +33,7 @@ fn band(mask: &[u8], [x, y]: [f32; 2], reason: OutOfReach) -> Option<Band> {
 }
 
 #[derive(Default, Clone, Copy)]
-enum Stage {
+pub(super) enum Stage {
     #[default]
     Unseen,
     First(Band),
@@ -50,7 +50,7 @@ pub(super) struct Passes {
     below_passes: u64,
     below_entered: u64,
     #[serde(skip)]
-    last: Option<(Sighting, Stage)>,
+    pub(super) last: Option<(Sighting, Stage)>,
 }
 
 impl Passes {
