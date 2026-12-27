@@ -5,7 +5,7 @@ mod model;
 #[cfg(any(feature = "compiler", target_os = "android"))]
 mod nnapi;
 #[cfg(target_os = "android")]
-pub use nnapi::{AcceleratedDetector, Accelerator};
+pub use nnapi::{AcceleratedDetector, Accelerator, DeviceTiming};
 mod op;
 mod session;
 mod shape;

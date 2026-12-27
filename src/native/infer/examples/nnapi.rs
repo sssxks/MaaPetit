@@ -1,4 +1,5 @@
 //! Set PETIT_DEVICE to an exact NNAPI driver name to disable automatic selection.
+//! Add PETIT_TIMING=1 for NNAPI driver and hardware durations on that device.
 //! Set PETIT_DETECTOR=1 for a calibrated detector. Planar input conversion
 //! is outside the timer; the shared CPU decoder is included.
 //! Android standalone benchmark. Pass a planar f32 frame or concatenated validation frames.
@@ -14,8 +15,14 @@ fn main() -> anyhow::Result<()> {
     let frames = fs::read(&args[2])?;
     let model = fs::read(&args[1])?;
     let device = std::env::var("PETIT_DEVICE").ok();
+    let measure = std::env::var_os("PETIT_TIMING").is_some();
+    anyhow::ensure!(
+        !measure || device.is_some(),
+        "set PETIT_DEVICE to measure NNAPI timing"
+    );
+    let threads = std::env::var("PETIT_THREADS").map_or(Ok(1), |s| s.parse::<usize>())?;
     let detector = std::env::var_os("PETIT_DETECTOR").is_some();
-    use petit_infer::{AcceleratedDetector, Accelerator, Model};
+    use petit_infer::{AcceleratedDetector, Accelerator, DeviceTiming, Model};
     enum Workload {
         Mask(Accelerator),
         Detector(Box<AcceleratedDetector>),
@@ -43,10 +50,10 @@ fn main() -> anyhow::Result<()> {
                 }
             }
         }
-        fn run(&mut self) -> anyhow::Result<&[f32]> {
+        fn run(&mut self, timing: Option<&mut DeviceTiming>) -> anyhow::Result<&[f32]> {
             match self {
-                Self::Mask(m) => m.run(),
-                Self::Detector(d) => d.run(),
+                Self::Mask(m) => m.run_with_timing(timing),
+                Self::Detector(d) => d.run_with_timing(timing),
             }
         }
     }
@@ -57,7 +64,7 @@ fn main() -> anyhow::Result<()> {
             anyhow::ensure!(matches!(model.input_shape(), [1, 3, _, _]));
             return Ok(Workload::Detector(Box::new(AcceleratedDetector::load_on(
                 model,
-                1,
+                threads,
                 relaxed,
                 device.as_deref(),
             )?)));
@@ -79,7 +86,7 @@ fn main() -> anyhow::Result<()> {
                 .get(..bytes)
                 .ok_or_else(|| anyhow::anyhow!("incomplete frame"))?,
         );
-        probe.run()?;
+        probe.run(None)?;
     }
     if cycles > 0 {
         eprintln!("reopened {cycles} times");
@@ -92,20 +99,45 @@ fn main() -> anyhow::Result<()> {
     eprintln!("load {:?}", start.elapsed());
     let mut out = fs::File::create(&args[4])?;
     let mut times = Vec::new();
+    let mut counters = Vec::new();
     for i in 0..runs + 8 {
         let base = i.saturating_sub(8) % n * bytes;
         session.write(&frames[base..base + bytes]);
+        let mut timing = DeviceTiming::default();
         let t = Instant::now();
-        let logits = session.run()?;
+        let logits = session.run(measure.then_some(&mut timing))?;
         if i >= 8 {
             times.push(t.elapsed());
+            if measure {
+                counters.push(timing);
+            }
         }
         if (8..8 + n).contains(&i) {
             out.write_all(bytemuck::cast_slice(logits))?;
         }
     }
-    times.sort_unstable();
-    eprintln!("p50={:?} p95={:?}", times[runs / 2], times[runs * 95 / 100]);
+    let report = |name: &str, mut samples: Vec<std::time::Duration>| {
+        samples.sort_unstable();
+        let n = samples.len();
+        if n == 0 {
+            eprintln!("{name} unavailable");
+        } else {
+            eprintln!(
+                "{name} p50={:?} p95={:?} samples={n}",
+                samples[n / 2],
+                samples[n * 95 / 100]
+            );
+        }
+    };
+    if measure {
+        report(
+            "hardware",
+            counters.iter().filter_map(|t| t.hardware).collect(),
+        );
+        report("driver", counters.iter().filter_map(|t| t.driver).collect());
+        report("compute", counters.iter().map(|t| t.compute).collect());
+    }
+    report("total", times);
     Ok(())
 }
 

@@ -8,6 +8,7 @@ use std::{
     os::fd::FromRawFd,
     ptr,
     sync::LazyLock,
+    time::{Duration, Instant},
 };
 
 #[link(name = "android")]
@@ -81,7 +82,9 @@ bindings! {
     Memory_free(Handle)->();
     Execution_setInputFromMemory(Handle,i32,*const OperandType,Handle,usize,usize)->i32;
     Execution_setOutputFromMemory(Handle,i32,*const OperandType,Handle,usize,usize)->i32;
+    Execution_setMeasureTiming(Handle,bool)->i32;
     Execution_compute(Handle)->i32;
+    Execution_getDuration(Handle,i32,*mut u64)->i32;
     Execution_free(Handle)->();
 }
 
@@ -146,6 +149,15 @@ impl Drop for SharedTensor {
         // released. The mapping is still live and drops immediately after.
         unsafe { (self.api.Memory_free)(self.handle) }
     }
+}
+
+/// Nested NNAPI durations. A driver can decline either counter.
+#[derive(Default)]
+pub struct DeviceTiming {
+    pub hardware: Option<Duration>,
+    pub driver: Option<Duration>,
+    /// Wall time in the synchronous compute call, excluding CPU decoding.
+    pub compute: Duration,
 }
 
 /// A synchronous single-image execution on non-CPU Android devices.
@@ -362,11 +374,16 @@ impl Accelerator {
     }
 
     pub fn run(&mut self) -> Result<&[f32]> {
-        self.compute()?;
+        self.run_with_timing(None)
+    }
+
+    /// Timing requires compilation for exactly one named device.
+    pub fn run_with_timing(&mut self, timing: Option<&mut DeviceTiming>) -> Result<&[f32]> {
+        self.compute(timing)?;
         Ok(bytemuck::cast_slice(&self.outputs[0].mapping[..]))
     }
 
-    fn compute(&mut self) -> Result<()> {
+    fn compute(&mut self, timing: Option<&mut DeviceTiming>) -> Result<()> {
         let api = self.api;
         let mut execution = ptr::null_mut();
         // SAFETY: all disjoint buffers remain live until synchronous compute
@@ -392,7 +409,25 @@ impl Accelerator {
                         output.mapping.len(),
                     ))?;
                 }
-                check((api.Execution_compute)(execution))
+                let Some(timing) = timing else {
+                    return check((api.Execution_compute)(execution));
+                };
+                check((api.Execution_setMeasureTiming)(execution, true))
+                    .context("NNAPI timing requires one selected device")?;
+                let start = Instant::now();
+                check((api.Execution_compute)(execution))?;
+                let compute = start.elapsed();
+                let duration = |code| -> Result<Option<Duration>> {
+                    let mut ns = 0;
+                    check((api.Execution_getDuration)(execution, code, &mut ns))?;
+                    Ok((ns != u64::MAX).then(|| Duration::from_nanos(ns)))
+                };
+                *timing = DeviceTiming {
+                    hardware: duration(0)?,
+                    driver: duration(1)?,
+                    compute,
+                };
+                Ok(())
             })();
             (api.Execution_free)(execution);
             result?;
@@ -436,7 +471,12 @@ impl AcceleratedDetector {
 
     /// Strict execution for backend comparisons. Driver errors are observable.
     pub fn run(&mut self) -> Result<&[f32]> {
-        self.device.compute()?;
+        self.run_with_timing(None)
+    }
+
+    /// The optional counters cover the device subgraph only.
+    pub fn run_with_timing(&mut self, timing: Option<&mut DeviceTiming>) -> Result<&[f32]> {
+        self.device.compute(timing)?;
         Ok(self
             .partition
             .decode(&mut self.session, |i| &self.device.outputs[i].mapping))
@@ -455,7 +495,7 @@ impl AcceleratedDetector {
     /// The callback marks the boundary between a successful device call
     /// and CPU decoding, or the start of CPU inference after a failure.
     pub fn run_observed(&mut self, submitted: impl FnOnce(bool)) -> &[f32] {
-        let success = !self.failed && self.device.compute().is_ok();
+        let success = !self.failed && self.device.compute(None).is_ok();
         submitted(success);
         if success {
             return self
