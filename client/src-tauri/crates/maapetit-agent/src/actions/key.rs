@@ -217,6 +217,14 @@ fn configured(context: &Context, action: &str) -> Option<String> {
     settings::<Params>(context, node)?.raw().map(str::to_owned)
 }
 
+#[cfg(windows)]
+pub(super) fn sprint_binding(context: &Context) -> Option<Binding> {
+    match settings::<Params>(context, "MaaPetit_Key_Sprint") {
+        Some(params) => physical(params.raw()?),
+        None => resolve(context, "sprint"),
+    }
+}
+
 /// Resolve a movement override from its pipeline node without changing other
 /// actions that explicitly request the default physical key.
 #[cfg(windows)]

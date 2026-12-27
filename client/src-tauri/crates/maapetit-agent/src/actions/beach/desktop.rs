@@ -125,7 +125,17 @@ impl<'a> Desktop<'a> {
         Ok(())
     }
     fn binding(&self, k: Key) -> Result<Binding> {
-        let b = key::resolve(self.session.context, k.name()).ok_or("赶海按键配置无效。")?;
+        let context = self.session.context;
+        let b = match k {
+            Key::Forward => key::movement_binding(context, b'W'),
+            Key::Back => key::movement_binding(context, b'S'),
+            Key::Left => key::movement_binding(context, b'A'),
+            Key::Right => key::movement_binding(context, b'D'),
+            Key::Sprint => key::sprint_binding(context),
+            Key::Jump => Some(Binding::Key(32)),
+            _ => key::resolve(context, k.name()),
+        }
+        .ok_or("赶海按键配置无效。")?;
         Ok(if k == Key::Sprint && matches!(b, Binding::Mouse(_)) {
             Binding::Key(160)
         } else {
