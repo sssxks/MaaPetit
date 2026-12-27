@@ -44,9 +44,21 @@ fn reject_hud_player_pier_and_out_of_reach() {
 }
 
 #[test]
+fn unreachable_fish_break_a_dry_spell_but_reflections_over_a_pier_do_not() {
+    let mut mask = vec![1; hud::AREA];
+    let scene = scan(vec![fish(300., 120.)], mask.clone(), Scene::Coast);
+    assert!(scene.saw_shadow);
+    assert!(scene.fish.is_empty());
+    mask[80 * 320 + 125] = 2;
+    let pier = scan(vec![fish(500., 300.)], mask, Scene::Coast);
+    assert!(!pier.saw_shadow);
+    assert!(pier.fish.is_empty());
+}
+
+#[test]
 fn shore_buffer_keeps_shallow_fish_but_never_the_pier_or_a_small_pool() {
     let mut mask = vec![0; hud::AREA];
-    for row in mask.chunks_exact_mut(320) {
+    for row in mask.as_chunks_mut::<320>().0 {
         row[..120].fill(1);
     }
     mask[80 * 320 + 125] = 2;

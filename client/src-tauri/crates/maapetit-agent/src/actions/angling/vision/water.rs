@@ -22,7 +22,7 @@ pub(super) fn coast(logits: &Tensor) -> Vec<u8> {
 /// fourth network row covers three desktop rows, the others cover four.
 pub(super) fn open_sea(mask: &[u8]) -> bool {
     let mut pixels = 0;
-    for (row, cells) in mask.chunks_exact(320).enumerate() {
+    for (row, cells) in mask.as_chunks::<320>().0.iter().enumerate() {
         let height = if row % 4 == 3 { 3 } else { 4 };
         pixels += cells.iter().filter(|&&c| c == 1).count() * 4 * height;
         if pixels >= 8000 {
@@ -34,15 +34,32 @@ pub(super) fn open_sea(mask: &[u8]) -> bool {
 
 /// Compare the water in each half of the desktop's 110..600 band.
 /// Weight partial rows exactly as nearest-neighbour enlargement does.
-pub(super) fn ocean_left(mask: &[u8]) -> Option<bool> {
+fn halves(mask: &[u8]) -> [usize; 2] {
     let mut area = [0usize; 2];
-    for (row, cells) in mask.chunks_exact(320).enumerate().take(160).skip(29) {
+    for (row, cells) in mask
+        .as_chunks::<320>()
+        .0
+        .iter()
+        .enumerate()
+        .take(160)
+        .skip(29)
+    {
         let top = (row * 15).div_ceil(4).max(110);
         let height = ((row + 1) * 15).div_ceil(4) - top;
-        for (count, half) in area.iter_mut().zip(cells.chunks_exact(160)) {
+        for (count, half) in area.iter_mut().zip(cells.as_chunks::<160>().0) {
             *count += half.iter().filter(|&&c| c == 1).count() * height * 4;
         }
     }
+    area
+}
+
+pub(super) fn ocean_ratio(mask: &[u8]) -> f64 {
+    let [left, right] = halves(mask);
+    (left + right) as f64 / (1280. * 490.)
+}
+
+pub(super) fn ocean_left(mask: &[u8]) -> Option<bool> {
+    let area = halves(mask);
     (area[0].max(area[1]) * 25 >= 640 * 490).then_some(area[0] >= area[1])
 }
 
@@ -181,7 +198,8 @@ mod tests {
         mask[..29 * 320].fill(1);
         mask[160 * 320..].fill(1);
         assert_eq!(ocean_left(&mask), None);
-        for row in mask.chunks_exact_mut(320).skip(30).take(100) {
+        assert_eq!(ocean_ratio(&mask), 0.);
+        for row in mask.as_chunks_mut::<320>().0.iter_mut().skip(30).take(100) {
             row[..160].fill(2);
             row[160..].fill(1);
         }
@@ -190,6 +208,8 @@ mod tests {
         assert_eq!(ocean_left(&mask), Some(true));
         mask[29 * 320] = 0;
         assert_eq!(ocean_left(&mask), Some(false));
+        // Network row 29 covers 109..113 and only three rows enter the band.
+        assert_eq!(ocean_ratio(&mask), (1280. * 490. - 12.) / (1280. * 490.));
     }
 
     #[test]

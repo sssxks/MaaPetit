@@ -151,7 +151,7 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
                     let mut pier = None;
                     if gear == Gear::Ready {
                         let view = match area {
-                            Area::Coast => models.scan(&frame)?,
+                            Area::Coast => models.scan(&frame, observed_at)?,
                             Area::Lake => models.inland(&frame)?,
                             Area::Bridge => models.bazaar(&frame)?,
                         };
@@ -186,10 +186,11 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
                                 continue;
                             }
                             check::Step::Lock(point, grade) => {
+                                models.verified(observed_at, grade, true);
                                 aim.lock(point, grade);
                                 sample.fish = true;
                             }
-                            check::Step::Skip => {}
+                            check::Step::Skip => models.verified(observed_at, check.gold, false),
                         }
                     }
                     mouse.advance(&mut run, now(), sample)
@@ -227,9 +228,12 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
                         step
                     };
                     match step {
-                        aim::Step::Withdraw => {
+                        aim::Step::Withdraw | aim::Step::Reject => {
                             if !run.cancel_aim(at) {
                                 return Err(INVALID);
+                            }
+                            if matches!(area, Area::Coast) && step == aim::Step::Reject {
+                                models.missed_probe(aim.gold());
                             }
                             aim.finish(false);
                             retreat(session, &window, &mut models, &mut mouse)?;
@@ -349,6 +353,9 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
                 Command::Release => {
                     mouse.release()?;
                     if phase == Request::Aim {
+                        if matches!(area, Area::Coast) {
+                            models.hit(start.elapsed().as_secs_f64(), aim.gold());
+                        }
                         aim.finish(true);
                         since_release = Instant::now();
                         if let (Some(monitor), Some(released)) = (&mut monitor, release_time) {

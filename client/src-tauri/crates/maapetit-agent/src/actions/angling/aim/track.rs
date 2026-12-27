@@ -9,7 +9,7 @@ pub(super) struct Track {
     pub(super) large: bool,
     pub(super) unique: bool,
     pub(super) epoch: i64,
-    gold: bool,
+    pub(super) gold: bool,
     seen: Option<f64>,
     missed: u8,
     motion: FishMotion,

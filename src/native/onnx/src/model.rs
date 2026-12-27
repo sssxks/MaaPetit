@@ -68,7 +68,7 @@ impl FishDetector {
     pub fn detect(
         &mut self,
         bgra: &[u8],
-        decode: fn(&hud::FishOutput) -> Vec<Fish>,
+        decode: impl FnOnce(&hud::FishOutput) -> Vec<Fish>,
     ) -> Result<Vec<Fish>> {
         hud::fish_tensor(bgra, &mut self.model.input).ok_or(INPUT_ERROR)?;
         self.model.infer(&[1, 6, 5040], |v| {

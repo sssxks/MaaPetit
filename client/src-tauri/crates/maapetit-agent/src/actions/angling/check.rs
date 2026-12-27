@@ -7,7 +7,7 @@ use petit_hud::Fish;
 pub(super) struct Check {
     stage: Verify,
     center: [f64; 2],
-    gold: bool,
+    pub(super) gold: bool,
     yaw: Option<i32>,
 }
 

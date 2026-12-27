@@ -23,6 +23,8 @@ pub(in crate::actions::angling) struct Scan {
     pub(in crate::actions::angling) fish: Vec<Fish>,
     /// 0 land, 1 water, 2 pier or bridge. Row-major, 320×192.
     mask: Vec<u8>,
+    // A real open-water shadow still breaks a dry spell outside casting range.
+    saw_shadow: bool,
 }
 
 pub(in crate::actions::angling) fn point(fish: &Fish) -> [f32; 3] {
@@ -98,26 +100,27 @@ fn scan(mut fish: Vec<Fish>, mask: Vec<u8>, scene: Scene) -> Scan {
     {
         fish.clear();
     }
+    let mut saw_shadow = false;
     fish.retain(|fish| {
         let [x, y, d] = point(fish);
         if !(0.0..1280.).contains(&x) || !(0.0..720.).contains(&y) {
             return false;
         }
+        if matches!(scene, Scene::Coast | Scene::Confirm) {
+            if water::at(&mask, x.round_ties_even().min(1279.), y.round_ties_even()) == 2
+                || !water::near_sea(&mask, fish.center())
+            {
+                return false;
+            }
+            saw_shadow = true;
+        }
         if ((x - 640.) / 78.).powi(2) + ((y - 420.) / 54.).powi(2) <= 1. {
             return false;
         }
         match scene {
-            // The desktop camera can see a wider strip of shallow water
-            // than the touch controller. Round once at the reference
-            // resolution before looking up the segmented pier.
-            Scene::Coast | Scene::Confirm => {
-                // The verification pass applies the wider limit for its
-                // current angle, always following the original fish.
-                (matches!(scene, Scene::Confirm)
-                    || petit_game::CoastalReach::Patrol.contains(y.into(), d.into()))
-                    && water::at(&mask, x.round_ties_even().min(1279.), y.round_ties_even()) != 2
-                    && water::near_sea(&mask, fish.center())
-            }
+            Scene::Coast => petit_game::CoastalReach::Patrol.contains(y.into(), d.into()),
+            // The second angle has its own wider reach envelope.
+            Scene::Confirm => true,
             Scene::Inland => {
                 y >= 115.
                     && d <= 560.
@@ -133,7 +136,11 @@ fn scan(mut fish: Vec<Fish>, mask: Vec<u8>, scene: Scene) -> Scan {
             }
         }
     });
-    Scan { fish, mask }
+    Scan {
+        fish,
+        mask,
+        saw_shadow,
+    }
 }
 
 /// The held camera starts at a different angle from the patrol camera.
@@ -159,11 +166,20 @@ pub(in crate::actions::angling) struct Vision {
     root: PathBuf,
     view: Vec<u8>,
     detector: FishDetector,
+    tuning: petit_game::ShadowSensitivity,
     sea: Segmenter,
     held_sea: Option<Vec<u8>>,
     pond: Option<Segmenter>,
     version: inland::Version,
     classifier: Reticle,
+}
+
+fn branch(gold: bool) -> &'static str {
+    if gold {
+        "ai_gold"
+    } else {
+        "ai_fish"
+    }
 }
 
 impl Vision {
@@ -188,6 +204,7 @@ impl Vision {
             root: root.into(),
             view: vec![0; hud::VIEW_BYTES],
             detector: FishDetector::load(root)?,
+            tuning: Default::default(),
             sea: Segmenter::three_classes(&root.join("model/coastal/coastal_seg.onnx"))?,
             classifier: Reticle::load(root)?,
             held_sea: None,
@@ -231,7 +248,13 @@ impl Vision {
         Ok(())
     }
 
-    fn shadows(&mut self, decode: fn(&hud::FishOutput) -> Vec<Fish>) -> Result<Vec<Fish>> {
+    fn coastal_shadows(&mut self) -> Result<Vec<Fish>> {
+        let normal = self.tuning.scale(branch(false));
+        let gold = self.tuning.scale(branch(true));
+        self.shadows(|output| hud::coastal_shadows(output, normal, gold))
+    }
+
+    fn shadows(&mut self, decode: impl FnOnce(&hud::FishOutput) -> Vec<Fish>) -> Result<Vec<Fish>> {
         let mut fish = self.detector.detect(&self.view, decode)?;
         let pixels = self.view.as_chunks::<4>().0;
         fish.retain(|f| {
@@ -247,7 +270,7 @@ impl Vision {
     /// casting zone. Do not apply walking, pier or player-distance gates.
     pub(super) fn near_float(&mut self, bgr: &[u8], drop: [i32; 2]) -> Result<bool> {
         self.prepare_bgr(bgr)?;
-        let mut shadows = self.shadows(hud::coastal_shadows)?;
+        let mut shadows = self.coastal_shadows()?;
         shadows.retain(|fish| {
             let [x, y] = fish.center();
             (x - f64::from(drop[0])).powi(2) + (y - f64::from(drop[1])).powi(2) <= 185.0 * 185.0
@@ -266,7 +289,7 @@ impl Vision {
         if refresh {
             self.held_sea = None;
         }
-        let mut fish = self.shadows(hud::coastal_shadows)?;
+        let mut fish = self.coastal_shadows()?;
         if let Some(center) = exclude {
             fish.retain(|f| !inside_glare(f, center));
         }
@@ -312,9 +335,24 @@ impl Vision {
         Ok((fish, ring))
     }
 
-    pub(in crate::actions::angling) fn scan(&mut self, frame: &Frame<'_>) -> Result<Scan> {
+    pub(super) fn scan(&mut self, frame: &Frame<'_>, now: f64) -> Result<Scan> {
         self.prepare(frame)?;
-        self.observe(Scene::Coast)
+        let scan = self.observe(Scene::Coast)?;
+        self.tuning
+            .patrol(now, water::ocean_ratio(&scan.mask), scan.saw_shadow);
+        Ok(scan)
+    }
+
+    pub(super) fn verified(&mut self, now: f64, gold: bool, accepted: bool) {
+        self.tuning.verify(now, branch(gold), accepted);
+    }
+
+    pub(super) fn missed_probe(&mut self, gold: bool) {
+        self.tuning.missed_probe(branch(gold));
+    }
+
+    pub(super) fn hit(&mut self, now: f64, gold: bool) {
+        self.tuning.hit(now, branch(gold));
     }
 
     pub(super) fn confirm(&mut self, frame: &Frame<'_>) -> Result<Scan> {
@@ -343,10 +381,10 @@ impl Vision {
             }
             Scene::Bazaar => water::bazaar::<4>(&self.view),
         };
-        let fish = self.shadows(match scene {
-            Scene::Coast | Scene::Confirm => hud::coastal_shadows,
-            Scene::Inland | Scene::Bazaar => hud::detect_fish,
-        })?;
+        let fish = match scene {
+            Scene::Coast | Scene::Confirm => self.coastal_shadows()?,
+            Scene::Inland | Scene::Bazaar => self.shadows(hud::detect_fish)?,
+        };
         Ok(scan(fish, mask, scene))
     }
 

@@ -37,18 +37,21 @@ pub fn fish(output: &FishOutput) -> Vec<Fish> {
     decode(output, 0.28, 0.35, 595.)
 }
 
-/// The desktop coastal detector keeps faint, near-shore fish even when
-/// they are outside the region used to steer a held cast.
-pub fn coastal_shadows(output: &FishOutput) -> Vec<Fish> {
-    decode(output, 0.20, 0.26, 665.)
+/// A dark shadow and a gold rim have different thresholds. Apply the
+/// lower cutoff before suppression and the class cutoff afterwards.
+pub fn coastal_shadows(output: &FishOutput, normal_scale: f64, gold_scale: f64) -> Vec<Fish> {
+    let normal = (0.20 * normal_scale).clamp(0.16, 0.45);
+    let gold = (0.26 * gold_scale).clamp(0.20, 0.55);
+    decode(output, normal, gold, 665.)
 }
 
 fn decode(
     [xs, ys, widths, heights, normals, golds]: &FishOutput,
-    minimum: f32,
+    normal_minimum: f64,
     gold_minimum: f64,
     bottom: f64,
 ) -> Vec<Fish> {
+    let minimum = normal_minimum.min(gold_minimum) as f32;
     let mut boxes = Vec::new();
     for i in 0..ANCHORS {
         let (normal, gold) = (normals[i], golds[i]);
@@ -89,7 +92,8 @@ fn decode(
     // Even a rejected box can suppress a lower-scoring box across classes.
     // Java's gold cutoff is a double literal (0.35f is slightly below it).
     boxes.retain(|b| {
-        (!b.gold || f64::from(b.score) >= gold_minimum) && (65.0..=bottom).contains(&b.center()[1])
+        let cutoff = if b.gold { gold_minimum } else { normal_minimum };
+        f64::from(b.score) >= cutoff && (65.0..=bottom).contains(&b.center()[1])
     });
     boxes.sort_by(|a, b| a.distance_squared().total_cmp(&b.distance_squared()));
     boxes
@@ -152,11 +156,28 @@ mod tests {
             [400., 300.0, 8., 6., 0., 0.25],
         ]);
         assert!(fish(&output).is_empty());
-        let kept = coastal_shadows(&output);
+        let kept = coastal_shadows(&output, 1., 1.);
         assert_eq!(kept.len(), 2);
         assert_eq!(kept[0].center(), [640., 660.]);
         assert_eq!(kept[1].center(), [680., 665.]);
         assert!(kept[1].gold);
+    }
+
+    #[test]
+    fn penalizing_dark_shadows_can_make_gold_the_lower_cutoff() {
+        let output = planes(&[
+            [230., 200., 16., 16., 0.21, 0.],
+            [230., 200., 16., 16., 0., 0.205],
+            [330., 200., 16., 16., 0., 0.205],
+            [430., 200., 16., 16., 0.165, 0.],
+        ]);
+        let raised = coastal_shadows(&output, 1.35, 0.78);
+        // The first dark candidate suppresses the overlapping gold one
+        // before missing its own elevated confidence requirement.
+        assert_eq!(raised.len(), 1);
+        assert_eq!(raised[0].center(), [660., 376.]);
+        assert!(raised[0].gold);
+        assert_eq!(coastal_shadows(&output, 0.78, 1.).len(), 2);
     }
 
     #[test]

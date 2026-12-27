@@ -37,6 +37,7 @@ pub(super) enum Step {
     Observe(u64),
     Adjust([i32; 2]),
     Withdraw,
+    Reject,
     Release,
 }
 
@@ -80,6 +81,10 @@ impl Aim {
         } else {
             65
         }
+    }
+
+    pub fn gold(&self) -> bool {
+        self.target.gold
     }
 
     pub fn finish(&mut self, success: bool) {
@@ -240,7 +245,7 @@ impl Aim {
                     }
                 }
                 ProbePlan::Keep => {}
-                ProbePlan::Exhausted | ProbePlan::Lost => return Step::Withdraw,
+                ProbePlan::Exhausted | ProbePlan::Lost => return Step::Reject,
                 ProbePlan::Move(probe) => {
                     if self.probe.is_none() {
                         self.stuck = 0;
@@ -427,7 +432,7 @@ mod tests {
         }
         assert_eq!(
             sight(&mut aim, at, current[0], current[1], ReticleState::Miss),
-            Step::Withdraw
+            Step::Reject
         );
         aim.finish(false);
         aim.lock([0.5; 2], false);
