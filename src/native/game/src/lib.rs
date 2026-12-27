@@ -12,6 +12,7 @@ pub use catch::catch_reader;
 pub use escape::Escape;
 pub use food::{Dish, FoodDevice, FoodInventory, FoodJob, FoodSelection, FoodShop};
 pub use motion::{FishMotion, Swim};
+pub use pc::bank::CastWater;
 pub use pc::camera::AimCamera;
 pub use pc::flick::{
     FlickAxis, FlickChange, FlickChangeDetector, FlickDirection, FlickFitError, FlickMeasurement,

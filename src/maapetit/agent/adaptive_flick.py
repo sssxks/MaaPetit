@@ -9,6 +9,7 @@ from typing import Literal
 import cv2
 import numpy as np
 
+from maapetit import _native
 from maapetit.agent.flick_calibration import ADAPTIVE_GAIN_MAX, AdaptiveCalibration
 from maapetit.agent.img_types import Frame
 from maapetit.agent.protocols import RuntimeProtocol
@@ -24,40 +25,7 @@ def bank_offset(water: Frame | None, x: float, y: float) -> tuple[int, int] | No
     """
     if water is None or water.ndim != 2 or not water.size:
         return None
-    h, w = water.shape
-    cx, cy = round(x * w / 1280), round(y * h / 720)
-    rx, ry = max(1, round(48 * w / 1280)), max(1, round(48 * h / 720))
-    if not (rx <= cx < w - rx and ry <= cy < h - ry):
-        return None
-    patch = water[cy-ry:cy+ry+1, cx-rx:cx+rx+1]
-    if patch.shape != (97, 97):
-        patch = cv2.resize(patch, (97, 97), interpolation=cv2.INTER_NEAREST)
-    wet = (patch > 0).astype(np.uint8)
-    if not 0.34 <= wet.mean() <= 0.85:
-        return None
-    # Require water at the fish or within a small segmentation tolerance.
-    if not wet[44:53, 44:53].any():
-        return None
-    moment = cv2.moments(wet, binaryImage=True)
-    nx, ny = moment['m10'] / moment['m00'] - 48, moment['m01'] / moment['m00'] - 48
-    length = math.hypot(nx, ny)
-    if length < 6:
-        return None
-    depth = cv2.distanceTransform(wet, cv2.DIST_L2, 3)
-    if depth[48, 48] >= 26:
-        return None
-    # A short continuous ray, never a jump across an island or to another pond.
-    start = False
-    for distance in range(1, 27):
-        dx, dy = round(distance * nx / length), round(distance * ny / length)
-        if not wet[48+dy, 48+dx]:
-            if start or distance > 5:
-                return None
-            continue
-        start = True
-        if depth[48+dy, 48+dx] >= 24 and distance >= 5:
-            return dx, dy
-    return None
+    return _native.bank_offset(water if water.dtype == np.uint8 else (water > 0).astype(np.uint8), x, y)
 
 
 @dataclass
@@ -102,15 +70,7 @@ def safe_lead(water: Frame | None, x: float, y: float, ahead: tuple[float, float
     """Require the entire short path, including a margin, to lie in observed water."""
     if water is None or water.ndim != 2 or not water.size:
         return 0.0, 0.0
-    h, w = water.shape
-    dx, dy = ahead
-    mx, my = max(1, round(10*w/1280)), max(1, round(10*h/720))
-    for i in range(9):
-        cx, cy = round((x + dx*i/8)*w/1280), round((y + dy*i/8)*h/720)
-        if (not mx <= cx < w-mx or not my <= cy < h-my
-                or not np.all(water[cy-my:cy+my+1, cx-mx:cx+mx+1])):
-            return 0.0, 0.0
-    return ahead
+    return _native.safe_lead(water if water.dtype == np.uint8 else (water != 0).astype(np.uint8), x, y, ahead)
 
 
 def scene_sample(frame: Frame) -> Frame:
