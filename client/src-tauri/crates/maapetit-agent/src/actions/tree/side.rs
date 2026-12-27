@@ -305,6 +305,12 @@ impl Route<'_, '_> {
         for _ in 0..4 {
             let scene = Scene::new(frame.bgr());
             if scene.see().is_some_and(|r| {
+                h.log(&format!(
+                    "起点道路采样 {} 点，识别到 {} 块砖，最大宽度 {} 像素。",
+                    r.points,
+                    r.tiles.len(),
+                    r.tiles.iter().map(|t| t.width).max().unwrap_or(0)
+                ));
                 r.k.atan().to_degrees().abs() <= 14.
                     && r.end(self.dir).x.is_some_and(|x| (x - 640.).abs() >= 150.)
             }) {

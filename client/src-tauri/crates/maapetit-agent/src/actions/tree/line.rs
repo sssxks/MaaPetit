@@ -900,8 +900,8 @@ fn station<H: Host>(
         h.hold(face, ((63. - px) / 300. + 0.06).clamp(0.06, 0.25))?;
     }
     h.log(&format!(
-        "进站 {face}，砖 dx {:+.0} dy {:+.0}，横移 {dur:.2}s。",
-        tile.dx, tile.dy
+        "进站 {face}，砖 dx {:+.0} dy {:+.0}，范围 {}–{}，横移 {dur:.2}s。",
+        tile.dx, tile.dy, tile.left, tile.right
     ));
     let mut empty = |img: &H::Frame| {
         off.is_some_and(|before| {

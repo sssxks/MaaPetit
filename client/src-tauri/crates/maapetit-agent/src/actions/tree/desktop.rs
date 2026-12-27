@@ -144,7 +144,11 @@ impl<'a> Host for Desktop<'a> {
     fn count(&self, n: u32, unit: &str) {
         let event =
             serde_json::json!({"task":self.session.context.task_id(),"unit":unit,"count":n});
-        println!("__MAAPETIT_TREE_COUNT_V1__{event}");
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stdout().lock(),
+            "__MAAPETIT_TREE_COUNT_V1__{event}"
+        );
     }
     fn axe(&self, f: &Frame<'a>) -> bool {
         self.axe.equipped(f)
