@@ -208,3 +208,25 @@ fn packaged_templates_and_task_values_load() {
     .is_ok());
     assert!(blind::Layout::parse(&json!({"rows":"0"})).is_err());
 }
+
+#[test]
+#[ignore = "requires a native MaaFramework bundle and MAAPETIT_TEST_RESOURCE"]
+fn offline_pipeline_defaults() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    crate::test_support::with_tasker(|tasker| {
+        let data = tasker
+            .resource()
+            .unwrap()
+            .get_node_data("MaaPetit_TreeChopping")?
+            .unwrap();
+        let node: Value = serde_json::from_str(&data)?;
+        let action = &node["action"]["param"];
+        assert_eq!(action["custom_action"], "maapetit.tree_chopping", "{node}");
+        let p = &action["custom_action_param"];
+        let plan = settings(p)?;
+        assert_eq!(option(p, "route_style"), "line");
+        assert!(plan.ai && plan.align && plan.chop.eat && !plan.on_move);
+        assert_eq!(plan.chop.pickup, Some(1.));
+        assert!(matches!(plan.chop.swing, Swing::Held(3.5)));
+        Ok(())
+    })
+}
