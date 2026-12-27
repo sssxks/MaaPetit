@@ -36,6 +36,7 @@ mod options;
 mod overlay;
 mod pursuit;
 mod recording;
+mod reef;
 #[cfg(test)]
 mod replay;
 mod reward;
