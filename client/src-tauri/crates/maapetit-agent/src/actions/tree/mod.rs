@@ -10,6 +10,9 @@ enum Stop {
     Vitality,
     AxeLost,
     MissingFrame,
+    NoStartLine,
+    LineLost,
+    Budget,
 }
 type Result<T = ()> = std::result::Result<T, Stop>;
 
@@ -27,6 +30,8 @@ trait Host {
     fn wait(&self, s: f64) -> Result;
     fn hold(&self, key: &str, s: f64) -> Result;
     fn pressed<T>(&self, key: &str, body: impl FnOnce() -> Result<T>) -> Result<T>;
+    fn turn(&self, dx: i32, dy: i32) -> Result;
+    fn pitch(&self, u: f64) -> Result;
     fn capture(&self) -> Option<Self::Frame>;
     fn log(&self, text: &str);
     fn count(&self, n: u32, unit: &str);
@@ -65,3 +70,4 @@ mod desktop;
 mod food;
 mod low;
 mod model;
+mod pitch;

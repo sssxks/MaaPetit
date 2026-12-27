@@ -3,15 +3,15 @@ use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 
 #[derive(Default)]
-struct Replay {
-    time: Cell<f64>,
-    frame: Cell<u32>,
-    events: RefCell<Vec<Value>>,
-    low: u32,
-    vitality: u32,
-    missing: u32,
-    stop: u32,
-    prompt: u32,
+pub(super) struct Replay {
+    pub(super) time: Cell<f64>,
+    pub(super) frame: Cell<u32>,
+    pub(super) events: RefCell<Vec<Value>>,
+    pub(super) low: u32,
+    pub(super) vitality: u32,
+    pub(super) missing: u32,
+    pub(super) stop: u32,
+    pub(super) prompt: u32,
 }
 impl Replay {
     fn event(&self, value: Value) {
@@ -45,6 +45,13 @@ impl Host for Replay {
         let r = body();
         self.event(json!(format!("-{k}")));
         r
+    }
+    fn turn(&self, dx: i32, dy: i32) -> Result {
+        self.event(json!([dx, dy]));
+        Ok(())
+    }
+    fn pitch(&self, _: f64) -> Result {
+        panic!("unexpected pitch")
     }
     fn capture(&self) -> Option<u32> {
         self.event(json!("cap"));

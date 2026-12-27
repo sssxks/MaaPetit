@@ -127,6 +127,12 @@ impl<'a> Host for Desktop<'a> {
             }
         }
     }
+    fn turn(&self, dx: i32, dy: i32) -> Result {
+        success(self.session.turn(dx, dy))
+    }
+    fn pitch(&self, u: f64) -> Result {
+        self.lock_pitch(u)
+    }
     fn capture(&self) -> Option<Frame<'a>> {
         self.session
             .capture()

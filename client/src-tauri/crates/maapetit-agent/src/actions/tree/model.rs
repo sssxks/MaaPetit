@@ -195,7 +195,7 @@ fn replay_models() {
             .enumerate()
             .filter(|&(j, &v)| (view.input[(2 - j % 3) * N + j / 3] * 255.).round() as u8 != v)
             .count();
-        assert_eq!(diff,0,"input {i}");
+        assert_eq!(diff, 0, "input {i}");
         for (name, m) in [
             ("line", masks.line),
             ("soil", masks.soil),
@@ -204,7 +204,7 @@ fn replay_models() {
         ] {
             let expected = std::fs::read(dir.join(format!("{name}{i}.mask"))).unwrap();
             let n = m.iter().zip(expected).filter(|(x, y)| **x != *y).count();
-            assert_eq!(n,0,"{name} {i}");
+            assert_eq!(n, 0, "{name} {i}");
         }
     }
 }

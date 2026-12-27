@@ -152,7 +152,7 @@ impl Chop {
         self.collect(h)
     }
 
-    fn collect<H: Host>(&self, h: &H) -> Result<Option<H::Frame>> {
+    pub(super) fn collect<H: Host>(&self, h: &H) -> Result<Option<H::Frame>> {
         let pickup = self.pickup.filter(|_| h.pickup_ready());
         let mut delay = if pickup.is_some() { self.wait } else { 0. };
         let mut remaining = (0.72 - delay).max(0.12);
