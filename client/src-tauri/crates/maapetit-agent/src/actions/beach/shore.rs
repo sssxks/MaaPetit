@@ -67,13 +67,52 @@ fn components(mut image: Vec<u8>, w: usize, mut visit: impl FnMut(&[usize])) {
         visit(&pixels)
     }
 }
+// The packaged OpenCV evaluates a full grayscale neighbourhood per pixel.
+// These masks are binary. Expand each foreground run into the same ellipse
+// rows, clipping at the image boundary (the neutral morphology border).
+pub(super) fn expand(mask: &[u8], w: usize, r: usize, passes: usize) -> Vec<u8> {
+    let h = mask.len() / w;
+    let widths: Vec<_> = (0..=r)
+        .map(|dy| ((r * r - dy * dy) as f64).sqrt().round_ties_even() as usize)
+        .collect();
+    let mut src = mask.to_vec();
+    let mut dst = vec![0u8; mask.len()];
+    for _ in 0..passes {
+        dst.fill(0);
+        for (y, row) in src.chunks_exact(w).enumerate() {
+            let mut x = 0;
+            while x < w {
+                if row[x] == 0 {
+                    x += 1;
+                    continue;
+                }
+                let left = x;
+                while x < w && row[x] != 0 {
+                    x += 1
+                }
+                for j in y.saturating_sub(r)..=(y + r).min(h - 1) {
+                    let pad = widths[y.abs_diff(j)];
+                    dst[j * w + left.saturating_sub(pad)..j * w + (x + pad).min(w)].fill(255);
+                }
+            }
+        }
+        std::mem::swap(&mut src, &mut dst);
+    }
+    src
+}
+fn invert(mut mask: Vec<u8>) -> Vec<u8> {
+    for v in &mut mask {
+        *v = !*v
+    }
+    mask
+}
 pub(super) fn surf(cv: &Cv, f: &[u8], ocean: &[u8], pier: &[u8]) -> Option<Vec<u8>> {
     if ocean.iter().filter(|&&v| v != 0).take(15000).count() < 15000 {
         return Some(ocean.to_vec());
     }
     let small = cv.resize(f, 1280, 3, (640, 360), AREA);
     let sea = cv.resize(ocean, 1280, 1, (640, 360), NEAREST);
-    let mut foam = cv.ellipse(&sea, 640, 16, 5, false)?;
+    let mut foam = expand(&sea, 640, 16, 5);
     for (i, v) in foam.iter_mut().enumerate() {
         if *v == 0 {
             continue;
@@ -95,7 +134,7 @@ pub(super) fn surf(cv: &Cv, f: &[u8], ocean: &[u8], pier: &[u8]) -> Option<Vec<u
     if foam.iter().filter(|&&v| v != 0).take(400).count() < 400 {
         return Some(ocean.to_vec());
     }
-    let mut union = cv.ellipse(&cv.ellipse(&foam, 640, 2, 1, false)?, 640, 2, 1, true)?;
+    let mut union = invert(expand(&invert(expand(&foam, 640, 2, 1)), 640, 2, 1));
     for (v, &s) in union.iter_mut().zip(&sea) {
         *v |= s
     }
@@ -239,7 +278,7 @@ pub(super) fn plan(
             }
         });
         if clean.contains(&255) {
-            for (v, p) in free.iter_mut().zip(cv.ellipse(&clean, 320, 13, 1, false)?) {
+            for (v, p) in free.iter_mut().zip(expand(&clean, 320, 13, 1)) {
                 if p != 0 {
                     *v = 0
                 }

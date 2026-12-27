@@ -54,7 +54,8 @@ impl View<'_> {
         self.ground[(y * 192 / 720) * 320 + x / 4]
     }
     fn sea(&self, x: usize, y: usize) -> bool {
-        self.ocean[y * 1280 + x] != 0 && matches!(hsv(self.frame, x, y), [90..=119, 75..=255, 50..=232])
+        self.ocean[y * 1280 + x] != 0
+            && matches!(hsv(self.frame, x, y), [90..=119, 75..=255, 50..=232])
     }
     pub fn level(&self) -> bool {
         if count(self.pier, [480, 42, 800, 500]) > 0 {
