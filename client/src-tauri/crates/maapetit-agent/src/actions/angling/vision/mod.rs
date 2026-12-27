@@ -108,7 +108,7 @@ fn scan(mut fish: Vec<Fish>, mask: Vec<u8>, scene: Scene) -> Scan {
         }
         if matches!(scene, Scene::Coast | Scene::Confirm) {
             if water::at(&mask, x.round_ties_even().min(1279.), y.round_ties_even()) == 2
-                || !water::near_sea(&mask, fish.center())
+                || !hud::near_sea(&mask, fish.center())
             {
                 return false;
             }
@@ -282,7 +282,7 @@ impl Vision {
         Ok(water::open_sea(&mask)
             && shadows
                 .iter()
-                .any(|fish| water::near_sea(&mask, fish.center())))
+                .any(|fish| hud::near_sea(&mask, fish.center())))
     }
 
     fn held_shadows(&mut self, refresh: bool, exclude: Option<[i32; 2]>) -> Result<Vec<Fish>> {
@@ -306,7 +306,7 @@ impl Vision {
                 .insert(self.sea.segment(&self.view, water::coast)?),
         };
         if water::open_sea(sea) {
-            fish.retain(|f| water::near_sea(sea, f.center()));
+            fish.retain(|f| hud::near_sea(sea, f.center()));
         } else {
             fish.clear();
         }

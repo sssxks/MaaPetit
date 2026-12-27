@@ -63,30 +63,6 @@ pub(super) fn ocean_left(mask: &[u8]) -> Option<bool> {
     (area[0].max(area[1]) * 25 >= 640 * 490).then_some(area[0] >= area[1])
 }
 
-/// Test the same 22 px near-shore buffer as a 3×3 L2 distance transform.
-/// Only the nearest pixel of each water cell can matter. The shortest
-/// route costs 0.955 per straight step and 1.3693 per diagonal step.
-pub(super) fn near_sea(mask: &[u8], [x, y]: [f64; 2]) -> bool {
-    let x = (x.round_ties_even() as usize).min(1279);
-    let y = (y.round_ties_even() as usize).min(719);
-    let rows = y.saturating_sub(23) * 4 / 15..=(y + 23).min(719) * 4 / 15;
-    let cols = x.saturating_sub(23) / 4..=(x + 23).min(1279) / 4;
-    for row in rows {
-        let top = (row * 15).div_ceil(4);
-        let bottom = ((row + 1) * 15).div_ceil(4) - 1;
-        let dy = y.abs_diff(y.clamp(top, bottom));
-        for col in cols.clone() {
-            if mask[row * 320 + col] == 1 {
-                let dx = x.abs_diff(x.clamp(4 * col, 4 * col + 3));
-                if 9550 * dx.abs_diff(dy) + 13693 * dx.min(dy) <= 220_000 {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
 fn components(mask: &mut GrayImage, foreground: u8, min_size: usize) {
     let labels = connected_components(mask, Connectivity::Eight, image::Luma([255 - foreground]));
     let mut counts = vec![(0usize, false); 1];
@@ -213,25 +189,14 @@ mod tests {
     }
 
     #[test]
-    fn nearshore_buffer_uses_desktop_distance_and_ignores_piers() {
+    fn require_at_least_eight_thousand_reference_pixels() {
         let mut mask = vec![0; AREA];
-        mask[3 * 320 + 50] = 1; // x 200..203, y 12..14
-        assert!(!open_sea(&mask));
-        assert!(near_sea(&mask, [226., 14.]));
-        assert!(!near_sea(&mask, [227., 14.]));
-        assert!(near_sea(&mask, [219., 30.]));
-        assert!(!near_sea(&mask, [219., 31.]));
-        mask.fill(2);
-        assert!(!near_sea(&mask, [203., 14.]));
-        assert!(!open_sea(&mask));
-        mask[..320].fill(1);
-        mask[320..500].fill(1);
+        mask[..500].fill(1);
         assert!(open_sea(&mask));
         mask[499] = 2;
         assert!(!open_sea(&mask));
-        mask[191 * 320 + 319] = 1;
-        assert!(near_sea(&mask, [1279.5, 719.5]));
     }
+
     #[test]
     fn reject_crossing_islands_and_wide_banks() {
         let mut mask = vec![1; AREA];
