@@ -40,6 +40,7 @@ mod replay;
 mod reward;
 mod runtime;
 mod search;
+mod shore;
 mod species;
 mod terrain;
 mod tongs;
