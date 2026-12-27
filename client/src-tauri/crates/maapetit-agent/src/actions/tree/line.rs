@@ -921,3 +921,9 @@ fn station<H: Host>(
 }
 
 pub(super) use route::Plan;
+pub(super) fn grid_skew(bgr: &[u8], sun: Sun) -> Option<f64> {
+    [0., 16.5, 12.].into_iter().find_map(|hour| {
+        let scene = Scene::segment(bgr, sun.at(hour));
+        yaw::edges(&scene.line, &scene.soil)
+    })
+}

@@ -22,7 +22,7 @@ pub(super) fn drag(h: &impl Host, mut dx: i32) -> Result {
     }
     h.wait(0.18)
 }
-fn delta(prev: f64, skew: f64, dx: i32) -> f64 {
+pub(super) fn delta(prev: f64, skew: f64, dx: i32) -> f64 {
     let sign = f64::from(dx.signum());
     sign * ((sign * (prev - skew) + 15.).rem_euclid(90.) - 15.)
 }
@@ -208,7 +208,7 @@ fn yaw_wrap_and_dpi_change() {
 
 pub(super) fn edges(line: &[u8], soil: &[u8]) -> Option<f64> {
     use super::{
-        mask::{self, H, SIZE, W},
+        mask::{self, SIZE, W},
         model::hud,
     };
     if line.iter().filter(|&&v| v != 0).count() < 250 {
