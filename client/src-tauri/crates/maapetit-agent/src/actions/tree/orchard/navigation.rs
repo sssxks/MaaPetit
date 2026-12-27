@@ -618,10 +618,10 @@ pub(super) trait Travel {
     fn go(&mut self, steps: &[Pulse], goal: Point) -> Result<Point>;
 }
 #[test]
+#[ignore = "requires local Python TREE_ORACLE replay data"]
 fn replay_orchard() {
-    let Some(path) = std::env::var_os("TREE_ORACLE") else {
-        return;
-    };
+    let path = std::env::var_os("TREE_ORACLE")
+        .expect("set TREE_ORACLE to the blind JSON trace in the replay directory");
     let dir = Path::new(&path).parent().unwrap();
     let load = |name: &str| {
         serde_json::from_slice::<Vec<Value>>(&fs::read(dir.join(name)).unwrap()).unwrap()

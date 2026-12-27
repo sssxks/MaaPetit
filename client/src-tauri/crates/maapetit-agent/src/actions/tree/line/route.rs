@@ -584,3 +584,124 @@ impl<H: Host, R: Reader<H::Frame>> Nav<'_, H, R> {
         Err(Stop::Budget)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::actions::tree::{settings, tests::Replay};
+    use serde_json::{json, Value};
+    struct Frames<'a>(Vec<&'a str>);
+    impl Reader<u32> for Frames<'_> {
+        fn read(&mut self, frame: &u32, _: bool) -> View {
+            let code = self.0.get(*frame as usize - 2).copied().unwrap_or("end");
+            if code == "lost" {
+                return View {
+                    capped: true,
+                    ..View::default()
+                };
+            }
+            let mut v = View {
+                rail: Some(match code {
+                    "off" => 699.,
+                    "neg" => 583.,
+                    "inL" => 710.,
+                    "inR" => 570.,
+                    _ => 640.,
+                }),
+                skew: Some(if code == "yaw" { 12. } else { 0. }),
+                ahead: if matches!(code, "L" | "R" | "end" | "hidden") {
+                    0
+                } else {
+                    225
+                },
+                behind: 130,
+                end: code == "end",
+                hidden: code == "hidden",
+                pixels: 2000,
+                under: true,
+                rows: 180,
+                capped: true,
+                ..View::default()
+            };
+            if matches!(code, "left" | "right") {
+                let side = if code == "left" { -1 } else { 1 };
+                v.tiles.push(Tile {
+                    dx: f64::from(side) * 110.,
+                    dy: 0.,
+                    side,
+                    area: 2200,
+                    left: 490,
+                    right: 570,
+                });
+            }
+            if matches!(code, "L" | "R") {
+                v.branches.push(Branch {
+                    side: if code == "L" { -1 } else { 1 },
+                    dy: 0.,
+                    reach: 200,
+                    jog: false,
+                });
+            }
+            v
+        }
+    }
+    fn plan() -> Plan {
+        settings(&json!({"align_camera":false,"line_detector":"cv","max_steps_without_tree":10,"chop_hold_s":3.5})).unwrap()
+    }
+    #[test]
+    fn patrol_obeys_end_probes_and_aborts_before_unrequested_turns() {
+        for (path, out, trees, steps, shots) in [
+            ("road left inL inL inL road road", Ok(()), 1, 4, 33),
+            ("road right inR inR inR road road", Ok(()), 1, 4, 33),
+            ("road left road road road road", Ok(()), 1, 4, 34),
+            ("road lost lost lost lost", Err(Stop::LineLost), 0, 2, 5),
+            ("road L road", Err(Stop::NeedsCamera), 0, 0, 3),
+            ("road R road", Err(Stop::NeedsCamera), 0, 0, 3),
+            ("road end end", Ok(()), 0, 3, 12),
+            ("road road off road neg", Ok(()), 0, 4, 18),
+        ] {
+            let h = Replay::default();
+            let mut stats = Progress::default();
+            let result = plan().run(&h, Frames(path.split_whitespace().collect()), &mut stats);
+            assert_eq!(
+                (result, stats.trees, stats.steps, h.frame.get()),
+                (out, trees, steps, shots),
+                "{path}"
+            );
+        }
+    }
+    #[test]
+    #[ignore = "requires local Python TREE_ORACLE replay data"]
+    fn replay_navigation() {
+        let path = std::env::var_os("TREE_ORACLE").unwrap();
+        let data = std::fs::read(std::path::Path::new(&path).with_file_name("nav.json")).unwrap();
+        type Case = (String, u32, u32, bool, u32, u32, u32, Vec<Value>);
+        let plan = plan();
+        for (case, missing, vitality, ok, trees, steps, eaten, events) in
+            serde_json::from_slice::<Vec<Case>>(&data).unwrap()
+        {
+            let h = Replay {
+                missing,
+                vitality,
+                ..Default::default()
+            };
+            let mut stats = Progress::default();
+            let result = plan.run(&h, Frames(case.split_whitespace().collect()), &mut stats);
+            assert_eq!(
+                h.events.into_inner(),
+                events,
+                "{case} missing={missing} vitality={vitality} {result:?}"
+            );
+            assert_eq!(
+                (
+                    matches!(result, Ok(()) | Err(Stop::Vitality)),
+                    stats.trees,
+                    stats.steps,
+                    stats.eaten
+                ),
+                (ok, trees, steps, eaten),
+                "{case} missing={missing} vitality={vitality} {result:?}"
+            );
+        }
+    }
+}

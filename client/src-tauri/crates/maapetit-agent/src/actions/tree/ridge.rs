@@ -220,10 +220,10 @@ impl Model {
 
 #[cfg(test)]
 #[test]
+#[ignore = "requires local Python TREE_ORACLE replay data"]
 fn replay_ridge() {
-    let Some(path) = std::env::var_os("TREE_ORACLE") else {
-        return;
-    };
+    let path = std::env::var_os("TREE_ORACLE")
+        .expect("set TREE_ORACLE to the blind JSON trace in the replay directory");
     let dir = std::path::Path::new(&path).parent().unwrap();
     let root = crate::test_support::resources().join("model");
     let mut line = Model::load(&root.join("inland/inland_seg.onnx")).unwrap();

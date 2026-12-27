@@ -628,10 +628,10 @@ impl Scene {
 
 #[cfg(test)]
 #[test]
+#[ignore = "requires local Python TREE_ORACLE replay data"]
 fn replay_line() {
-    let Some(path) = std::env::var_os("TREE_ORACLE") else {
-        return;
-    };
+    let path = std::env::var_os("TREE_ORACLE")
+        .expect("set TREE_ORACLE to the blind JSON trace in the replay directory");
     let dir = std::path::Path::new(&path).parent().unwrap();
     let cases: Vec<(f64, serde_json::Value)> =
         serde_json::from_slice(&std::fs::read(dir.join("lines.json")).unwrap()).unwrap();

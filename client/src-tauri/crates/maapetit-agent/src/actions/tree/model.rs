@@ -178,10 +178,10 @@ impl Model {
 
 #[cfg(test)]
 #[test]
+#[ignore = "requires local Python TREE_ORACLE replay data"]
 fn replay_models() {
-    let Some(path) = env::var_os("TREE_ORACLE") else {
-        return;
-    };
+    let path = env::var_os("TREE_ORACLE")
+        .expect("set TREE_ORACLE to the blind JSON trace in the replay directory");
     let dir = Path::new(&path).parent().unwrap();
     let models = crate::test_support::resources().join("model/tree");
     let mut view = Model::load(&models.join("chop_viewgen_seg.onnx")).unwrap();

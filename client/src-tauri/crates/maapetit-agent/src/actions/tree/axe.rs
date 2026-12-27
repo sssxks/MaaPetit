@@ -231,10 +231,10 @@ pub(super) fn ellipse(input: &[u8], w: usize, r: usize, dilate: bool) -> Vec<u8>
 mod tests {
     use super::*;
     #[test]
+    #[ignore = "requires local Python TREE_ORACLE replay data"]
     fn replay_hud() {
-        let Some(path) = std::env::var_os("TREE_ORACLE") else {
-            return;
-        };
+        let path = std::env::var_os("TREE_ORACLE")
+            .expect("set TREE_ORACLE to the blind JSON trace in the replay directory");
         let dir = Path::new(&path).parent().unwrap();
         let root = crate::test_support::resources().join("image");
         let axe = Axe::load(&root).unwrap();

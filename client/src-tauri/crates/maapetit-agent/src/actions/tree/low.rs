@@ -215,10 +215,10 @@ impl View {
 
 #[cfg(test)]
 #[test]
+#[ignore = "requires local Python TREE_ORACLE replay data"]
 fn replay_geometry() {
-    let Some(path) = std::env::var_os("TREE_ORACLE") else {
-        return;
-    };
+    let path = std::env::var_os("TREE_ORACLE")
+        .expect("set TREE_ORACLE to the blind JSON trace in the replay directory");
     let path = std::path::Path::new(&path).with_file_name("geometry.json");
     type Case = (Vec<[usize; 5]>, serde_json::Value);
     let cases: Vec<Case> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
@@ -730,11 +730,11 @@ impl Patrol {
 
 #[cfg(test)]
 #[test]
+#[ignore = "requires local Python TREE_ORACLE replay data"]
 fn replay_patrol() {
     use super::tests::Replay;
-    let Some(path) = std::env::var_os("TREE_ORACLE") else {
-        return;
-    };
+    let path = std::env::var_os("TREE_ORACLE")
+        .expect("set TREE_ORACLE to the blind JSON trace in the replay directory");
     let path = std::path::Path::new(&path).with_file_name("low.json");
     type Case = (
         String,

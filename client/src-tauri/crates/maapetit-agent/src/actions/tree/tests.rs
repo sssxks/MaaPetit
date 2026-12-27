@@ -163,10 +163,10 @@ fn disabled_pickup_still_checks_vitality() {
 }
 
 #[test]
+#[ignore = "requires local Python TREE_ORACLE replay data"]
 fn replay_oracle() {
-    let Some(path) = std::env::var_os("TREE_ORACLE") else {
-        return;
-    };
+    let path = std::env::var_os("TREE_ORACLE")
+        .expect("set TREE_ORACLE to the blind JSON trace in the replay directory");
     type Case = (Value, u32, u32, u32, u32, bool, Vec<Value>);
     let cases: Vec<Case> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     for (p, low, vitality, missing, prompt, ok, expected) in cases {
@@ -185,4 +185,26 @@ fn replay_oracle() {
         );
         assert_eq!(h.events.into_inner(), expected, "{p}");
     }
+}
+
+#[test]
+fn packaged_templates_and_task_values_load() {
+    let root = crate::test_support::resources().join("image");
+    axe::Axe::load(&root).expect("axe wheel and tab");
+    food::Food::load(&root.join("exploration")).expect("quick food");
+    pickup::Pickup::load(&root.join("exploration")).expect("pickup key and label");
+    let cfg = settings(
+        &json!({"chop_hold_s":"3.5","auto_pickup":false,"pickup_on_move":true,"auto_eat":false}),
+    )
+    .unwrap();
+    assert!(!cfg.on_move && cfg.chop.pickup.is_none() && !cfg.chop.eat);
+    assert!(matches!(cfg.chop.swing, Swing::Held(3.5)));
+    assert_eq!(pitch(&json!({"pitch_u":"55"})), 0.55);
+    assert_eq!(pitch(&json!({"pitch_up_dy":840})), 0.5);
+    assert_eq!(pitch(&json!({"pitch_u":"0"})), 0.);
+    assert!(blind::Layout::parse(
+        &json!({"rows":4,"columns":"4","spacing":2,"across":5,"bridge":2,"up_ms":240})
+    )
+    .is_ok());
+    assert!(blind::Layout::parse(&json!({"rows":"0"})).is_err());
 }
