@@ -271,10 +271,7 @@ impl Vision {
     pub(super) fn near_float(&mut self, bgr: &[u8], drop: [i32; 2]) -> Result<bool> {
         self.prepare_bgr(bgr)?;
         let mut shadows = self.coastal_shadows()?;
-        shadows.retain(|fish| {
-            let [x, y] = fish.center();
-            (x - f64::from(drop[0])).powi(2) + (y - f64::from(drop[1])).powi(2) <= 185.0 * 185.0
-        });
+        shadows.retain(|fish| petit_game::Escape::nearby(drop.map(f64::from), fish.center()));
         if shadows.is_empty() {
             return Ok(false);
         }

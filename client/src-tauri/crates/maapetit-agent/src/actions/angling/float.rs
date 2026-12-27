@@ -7,7 +7,6 @@ use petit_task::CastObservation;
 pub(super) struct Float {
     pub released: u64,
     drop: [i32; 2],
-    appeared: Option<f64>,
     escape: Escape,
 }
 
@@ -16,7 +15,6 @@ impl Float {
         Self {
             released,
             drop,
-            appeared: None,
             escape: Escape::default(),
         }
     }
@@ -27,12 +25,10 @@ impl Float {
         sample: &CastObservation,
         nearby: impl FnOnce([i32; 2]) -> Result<bool>,
     ) -> Result<bool> {
-        if !sample.line_out || sample.ready || sample.bite {
-            self.escape.sample(true);
-            return Ok(false);
-        }
-        let start = *self.appeared.get_or_insert(at);
-        if !self.escape.due(at, start) {
+        if !self
+            .escape
+            .check_line(at, sample.line_out && !sample.ready && !sample.bite)
+        {
             return Ok(false);
         }
         Ok(self.escape.sample(nearby(self.drop)?))

@@ -1,6 +1,7 @@
 //! Translate game views into task observations and commands into physical
 //! input. Platform APIs, model execution and foreign pointers stay in hosts.
 mod catch;
+mod escape;
 mod food;
 mod motion;
 mod pc;
@@ -8,6 +9,7 @@ mod shop;
 mod touch;
 
 pub use catch::catch_reader;
+pub use escape::Escape;
 pub use food::{Dish, FoodDevice, FoodInventory, FoodJob, FoodSelection, FoodShop};
 pub use motion::{FishMotion, Swim};
 pub use pc::camera::AimCamera;
@@ -28,7 +30,7 @@ pub use pc::steering::{
     Bend, Course, LandmarkMatch, Pace, Progress, StraightTicks, Turn, Water, motion_stall,
 };
 pub use pc::tree::{TreeRoadFit, align_tree_tiles, fit_tree_road};
-pub use pc::verification::{CoastalReach, Escape, Verify};
+pub use pc::verification::{CoastalReach, Verify};
 pub use pc::{Approach, Sightings};
 pub use shop::{
     OcrBox, detect_yellow_selection_box, extract_selected_card_item_name, extract_shop_item_name,
