@@ -17,7 +17,9 @@ pub enum FrameAction {
 enum Step {
     #[default]
     Inspect,
-    Opened,
+    Opening {
+        retry_at: Option<u64>,
+    },
     Selected,
     RestoreView,
 }
@@ -49,9 +51,23 @@ impl Equipment {
 
     fn observe(&mut self, now: u64, cue: ToolCue) -> (Input, FrameAction) {
         let wait = (Input::Delay(100), FrameAction::None);
-        let (point, action, next) = match (&self.step, cue) {
-            (Step::Inspect, ToolCue::Other) => ([2198, 535], FrameAction::OpenTools, Step::Opened),
-            (Step::Opened, ToolCue::RodInMenu) => {
+        let open = |retry_at| {
+            (
+                [2198, 535],
+                FrameAction::OpenTools,
+                Step::Opening { retry_at },
+            )
+        };
+        let (point, action, next) = match (&mut self.step, cue) {
+            (Step::Inspect, ToolCue::Other) => open(Some(now.saturating_add(1500))),
+            // A tap during game resume may have no effect. Retry once
+            // after two new sightings of a closed selector, never on a
+            // timer alone. Even one menu observation disarms the retry.
+            (Step::Opening { retry_at: Some(at) }, ToolCue::Other) if now >= *at => open(None),
+            (Step::Opening { retry_at }, ToolCue::RodInMenu) => {
+                if retry_at.take().is_some() {
+                    self.seen = None;
+                }
                 ([1984, 90], FrameAction::SelectRod, Step::Selected)
             }
             _ => {
@@ -161,6 +177,46 @@ mod tests {
             );
         }
         assert_eq!(s.scan(6000, false, &[], &[], &[]), Some(Command::Stop));
+    }
+
+    #[test]
+    fn an_unanswered_open_requires_fresh_evidence_and_has_one_retry() {
+        let mut s = Session::continuous(Run::island());
+        let mut observe = |now, cue| {
+            let command = s.scan(now, false, &[], &[], &[]).unwrap();
+            s.frame_input(command, now, None, cue).1
+        };
+        assert_eq!(observe(0, Other), FrameAction::None);
+        assert_eq!(observe(100, Other), FrameAction::OpenTools);
+        for (time, cue) in [
+            (1450, Other),
+            (1600, Unknown),
+            (1700, Other),
+            (1800, Unknown),
+            (2000, Other),
+        ] {
+            assert_eq!(observe(time, cue), FrameAction::None);
+        }
+        assert_eq!(observe(2100, Other), FrameAction::OpenTools);
+        assert_eq!(observe(4100, Other), FrameAction::None);
+        assert_eq!(observe(4200, Other), FrameAction::None);
+        assert_eq!(observe(4300, RodInMenu), FrameAction::None);
+        assert_eq!(observe(4400, RodInMenu), FrameAction::SelectRod);
+    }
+
+    #[test]
+    fn a_rod_appearing_at_the_deadline_cannot_move_the_camera() {
+        let mut s = Session::continuous(Run::timed_island(0, 1).unwrap());
+        for (time, cue) in [(0, Other), (100, Other), (500, RodInMenu), (600, RodInMenu)] {
+            let command = s.scan(time, false, &[], &[], &[]).unwrap();
+            s.frame_input(command, time, None, cue);
+        }
+        let command = s.scan(1000, true, &[], &[], &[]).unwrap();
+        assert_eq!(command, Command::Stop);
+        assert_eq!(
+            s.frame_input(command, 1000, None, Unknown).1,
+            FrameAction::None
+        );
     }
 
     #[test]

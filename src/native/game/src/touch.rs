@@ -231,11 +231,7 @@ impl Session {
         fish: &[[f32; 2]],
     ) -> Option<Command> {
         self.lost_shadow = false;
-        let command = if ready && self.equipment.ready() {
-            Command::Settle
-        } else {
-            self.scan_frame(now, ready, pixels, mask, fish)?
-        };
+        let command = self.scan_frame(now, ready, pixels, mask, fish)?;
         self.record_scan(now, ready, !fish.is_empty(), command);
         if ready {
             self.sample_scan(now, pixels);
@@ -283,7 +279,10 @@ impl Session {
             distance: s.distance,
             pier_offset: s.pier_offset,
         });
-        let gear = if ready {
+        let gear = if ready && self.equipment.ready() {
+            // Respect the task deadline even when the menu just closed.
+            Gear::Obscured
+        } else if ready {
             if petit_hud::exhausted(pixels) {
                 Gear::Exhausted
             } else {
