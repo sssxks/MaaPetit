@@ -6,16 +6,18 @@ use crate::workers::{Frame, Team};
 use anyhow::{Result, ensure};
 use std::time::{Duration, Instant};
 
-/// One reusable execution context. Write directly into input_mut() before each run.
+/// One reusable execution context. Fill the input before each run.
 pub struct Session {
     model: Model,
     cpu: kernels::Cpu,
     arena: Vec<f32>,
     team: Team,
+    input_step: usize,
 }
 
 /// Borrowed for one callback only. Future steps may reuse this storage.
 pub struct Observation<'a> {
+    pub index: usize,
     pub name: &'a str,
     pub operation: &'static str,
     pub dims: &'a [usize],
@@ -55,6 +57,7 @@ impl Session {
         Ok(Self {
             arena: vec![0.; model.words],
             team: Team::new(threads, scratch)?,
+            input_step: 0,
             model,
             cpu,
         })
@@ -81,13 +84,34 @@ impl Session {
     }
 
     pub fn input_mut(&mut self) -> &mut [f32] {
+        self.input_step = 0;
         &mut self.arena[..self.model.shapes[0].len()]
     }
+
+    /// Write interleaved RGB directly into the first convolution's input.
+    /// The next run or trace skips quantization and layout conversion.
+    /// Models with other scales, crops or additional input users need input_mut().
+    pub fn rgb_mut(&mut self) -> Option<&mut [u8]> {
+        if !matches!(self.model.input_shape(), [1, 3, _, _]) {
+            return None;
+        }
+        self.model.packed_input()?;
+        self.input_step = 2;
+        let offset = self.model.offsets[2];
+        let shape = &self.model.shapes[2];
+        let bytes = bytemuck::cast_slice_mut(&mut self.arena[offset..offset + shape.words()]);
+        Some(&mut bytes[..shape.len()])
+    }
+
     pub fn run(&mut self) -> &[f32] {
-        self.execute::<false>((1..self.model.steps()).map(|i| (i, None)), |_| {})
+        self.execute::<false>(self.schedule(), |_| {})
     }
     pub fn trace(&mut self, observer: impl FnMut(Observation<'_>)) -> &[f32] {
-        self.execute::<true>((1..self.model.steps()).map(|i| (i, None)), observer)
+        self.execute::<true>(self.schedule(), observer)
+    }
+
+    fn schedule(&self) -> impl Iterator<Item = (usize, Option<&'static [u8]>)> + use<> {
+        (self.input_step + 1..self.model.steps()).map(|i| (i, None))
     }
 
     #[cfg(any(target_os = "android", all(feature = "compiler", test)))]
@@ -133,6 +157,7 @@ impl Session {
             if let Some(start) = start {
                 let elapsed = start.elapsed();
                 observer(Observation {
+                    index: i,
                     name: &step.name,
                     operation: step.op.label(),
                     dims: &shape.dims,
@@ -419,7 +444,47 @@ fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::op::{Binary, Step};
+    use crate::op::{Binary, Quant, Step};
+
+    #[test]
+    fn interleaved_pixels_skip_only_the_equivalent_planar_prefix() -> Result<()> {
+        let step = |op, inputs| Step {
+            name: String::new(),
+            op,
+            inputs,
+        };
+        let model = |scale, branch| {
+            let q = Quant { scale, zero: 0 };
+            let mut steps = vec![
+                step(Op::Input(vec![1, 3, 1, 3]), vec![]),
+                step(Op::Quantize(q), vec![0]),
+                step(Op::Transpose(vec![0, 2, 3, 1]), vec![1]),
+                step(Op::Dequantize(q), vec![2]),
+            ];
+            if branch {
+                steps.push(step(Op::Transpose(vec![0, 2, 3, 1]), vec![0]));
+                steps.push(step(Op::Binary(Binary::Add), vec![3, 4]));
+            }
+            Model::prepare(steps)
+        };
+        let scale = 1. / 255.;
+        let mut session = Session::new(model(scale, false)?);
+        let mut seen = Vec::new();
+        let pixels = [1, 10, 255, 2, 20, 254, 3, 30, 253];
+        session.rgb_mut().unwrap().copy_from_slice(&pixels);
+        let rgb = session.trace(|op| seen.push(op.index)).to_vec();
+        assert_eq!(seen, [3]);
+        session
+            .input_mut()
+            .copy_from_slice(&[1., 2., 3., 10., 20., 30., 255., 254., 253.].map(|x| x * scale));
+        assert_eq!(session.trace(|op| seen.push(op.index)), rgb);
+        assert_eq!(seen, [3, 1, 2, 3]);
+        session.rgb_mut().unwrap().fill(0);
+        assert_eq!(session.run(), &[0.; 9]);
+        assert!(Session::new(model(0.5, false)?).rgb_mut().is_none());
+        assert!(Session::new(model(scale, true)?).rgb_mut().is_none());
+        Ok(())
+    }
 
     #[test]
     fn changing_line_width_replans_views_and_leaves_the_previous_layout_on_error() {

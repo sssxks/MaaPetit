@@ -1,11 +1,7 @@
 //! Run the convolution subgraph on the accelerator. Keep the original tape
 //! and its storage plan for the detector head and for CPU fallback.
 use super::Plan;
-use crate::{
-    Model, Session,
-    op::{Op, Quant},
-    shape::Kind,
-};
+use crate::{Model, Session, op::Op, shape::Kind};
 use anyhow::{Result, ensure};
 
 pub(super) struct Partition {
@@ -22,21 +18,9 @@ impl Partition {
         );
         // The input is already quantized and interleaved. On a failed
         // submission the exact same bytes must also be a valid CPU input.
-        let [_, quant, layout, rest @ ..] = model.steps.as_slice() else {
-            anyhow::bail!("missing image input")
+        let Some(unit) = model.packed_input() else {
+            anyhow::bail!("expected interleaved byte input")
         };
-        let Op::Quantize(unit) = quant.op else {
-            anyhow::bail!("expected image quantization")
-        };
-        ensure!(
-            unit == Quant {
-                scale: 1. / 255.,
-                zero: 0
-            } && layout.inputs == [1]
-                && matches!(&layout.op, Op::Transpose(p) if p.as_slice()==[0,2,3,1])
-                && rest.iter().all(|s| s.inputs.iter().all(|&i| i >= 2)),
-            "expected interleaved byte input"
-        );
         let mut device = vec![false; model.steps()];
         for (i, step) in model.steps.iter().enumerate().rev() {
             if device[i] || matches!(step.op, Op::Conv(_)) {

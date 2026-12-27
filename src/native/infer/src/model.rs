@@ -150,6 +150,28 @@ impl Model {
     pub fn input_shape(&self) -> &[usize] {
         &self.shapes[0].dims
     }
+
+    /// The packed tensor can replace the input only if nothing else reads
+    /// the original floats or the intermediate planar bytes.
+    pub(crate) fn packed_input(&self) -> Option<Quant> {
+        const UNIT: Quant = Quant {
+            scale: 1. / 255.,
+            zero: 0,
+        };
+        let [input, quant, layout, rest @ ..] = self.steps.as_slice() else {
+            return None;
+        };
+        let Op::Quantize(unit) = quant.op else {
+            return None;
+        };
+        (matches!(input.op, Op::Input(_))
+            && unit == UNIT
+            && layout.inputs == [1]
+            && matches!(&layout.op, Op::Transpose(p) if p == &[0, 2, 3, 1])
+            && rest.iter().all(|s| s.inputs.iter().all(|&i| i >= 2)))
+        .then_some(unit)
+    }
+
     pub fn output_shape(&self) -> &[usize] {
         &self.shapes.last().unwrap().dims
     }
