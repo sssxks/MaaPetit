@@ -352,6 +352,36 @@ pub unsafe extern "C" fn maapetit_run_bite_hud_v2(
     elapsed: u64,
     out: *mut i32,
 ) -> i32 {
+    if out.is_null() {
+        return -1;
+    }
+    let mut sample = [0; 8];
+    // SAFETY: the original session and frame are live. Only the first
+    // seven fields belong to the v2 caller's buffer.
+    let flags = unsafe { maapetit_run_bite_hud_v3(p, data, len, elapsed, sample.as_mut_ptr()) };
+    if flags >= 0 {
+        // SAFETY: the caller owns seven disjoint writable slots.
+        unsafe {
+            ptr::copy_nonoverlapping(sample.as_ptr(), out, 7);
+        }
+    }
+    flags
+}
+
+/// Append an optional shadow probe number. Zero means skip, one restarts
+/// a sequence after a hidden line. No sampled shadows drive task input.
+///
+/// # Safety
+/// Supply an exclusive live session, a packed 1280×576 BGRA frame and
+/// eight writable i32s. Buffers must be live and disjoint.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_run_bite_hud_v3(
+    p: *mut Session,
+    data: *const u8,
+    len: u32,
+    elapsed: u64,
+    out: *mut i32,
+) -> i32 {
     if p.is_null() || out.is_null() || data.is_null() || len != 1280 * 576 * 4 {
         return -1;
     }
@@ -378,9 +408,10 @@ pub unsafe extern "C" fn maapetit_run_bite_hud_v2(
         hook.size as i32,
         hook.shank as i32,
         hook.background as i32,
+        i32::from(session.shadow_probe(elapsed, hud)),
     ];
-    // SAFETY: the caller supplies all seven writable slots.
-    unsafe { out.cast::<[i32; 7]>().write(sample) };
+    // SAFETY: the caller supplies all eight writable slots.
+    unsafe { out.cast::<[i32; 8]>().write(sample) };
     crate::coastal::flags(hud)
 }
 
@@ -627,6 +658,13 @@ mod tests {
                 0
             );
             assert_eq!(sample, [-1, 0, 0, 0, 0, 0, 0]);
+            let mut extended = [99; 8];
+            assert_eq!(
+                maapetit_run_bite_hud_v3(&mut s, frame.as_ptr(), len, 2175, extended.as_mut_ptr()),
+                0
+            );
+            assert_eq!(&extended[..7], &sample);
+            assert_eq!(extended[7], 0);
             let mut dip = 99;
             assert_eq!(
                 maapetit_run_bite_hud_v1(&mut s, frame.as_ptr(), len, 2200, &mut dip),

@@ -198,6 +198,11 @@ int32_t maapetit_run_bite_hud_v1(petit_run *run, const uint8_t *bgra, uint32_t l
  * Only the HUD flags drive input. */
 int32_t maapetit_run_bite_hud_v2(petit_run *run, const uint8_t *bgra, uint32_t len,
     uint64_t elapsed_ms, int32_t sample[7]);
+/* Append a shadow probe number to the v2 sample. 0 means skip. 1 begins
+ * a fresh sequence, including after a gap in the line HUD. At most six
+ * probes per cast. This suggestion cannot change the returned HUD flags. */
+int32_t maapetit_run_bite_hud_v3(petit_run *run, const uint8_t *bgra, uint32_t len,
+    uint64_t elapsed_ms, int32_t sample[8]);
 /* Search center in 1280x576 source pixels, available after release.
  * Returns 1 for a tracked cast, 0 without an anchor, -1 for invalid arguments. */
 int32_t maapetit_run_bobber_anchor_v1(const petit_run *run, uint32_t anchor[2]);

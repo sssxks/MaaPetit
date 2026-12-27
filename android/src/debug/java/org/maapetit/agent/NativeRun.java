@@ -27,7 +27,7 @@ final class NativeRun implements AutoCloseable {
                 int[] image, int bytes, byte[] mask, int len, float[] fish, int count, int[] out);
         int maapetit_run_aim_v1(Pointer p, long now, long since, long age, int flags, double rx,
                 double ry, double[] centers, int count, int[] out);
-        int maapetit_run_bite_hud_v2(Pointer p, int[] image, int bytes, long elapsed, int[] sample);
+        int maapetit_run_bite_hud_v3(Pointer p, int[] image, int bytes, long elapsed, int[] sample);
         int maapetit_run_bobber_anchor_v1(Pointer p, int[] anchor);
         int maapetit_run_bobber_rest_v1(Pointer p, double[] center);
         int maapetit_run_landed_v1(Pointer p, long now, byte[] name, int len, int[] out);
@@ -36,7 +36,7 @@ final class NativeRun implements AutoCloseable {
     }
     private static final Agent API = Native.load("petit_agent", Agent.class);
     private final int[] out = new int[8];
-    private final int[] sample = new int[7];
+    private final int[] sample = new int[8];
     private Pointer handle;
 
     sealed interface Route permits Island, Patrol, Survey {
@@ -97,7 +97,7 @@ final class NativeRun implements AutoCloseable {
     }
 
     int biteHud(int[] image, long elapsed, PatrolTrace trace) {
-        int flags = API.maapetit_run_bite_hud_v2(handle, image, image.length * 4, elapsed, sample);
+        int flags = API.maapetit_run_bite_hud_v3(handle, image, image.length * 4, elapsed, sample);
         if (flags < 0) throw new IllegalStateException("Bite HUD detection failed");
         if (trace != null) trace.bite(elapsed, image, sample, (flags & CoastalCore.BITE) != 0);
         return flags;
@@ -106,6 +106,8 @@ final class NativeRun implements AutoCloseable {
     boolean bobberAnchor(int[] anchor) {
         return API.maapetit_run_bobber_anchor_v1(handle, anchor) == 1;
     }
+
+    int shadowProbe() { return sample[7]; }
 
     boolean missingDip() { return sample[0] <= 0; }
 

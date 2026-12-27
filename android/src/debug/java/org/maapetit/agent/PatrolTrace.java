@@ -249,7 +249,7 @@ final class PatrolTrace implements AutoCloseable {
         // with one crop including the game background around the cue.
         if (sample[1] > active.cue[1]) {
             long start = SystemClock.elapsedRealtimeNanos();
-            System.arraycopy(sample, 0, active.cue, 0, sample.length);
+            System.arraycopy(sample, 0, active.cue, 0, active.cue.length);
             int left = Math.max(0, Math.min(1280 - 80, sample[2] + sample[4] / 2 - 40));
             int top = Math.max(0, Math.min(576 - 80, sample[3] + sample[4] / 2 - 40));
             active.hook.set(waitMs, pixels, left, top);

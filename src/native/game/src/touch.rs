@@ -2,6 +2,7 @@
 mod aim;
 mod approach;
 mod camera;
+mod probe;
 mod profile;
 
 pub use aim::AimFrame;
@@ -20,6 +21,7 @@ pub struct Session {
     press: Option<u64>,
     aim: aim::Aim,
     bobber: Option<petit_hud::Bobber>,
+    probes: probe::Probes,
     wheel_seen_at: Option<u64>,
     approach: Option<Approach>,
     retries: approach::Retries,
@@ -43,6 +45,7 @@ impl Session {
             press: None,
             aim: aim::Aim::default(),
             bobber: None,
+            probes: probe::Probes::default(),
             wheel_seen_at: None,
             approach: None,
             retries: approach::Retries::default(),
@@ -71,6 +74,12 @@ impl Session {
         self.bobber
             .as_mut()
             .map_or(petit_hud::Dip::Unlocated, |b| b.observe(pixels, elapsed))
+    }
+
+    /// Optional extra observation for offline evaluation only.
+    pub fn shadow_probe(&mut self, elapsed: u64, hud: petit_hud::FishingObservation) -> u8 {
+        let located = self.bobber().and_then(petit_hud::Bobber::rest).is_some();
+        self.probes.next(elapsed, hud, located)
     }
 
     pub fn bobber(&self) -> Option<&petit_hud::Bobber> {
@@ -212,6 +221,7 @@ impl Session {
             Command::Aim => {
                 self.press = Some(now);
                 self.bobber = None;
+                self.probes = probe::Probes::default();
                 self.aim = aim::Aim::default();
             }
             Command::Adjust | Command::Release | Command::Stop => self.press = None,

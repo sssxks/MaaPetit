@@ -330,6 +330,7 @@ public final class CoastalRun extends Instrumentation {
         boolean timings = "yes".equals(args.getString("timings"));
         boolean contacts = "yes".equals(args.getString("contacts")) && game instanceof TouchGame;
         boolean splash = contacts && "yes".equals(args.getString("splash"));
+        boolean departures = contacts && "yes".equals(args.getString("departures"));
         boolean sampleSplash = false;
         boolean traceShore = "yes".equals(args.getString("traceShore"));
         boolean verbose = !"launcher".equals(args.getString("source"));
@@ -394,6 +395,13 @@ public final class CoastalRun extends Instrumentation {
                             report("splashMs=" + waitMs + " detectUs=" + cost
                                     + " heading=" + water.heading() + " " + water.json());
                         }
+                    }
+                    if (departures && task.shadowProbe() > 0) {
+                        long started = SystemClock.elapsedRealtimeNanos();
+                        var water = models.detect(core, false);
+                        long cost = (SystemClock.elapsedRealtimeNanos() - started) / 1000;
+                        report("probeMs=" + waitMs + " sequence=" + task.shadowProbe()
+                                + " detectUs=" + cost + " " + water.json());
                     }
                 } else {
                     flags = core.hud();
