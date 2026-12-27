@@ -56,27 +56,32 @@ pub(super) fn horizontal(src: &[u8; LINE], dst: &mut Row) {
 #[inline]
 #[target_feature(enable = "neon")]
 fn high(x: uint16x8_t, w: uint16x8_t) -> uint16x8_t {
-    let lo = vmull_u16(vget_low_u16(x), vget_low_u16(w));
-    let hi = vmull_high_u16(x, w);
-    vuzp2q_u16(vreinterpretq_u16_u32(lo), vreinterpretq_u16_u32(hi))
+    // Horizontal output never exceeds 255 * 128, and weights are at most
+    // 2048. Both are positive i16 values or zero. SQDMULH gives product
+    // >> 15 without saturation. One more shift gives the unsigned high half.
+    let h = vqdmulhq_s16(vreinterpretq_s16_u16(x), vreinterpretq_s16_u16(w));
+    vshrq_n_u16::<1>(vreinterpretq_u16_s16(h))
 }
 
 pub(super) fn vertical(a: &Row, b: &Row, w: u32, dst: &mut [u8; LINE]) {
-    // SAFETY: each chunk is exactly 16 channels. All loads and stores
-    // are unaligned NEON operations on two independent input rows and
-    // a disjoint destination. Truncate each product before adding.
+    // SAFETY: each 32-pixel block has eight independent 16-byte stores
+    // and the same number of 16-element reads in each input row. Both
+    // inputs are read-only and disjoint from the destination.
     unsafe {
         let top = vdupq_n_u16((ONE - w) as u16);
         let bottom = vdupq_n_u16(w as u16);
         let alpha = vreinterpretq_u8_u32(vdupq_n_u32(u32::from_ne_bytes([0, 0, 0, 255])));
-        for (j, out) in dst.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+        for (j, out) in dst.as_chunks_mut::<128>().0.iter_mut().enumerate() {
             let mix = |offset: usize| {
                 let x = vld1q_u16(a.as_ptr().add(offset));
                 let y = vld1q_u16(b.as_ptr().add(offset));
                 vrshrn_n_u16::<2>(vaddq_u16(high(x, top), high(y, bottom)))
             };
-            let bgra = vcombine_u8(mix(16 * j), mix(16 * j + 8));
-            vst1q_u8(out.as_mut_ptr(), vorrq_u8(bgra, alpha));
+            for i in 0..8 {
+                let base = j * 128 + 16 * i;
+                let bgra = vcombine_u8(mix(base), mix(base + 8));
+                vst1q_u8(out.as_mut_ptr().add(16 * i), vorrq_u8(bgra, alpha));
+            }
         }
     }
 }
