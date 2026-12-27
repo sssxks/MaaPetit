@@ -353,6 +353,11 @@ fn replay_progress() {
         let start = Instant::now();
         let (count, distance) = old.displacement(&current).unwrap_or_default();
         let matched = start.elapsed();
+        // The native descriptor can recover matches absent from ORB. Require
+        // agreement whenever the original estimator established a motion.
+        if n >= 14 {
+            assert_eq!(verdict(n, dy), verdict(count, distance), "{key}");
+        }
         if verdict(n, dy) != verdict(count, distance) {
             eprintln!("diff {key} {n} {dy:.2} vs {count} {distance:.2}");
             different += 1;
