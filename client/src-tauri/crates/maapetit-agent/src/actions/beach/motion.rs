@@ -136,9 +136,7 @@ pub(super) struct Steering {
     pub ahead: f64,
     pub radial: f64,
     pub arrival: bool,
-    pub strafe: i8,
     pub bearing: f64,
-    pub walk: Walk,
 }
 pub(super) fn steer(
     aim: Point,
@@ -180,18 +178,12 @@ pub(super) fn steer(
         .atan2((feet - aim.1) / scale * (1.45 - 0.45 * top))
         .to_degrees();
     let arrival = radial <= 155. && ahead <= 135.;
-    let strafe = if arrival && ahead >= -20. && (38.0..=165.).contains(&x.abs()) {
-        x.signum() as i8
-    } else {
-        0
-    };
+
     Steering {
         angle,
         ahead,
         radial,
         arrival,
-        strafe,
         bearing,
-        walk: Walk::bearing(bearing),
     }
 }

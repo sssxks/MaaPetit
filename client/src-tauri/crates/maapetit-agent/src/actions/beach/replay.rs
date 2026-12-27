@@ -133,7 +133,7 @@ fn replay_chase() {
         assert_eq!(row["confirmed"], c.lock.confirmed);
         assert_eq!(row["waiting"], c.lock.waiting);
         let s = plan.steer;
-        assert_eq!(s.walk, walk(&row["walk"]));
+        assert_eq!(Walk::bearing(s.bearing), walk(&row["walk"]));
         let (x, y) = c.motion.pos;
         let (u, v) = c.motion.vel;
         let (a, b) = c.motion.lead(0.25);
@@ -325,4 +325,48 @@ fn replay_sand() {
             }
         }
     }
+}
+
+#[test]
+#[ignore = "requires local Python BEACH_ORACLE shore motion traces"]
+fn replay_progress() {
+    use super::{
+        landmarks::Landmarks,
+        progress::{motion, scenery},
+    };
+    let dir = PathBuf::from(env::var_os("BEACH_ORACLE").unwrap());
+    let cv = Cv::load().unwrap();
+    let rows: Vec<(usize, String, usize, f64, [f64; 3], f64)> =
+        serde_json::from_slice(&fs::read(dir.join("features.json")).unwrap()).unwrap();
+    let verdict = |n, dy| (n >= 14 && dy >= 14., n >= 16 && dy < 14.);
+    let mut different = 0;
+    for (i, key, n, dy, scores, scene) in rows {
+        let read = |name: String| fs::read(dir.join(name)).unwrap();
+        let a = read(format!("{i}.bgr"));
+        let sea = read(format!("{i}.ocean"));
+        let b = read(format!("{key}.bgr"));
+        let mask = read(format!("{key}.sea"));
+        let old = Landmarks::extract(&cv, &a, &sea);
+        let start = Instant::now();
+        let current = Landmarks::extract(&cv, &b, &mask);
+        let extract = start.elapsed();
+        let start = Instant::now();
+        let (count, distance) = old.displacement(&current).unwrap_or_default();
+        let matched = start.elapsed();
+        if verdict(n, dy) != verdict(count, distance) {
+            eprintln!("diff {key} {n} {dy:.2} vs {count} {distance:.2}");
+            different += 1;
+        }
+        let start = Instant::now();
+        for (s, expected) in [-1, 0, 1].into_iter().zip(scores) {
+            let got = motion(&cv, &a, &b, s, &mask);
+            assert!((got - expected).abs() < 1e-6, "{key} {s} {got} {expected}");
+        }
+        eprintln!(
+            "features {key} {extract:?} {matched:?} {:?}",
+            start.elapsed()
+        );
+        assert!((scenery(&a, &b, Some(&mask)) - scene).abs() < 1e-6);
+    }
+    eprintln!("shore verdict differences {different}");
 }
