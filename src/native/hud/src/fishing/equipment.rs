@@ -3,6 +3,8 @@ use super::{HEIGHT, Pixel, WIDTH, white};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolCue {
     Unknown,
+    /// The world HUD is visible but its selector is covered. Wait only.
+    Covered,
     Other,
     RodInMenu,
 }
@@ -23,6 +25,11 @@ pub fn tool_cue(bgra: &[u8]) -> ToolCue {
             return ToolCue::Other;
         }
     }
+    for offset in [0, 23] {
+        if !selector_visible(&frame[offset..]) && world_controls(frame, offset) {
+            return ToolCue::Covered;
+        }
+    }
     ToolCue::Unknown
 }
 
@@ -30,11 +37,27 @@ fn cream([b, g, r, _]: Pixel) -> bool {
     r.abs_diff(231) <= 15 && g.abs_diff(226) <= 15 && b.abs_diff(204) <= 16
 }
 
-fn other_tool(frame: &[Pixel]) -> bool {
-    if ![(1135, 286), (1162, 258), (1190, 286), (1162, 312)]
+fn world_controls(frame: &[Pixel], offset: usize) -> bool {
+    // The controls move outwards on both edges together. Check both
+    // camera and keyboard, independently of system UI style and language.
+    let light = |[b, g, r, _]: Pixel| {
+        r.abs_diff(235) <= 16 && g.abs_diff(231) <= 16 && b.abs_diff(214) <= 16
+    };
+    let icon = |x| silhouette::<4>(frame, x - offset, 510, 7, light);
+    // The camera's narrow rim crosses up to six tile thresholds when
+    // the display compositor, rather than the app, downsamples it.
+    (icon(99) ^ 0x003c_665a_663c_4000).count_ones() <= 8
+        && (icon(152) ^ 0x003c_ff83_c3c3_7e00).count_ones() <= 4
+}
+
+fn selector_visible(frame: &[Pixel]) -> bool {
+    [(1135, 286), (1162, 258), (1190, 286), (1162, 312)]
         .iter()
         .all(|&(x, y)| cream(frame[y * WIDTH + x]))
-    {
+}
+
+fn other_tool(frame: &[Pixel]) -> bool {
+    if !selector_visible(frame) {
         return false;
     }
     // 8×8 silhouette of the white action, one bit per 8×8 tile with
@@ -117,6 +140,31 @@ fn rod_in_menu(frame: &[Pixel]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_world_controls_must_match_the_missing_selector_layout() {
+        let mut frame = vec![[0; 4]; WIDTH * HEIGHT];
+        // Tiles observed on the 1280×576 display mirror while changing volume.
+        for (left, bits, expected) in [
+            (76, 0x007e_665a_663e_5800_u64, ToolCue::Unknown),
+            (129, 0x007c_ffc3_c3c3_7e00, ToolCue::Covered),
+        ] {
+            for i in 0..64 {
+                if bits & (1 << i) != 0 {
+                    for y in 0..4 {
+                        let start = (510 + i / 8 * 4 + y) * WIDTH + left + i % 8 * 4;
+                        frame[start..start + 4].fill([214, 231, 235, 255]);
+                    }
+                }
+            }
+            assert_eq!(tool_cue(frame.as_flattened()), expected);
+        }
+        // An intact selector with an unfamiliar tool still times out.
+        for (x, y) in [(1135, 286), (1162, 258), (1190, 286), (1162, 312)] {
+            frame[y * WIDTH + x + 23] = [200, 229, 233, 255];
+        }
+        assert_eq!(tool_cue(frame.as_flattened()), ToolCue::Unknown);
+    }
 
     #[test]
     fn a_covered_selector_or_unknown_silhouette_cannot_open_the_menu() {

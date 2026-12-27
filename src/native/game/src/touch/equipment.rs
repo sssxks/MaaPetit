@@ -43,8 +43,7 @@ impl Equipment {
         false
     }
 
-    /// The volume panel and NPC speech bubbles can outlast a few scans.
-    /// No observation or tap renews this deadline. Only a ready rod resets it.
+    /// Bound time spent on unidentified screens or an incomplete switch.
     pub(super) fn obscured(&mut self, now: u64) -> bool {
         now.saturating_sub(*self.since.get_or_insert(now)) < 6000
     }
@@ -59,6 +58,13 @@ impl Equipment {
             )
         };
         let (point, action, next) = match (&mut self.step, cue) {
+            (Step::Inspect, ToolCue::Covered) => {
+                // We can still see the game controls. Pause without
+                // carrying a previous tap candidate past the obstruction.
+                self.since = None;
+                self.seen = None;
+                return wait;
+            }
             (Step::Inspect, ToolCue::Other) => open(Some(now.saturating_add(1500))),
             // A tap during game resume may have no effect. Retry once
             // after two new sightings of a closed selector, never on a
@@ -148,6 +154,34 @@ mod tests {
     use super::*;
     use ToolCue::{Other, RodInMenu, Unknown};
     use petit_task::{CastObservation, Mode, Run};
+
+    #[test]
+    fn a_covered_world_hud_can_wait_but_never_owns_a_menu() {
+        let mut s = Session::continuous(Run::island());
+        for (now, cue) in [
+            (0, Other),
+            (100, ToolCue::Covered),
+            (6100, ToolCue::Covered),
+            (12000, ToolCue::Covered),
+            (12100, RodInMenu),
+            (12200, RodInMenu),
+            (12300, Other),
+        ] {
+            let command = s.scan(now, false, &[], &[], &[]).unwrap();
+            assert_eq!(
+                s.frame_input(command, now, None, cue),
+                (Input::Delay(100), FrameAction::None)
+            );
+        }
+        let command = s.scan(12400, false, &[], &[], &[]).unwrap();
+        assert_eq!(
+            s.frame_input(command, 12400, None, Other).1,
+            FrameAction::OpenTools
+        );
+        let command = s.scan(15000, false, &[], &[], &[]).unwrap();
+        s.frame_input(command, 15000, None, ToolCue::Covered);
+        assert_eq!(s.scan(18100, false, &[], &[], &[]), Some(Command::Stop));
+    }
 
     #[test]
     fn only_change_once_from_a_confirmed_tool_to_a_confirmed_rod() {

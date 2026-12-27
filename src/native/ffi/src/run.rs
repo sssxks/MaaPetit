@@ -10,6 +10,8 @@ pub(super) const CATCH_PROMPT: u32 = 2048;
 pub(super) const CATCH_STORY: u32 = 4096;
 pub(super) const OTHER_TOOL: u32 = 8192;
 pub(super) const ROD_IN_MENU: u32 = 16384;
+pub(super) const COVERED_TOOL: u32 = 32768;
+const TOOL_FLAGS: u32 = OTHER_TOOL | ROD_IN_MENU | COVERED_TOOL;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn maapetit_run_new_v1(patrol: i32, now: u64) -> *mut Session {
@@ -222,7 +224,7 @@ pub unsafe extern "C" fn maapetit_run_frame_v1(
     count: u32,
     out: *mut i32,
 ) -> i32 {
-    if out.is_null() || flags & (OTHER_TOOL | ROD_IN_MENU) != 0 {
+    if out.is_null() || flags & TOOL_FLAGS != 0 {
         return -1;
     }
     let mut result = [0; 10];
@@ -270,7 +272,7 @@ pub unsafe extern "C" fn maapetit_run_frame_v2(
 ) -> i32 {
     if p.is_null()
         || out.is_null()
-        || flags & !(0xff | REEL_GLARE | CATCH_PROMPT | CATCH_STORY | OTHER_TOOL | ROD_IN_MENU) != 0
+        || flags & !(0xff | REEL_GLARE | CATCH_PROMPT | CATCH_STORY | TOOL_FLAGS) != 0
         || held > 1
     {
         return -1;
@@ -288,10 +290,11 @@ pub unsafe extern "C" fn maapetit_run_frame_v2(
         return -1;
     }
     let request = s.request();
-    let cue = match flags & (OTHER_TOOL | ROD_IN_MENU) {
+    let cue = match flags & TOOL_FLAGS {
         0 => ToolCue::Unknown,
         OTHER_TOOL => ToolCue::Other,
         ROD_IN_MENU => ToolCue::RodInMenu,
+        COVERED_TOOL => ToolCue::Covered,
         _ => return -1,
     };
     if cue != ToolCue::Unknown
@@ -739,6 +742,7 @@ mod tests {
         };
         for bad in [
             OTHER_TOOL | ROD_IN_MENU,
+            OTHER_TOOL | COVERED_TOOL,
             OTHER_TOOL | CATCH_PROMPT,
             OTHER_TOOL | 64,
         ] {

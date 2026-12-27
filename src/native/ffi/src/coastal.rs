@@ -270,6 +270,9 @@ unsafe fn observe(data: *const u8, len: u32, scan: bool, tools: bool) -> i32 {
                 petit_hud::ToolCue::Other if !o.reel_glare => {
                     result |= crate::run::OTHER_TOOL as i32
                 }
+                petit_hud::ToolCue::Covered if !o.reel_glare => {
+                    result |= crate::run::COVERED_TOOL as i32
+                }
                 _ => {}
             }
         }

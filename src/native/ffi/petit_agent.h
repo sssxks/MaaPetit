@@ -14,6 +14,8 @@ enum petit_coastal_flag {
     PETIT_CATCH_PROMPT = 2048, PETIT_CATCH_STORY = 4096,
     /* Only on a confirmed alternate tool or the rod row of an open menu. */
     PETIT_OTHER_TOOL = 8192, PETIT_ROD_IN_MENU = 16384,
+    /* World controls remain visible while the selector is obscured. Wait only. */
+    PETIT_COVERED_TOOL = 32768,
     /* Add these flags from the host's model inference before stepping. */
     PETIT_FISH = 16, PETIT_HIT = 32, PETIT_RETICLE = 128,
     /* Optional maapetit_run_aim_v1 hints for an isolated fish only. */
