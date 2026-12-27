@@ -4,12 +4,14 @@
 
 首页是「海岸钓鱼」。右上角「更多」里可以只识别鱼影、抛一竿或打开花田排阵。包名沿用 `org.maapetit.flower.preview`，签名一致时可以直接覆盖旧版。已验证的手机为小米 Civi 3、Android 15、横屏 2400×1080、默认触控布局，游戏包名为 `com.HoYoverse.Planet`。
 
-1. 先检查体力，走到海岸，装备鱼竿，面向大海并将镜头调到俯视。请使用默认触控布局。目前需要自行走到海边。
+1. 走到海岸，面向大海，俯视水面。使用默认触控布局，保持工具栏可见。
 2. 切到 MaaPetit，点击「连接 Shizuku」。授权会让调试应用拥有 shell 能力，只在信任此构建时授权。测试使用 Shizuku 13.6。需要撤销时可在 Shizuku 授权应用中关闭。
 3. 点击「开始巡逻」。应用切回游戏后会沿同一方向持续钓鱼，没有时间、竿数或补给次数上限。体力耗尽时会自动消耗已装备的快捷食物，请事先确认快捷栏。不会购买食物。
 4. 切出游戏即可停止后续操作，必要时回到游戏手动收竿。回到 MaaPetit 查看上次结果。
 
 沿岸移动时，程序会边走边复核鱼影，在岸边靠近目标并转向。遇到可见的弯道会尝试一边推摇杆一边转镜头。抛竿时根据鱼影位置和上一笔拖动的反馈修正准星，等咬钩、收线、读鱼名，再去下一处。没有可靠证据的渔获不记入鱼名列表。等咬钩超时后，如果仍能连续看到放线图标，程序会尝试收回鱼线。确认恢复空闲后，附近仍有鱼影时可以原地补抛一次。无法确认鱼竿状态、连续丢失海岸或受阻无法恢复时会停止。巡逻面向已解锁整圈海岸的岛屿，遇到码头会向陆地方向偏移，受阻时尝试向前绕开，再次受阻就停止。
+
+巡逻、路线测试和单竿任务在按下鱼竿前可以切换工具。连续认出捕虫网、贝类夹、锄头、铲子、浇水桶或油漆滚筒后才会打开工具栏。确认是本轮打开的菜单并连续看见鱼竿图标后，选择鱼竿，等游戏恢复再把镜头压到俯视。若切回游戏时第一次点击没有生效，重新认出收起的工具栏和其他工具后可再试一次。音量条等短暂遮挡会暂停动作，消失后重新观察。连续 6 秒无法确认时会停止，请检查右侧工具栏。只识别鱼影不会换竿。
 
 体力显示为零时，程序会连续确认两次再点击快捷食物，等待鱼竿就绪。没有恢复就停止。一次补给后，至少要再次检测到咬钩才允许下一次补给。结果中的补给次数按点击请求计，实际消耗请以背包为准。
 
@@ -46,11 +48,28 @@ adb shell am instrument -w -e mode patrol $runner
 
 命令行的 `-e mode patrol` 默认用于短测，最多 3 竿、180 秒，不补给。加 `-e route island` 走首页的单向环岛路线，默认持续巡逻并自动补给。命令行做环岛计时测试时可以额外传 `-e seconds 3600`，到期后完成已开始的单竿，不再抛新竿。环岛模式不接受 `casts` 或 `meals`。不指定路线的短测可选参数为 `-e casts 12`、`-e seconds 720`、`-e meals 1`，分别设置尝试次数、时间和快捷食物上限。时间按秒传入，范围为 1 到 720。省略 `meals` 关闭补给。显式传入的参数必须是正整数。建议先在游戏前台跑不带参数的巡逻，确认当前布局匹配。
 
-要单独测试路线，可运行 `adb shell am instrument -w -e mode survey -e seconds 30 $runner`。这会实际移动角色和转动镜头，需要装备鱼竿，允许零体力，走与环岛钓鱼相同的路线，绕过码头。必须指定 1 到 720 秒，不接受 `casts` 和 `meals`，不会抛竿或补给，不覆盖上次钓鱼报告。
+要单独测试路线，可运行 `adb shell am instrument -w -e mode survey -e seconds 30 $runner`。这会实际切换工具、移动角色和转动镜头，允许零体力，走与环岛钓鱼相同的路线，绕过码头。必须指定 1 到 720 秒，不接受 `casts` 和 `meals`，不会抛竿或补给，不覆盖上次钓鱼报告。
 
 调试巡逻路径时，`-e traceShore yes` 会把分割结果写到测试日志的 `shoreMs` 行。第一项为启动后的毫秒数，第二项依次做 Base64 解码和 zlib 解压即可得到 320×192 单字节标签，0 为陆地，1 为海水，2 为码头。持续移动时每 250 毫秒最多采一次，转向或停步时保留当帧。默认关闭。
 
 单竿或巡逻命令加 `-e evidence yes` 会在核对渔获时保存获得提示的局部拼图。每次保存会覆盖上一张。输出出现 `cache/coastal.png` 后，可以用 `adb exec-out run-as org.maapetit.flower.preview cat cache/coastal.png > result.png` 取回，Windows 使用 PowerShell 7.4 或更高版本以保留二进制数据。旧缓存可能在下次成功写入前保留。用 `-e evidence series` 可以将这一轮前 12 次的提示分别保存到 `cache/coastal-1.png` 至 `cache/coastal-12.png`。只取本轮日志中实际出现的文件。默认不存图。
+
+### 给 Waves 等宿主提供录制数据
+
+首页不会录音或录像。Waves 的 `capture` 在 ADB 下启动限时环岛巡逻，另行录制游戏画面和声音。开始前请关闭会遮挡画面的通知，保留非零媒体音量，保持游戏在前台。实测小米 Civi 3 的媒体音量降到零会得到静音数据。Waves 默认把游戏音轨送往内部录音通道，设备上的其他应用仍可发声。`--monitor` 让游戏也在手机外放。录屏原件包含游戏 UID 和悬浮提示，请检查处理后的导出视频再分享。
+
+只需要任务数据的宿主可以使用以下命令。它会实际巡逻并自动使用快捷食物。为每次运行分配一个新的正整数编号，最长 18 位。环岛时长为 1 到 720 秒，到期会完成当前一竿。
+
+```powershell
+$id = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+adb shell am instrument -w -e mode patrol -e route island -e seconds 60 -e recording $id $runner
+adb exec-out run-as org.maapetit.flower.preview cat cache/coastal-recording.json > recording.json
+```
+
+- 使用 [PatrolRecording](src/debug/java/org/maapetit/agent/PatrolRecording.java) 写出的 `version = 1` 数据。完成后原子替换上一次文件，最多 60,000 个事件，约 24 MiB。中断时可能保留旧文件，必须检查 `id`。新功能加字段时无需分析 instrumentation 的文本输出。
+- `epoch_us` 和 `uptime_ms` 同时锚定任务起点。事件 `ms` 是起点以来的决策、阶段切换或触控完成时间，`frame.ms` 是对应画面交付时间。识别框为 1280×720 居中视口中的左上角和宽高。目标切换、捕获与结算以任务事件为准。
+- `intent` 从开始准备抛竿算起，`cancel` 结束未松手的意图。以 `touch` 的 `RELEASE` 为松手时刻，`contact` 给出 `wait_ms`、`first_dip_ms` 和 `hooked`。没有视觉首沉时不要用咬钩时间代填。开启录制不依赖 `-e contacts yes`。
+- [GameAudio](src/debug/java/org/maapetit/agent/GameAudio.java) 是调试包的 ADB shell 入口，依赖 Android 12 及以上的音频路由能力。它要求游戏独占 UID，路由失败就退出，不打开麦克风。输出 `audio.json` 与 48 kHz 双声道 s16le 的 `ambient.pcm`。`uptime_ns` 对应第零个采样帧，`knock_frames` 是 [CoastalKnocks](../src/native/audio/src/coastal.rs) 的声音候选，单位为双声道采样帧。计算 `(uptime_ns / 1e6 + frame * 1000 / rate) - uptime_ms` 得到任务内毫秒数。取每竿松手至等待结束之间的首个候选。声音不参与提竿决策。
 
 ### 测量首次沉漂
 
@@ -187,6 +206,8 @@ adb install -r android/build/outputs/apk/debug/MaaPetitFlower-debug.apk
 ## 接入其他宿主
 
 - C 或 C++ 可直接用 [头文件](../src/native/ffi/petit_agent.h) 和 `target/aarch64-linux-android/release/libpetit_agent.so`。
+- 纯推理宿主使用 `cargo build -p petit-agent --locked --release --target aarch64-linux-android --features infer`，按下方构建说明设置 NDK 链接器。录音桥的 `playback` 特性由本项目 Gradle 构建启用，不是推理依赖。
+- 接入自动换竿时，空闲扫描和抛竿前的最后一次复核都用 `maapetit_coastal_gear_hud_v1`，将同一帧的标志交给 `maapetit_run_frame_v2`。返回的 10 个整数中，前 8 个定义手势，末两项分别表示动作目的与靠近过程中丢失鱼影。旧接口仍使用 8 个整数。
 - Kotlin 或 Java 可复用 [FlowerPlan](../src/native/ffi/examples/FlowerPlan.java) 与 Gradle 中的 JNA AAR 依赖。图鉴在 `android/build/generated/flowerAtlas`。
 - Android 的 [FlowerActivity](src/main/java/org/maapetit/agent/FlowerActivity.java) 只演示单张图片解码和本地交互。要接入实机，还需要提供实时取帧、手机 HUD 定位、镜头与翻页检测、触点保持与取消、暂停及进度恢复。具体输入后端由各宿主决定。
 
