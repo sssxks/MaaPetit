@@ -1,8 +1,6 @@
 //! Gold hook detection in a desktop BGR capture. Search rectangles and
 //! template peaks are local to the requested crop, including clipped edges.
-mod correlation;
-
-use correlation::{Pattern, Surface};
+use crate::correlation::{Pattern, Surface};
 use petit_flower::components;
 
 pub const BITE_SCALES: [f64; 8] = [0.72, 0.8, 0.88, 0.96, 1., 1.08, 1.18, 1.30];

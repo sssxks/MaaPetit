@@ -1,15 +1,15 @@
-//! Normalized color template matching for the desktop hook. Per-channel
+//! Normalized gray and BGR template matching for desktop HUD icons. Per-channel
 //! means and the total squared norm are shared by all icon scales.
 type Moments = [u32; 4];
 
-pub(super) struct Surface {
+pub(super) struct Surface<const C: usize = 3> {
     pixels: Vec<u8>,
     width: usize,
     height: usize,
     sums: Vec<Moments>,
 }
 
-pub(super) struct Pattern {
+pub(super) struct Pattern<const C: usize = 3> {
     pixels: Vec<u8>,
     pub(super) width: usize,
     pub(super) height: usize,
@@ -25,12 +25,12 @@ pub(super) struct Peak {
     pub(super) similarity: f64,
 }
 
-fn accumulate(row: &mut Moments, &[b, g, r]: &[u8; 3]) {
-    let [b, g, r] = [b, g, r].map(u32::from);
-    row[0] += b;
-    row[1] += g;
-    row[2] += r;
-    row[3] += b * b + g * g + r * r;
+fn accumulate<const C: usize>(row: &mut Moments, pixel: &[u8; C]) {
+    for (i, channel) in pixel.iter().enumerate() {
+        let v = u32::from(*channel);
+        row[i] += v;
+        row[3] += v * v;
+    }
 }
 
 fn energy([b, g, r, sq]: Moments, n: u32) -> f64 {
@@ -38,28 +38,34 @@ fn energy([b, g, r, sq]: Moments, n: u32) -> f64 {
     (sq * i64::from(n) - b * b - g * g - r * r) as f64
 }
 
-impl Pattern {
-    pub fn new(bgr: &[u8], width: usize) -> Option<Self> {
-        if !(1..=64).contains(&width) || !bgr.len().is_multiple_of(3 * width) {
+impl<const C: usize> Pattern<C> {
+    pub fn new(samples: &[u8], width: usize) -> Option<Self> {
+        if !(1..=64).contains(&width)
+            || !matches!(C, 1 | 3)
+            || !samples.len().is_multiple_of(C * width)
+        {
             return None;
         }
-        let height = bgr.len() / (3 * width);
+        let height = samples.len() / (C * width);
         if !(1..=64).contains(&height) {
             return None;
         }
         let mut sums = [0; 4];
-        for p in bgr.as_chunks::<3>().0 {
+        for p in samples.as_chunks::<C>().0 {
             accumulate(&mut sums, p);
         }
         let energy = energy(sums, (width * height) as u32);
         if energy == 0. {
             return None;
         }
-        let stride = (width * 3).next_multiple_of(64);
+        let stride = (width * C).next_multiple_of(64);
         let mut pixels = vec![0; stride * height];
         // Subtract 128 from template bytes for unsigned-by-signed VNNI.
         // The same shift is removed from the mean in the covariance.
-        for (input, output) in bgr.chunks_exact(width * 3).zip(pixels.chunks_mut(stride)) {
+        for (input, output) in samples
+            .chunks_exact(width * C)
+            .zip(pixels.chunks_mut(stride))
+        {
             for (a, &b) in output.iter_mut().zip(input) {
                 *a = b ^ 128;
             }
@@ -74,18 +80,21 @@ impl Pattern {
     }
 }
 
-impl Surface {
+impl<const C: usize> Surface<C> {
     pub fn new(mut pixels: Vec<u8>, width: usize) -> Option<Self> {
-        if !(1..=4096).contains(&width) || !pixels.len().is_multiple_of(3 * width) {
+        if !(1..=4096).contains(&width)
+            || !matches!(C, 1 | 3)
+            || !pixels.len().is_multiple_of(C * width)
+        {
             return None;
         }
-        let height = pixels.len() / (3 * width);
+        let height = pixels.len() / (C * width);
         if !(1..=4096).contains(&height) {
             return None;
         }
         let stride = width + 1;
         let mut sums = vec![[0; 4]; stride * (height + 1)];
-        for (y, line) in pixels.as_chunks::<3>().0.chunks_exact(width).enumerate() {
+        for (y, line) in pixels.as_chunks::<C>().0.chunks_exact(width).enumerate() {
             let mut row = [0; 4];
             let (prev, next) = sums.split_at_mut((y + 1) * stride);
             for (x, p) in line.iter().enumerate() {
@@ -120,7 +129,7 @@ impl Surface {
     // Centering an n-pixel window gives n*sum(a*b)-sum(a)*sum(b)
     // per channel. Compare squared coefficients, then normalize only the
     // winning positive peaks. The scan is row major to preserve ties.
-    pub fn peak(&self, icon: &Pattern) -> Option<Peak> {
+    pub fn peak(&self, icon: &Pattern<C>) -> Option<Peak> {
         if self.width < icon.width || self.height < icon.height {
             return None;
         }
@@ -147,8 +156,8 @@ impl Surface {
                 {
                     continue;
                 }
-                let src = &self.pixels[(y * self.width + x) * 3..];
-                let products = products(icon, src, self.width * 3, batch, kernel);
+                let src = &self.pixels[(y * self.width + x) * C..];
+                let products = products(icon, src, self.width * C, batch, kernel);
                 for (offset, &product) in products[..batch].iter().enumerate() {
                     let sums = self.rect(i + offset, w, dy);
                     let [b, g, r, sq] = sums.map(i64::from);
@@ -202,27 +211,33 @@ fn simd() -> Kernel {
     Kernel::Scalar
 }
 
-fn products(icon: &Pattern, src: &[u8], step: usize, batch: usize, kernel: Kernel) -> [i32; LANES] {
-    let span = (3 * icon.width).next_multiple_of(64);
+fn products<const C: usize>(
+    icon: &Pattern<C>,
+    src: &[u8],
+    step: usize,
+    batch: usize,
+    kernel: Kernel,
+) -> [i32; LANES] {
+    let span = (C * icon.width).next_multiple_of(64);
     if batch == LANES {
         // SAFETY: simd() has checked the required CPU features. All
-        // eight consecutive BGR positions fit in this row. The
+        // eight consecutive pixel positions fit in this row. The
         // zero-padded template never reads beyond span, and the image carries
         // a final 64-byte guard for the last unaligned load of the final row.
-        assert!(src.len() >= (icon.height - 1) * step + span + (LANES - 1) * 3);
+        assert!(src.len() >= (icon.height - 1) * step + span + (LANES - 1) * C);
         match kernel {
             #[cfg(target_arch = "x86_64")]
-            Kernel::Vnni => return unsafe { vnni(&icon.pixels, src, span, step) },
+            Kernel::Vnni => return unsafe { vnni::<C>(&icon.pixels, src, span, step) },
             #[cfg(target_arch = "x86_64")]
-            Kernel::Avx2 => return unsafe { avx2(&icon.pixels, src, span, icon.width, step) },
+            Kernel::Avx2 => return unsafe { avx2::<C>(&icon.pixels, src, span, icon.width, step) },
             Kernel::Scalar => {}
         }
     }
     let mut out = [0; LANES];
     for (k, sum) in out[..batch].iter_mut().enumerate() {
         for (j, row) in icon.pixels.chunks_exact(span).enumerate() {
-            let pos = j * step + 3 * k;
-            let patch = &src[pos..pos + icon.width * 3];
+            let pos = j * step + C * k;
+            let patch = &src[pos..pos + icon.width * C];
             *sum += row
                 .iter()
                 .zip(patch)
@@ -235,7 +250,7 @@ fn products(icon: &Pattern, src: &[u8], step: usize, batch: usize, kernel: Kerne
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512vnni,avx512bw")]
-unsafe fn vnni(tpl: &[u8], src: &[u8], span: usize, step: usize) -> [i32; LANES] {
+unsafe fn vnni<const C: usize>(tpl: &[u8], src: &[u8], span: usize, step: usize) -> [i32; LANES] {
     use std::arch::x86_64::*;
     let mut acc = [_mm512_setzero_si512(); LANES];
     for (i, row) in tpl.chunks_exact(span).enumerate() {
@@ -245,7 +260,7 @@ unsafe fn vnni(tpl: &[u8], src: &[u8], span: usize, step: usize) -> [i32; LANES]
             unsafe {
                 let a = _mm512_loadu_si512(t.as_ptr().cast());
                 for (j, value) in acc.iter_mut().enumerate() {
-                    let p = src.as_ptr().add(i * step + k * 64 + j * 3);
+                    let p = src.as_ptr().add(i * step + k * 64 + j * C);
                     let b = _mm512_loadu_si512(p.cast());
                     *value = _mm512_dpbusd_epi32(*value, b, a);
                 }
@@ -257,11 +272,17 @@ unsafe fn vnni(tpl: &[u8], src: &[u8], span: usize, step: usize) -> [i32; LANES]
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn avx2(tpl: &[u8], src: &[u8], span: usize, width: usize, step: usize) -> [i32; LANES] {
+unsafe fn avx2<const C: usize>(
+    tpl: &[u8],
+    src: &[u8],
+    span: usize,
+    width: usize,
+    step: usize,
+) -> [i32; LANES] {
     use std::arch::x86_64::*;
     let mut acc = [_mm256_setzero_si256(); LANES];
     for (i, row) in tpl.chunks_exact(span).enumerate() {
-        for (k, t) in row.as_chunks::<16>().0[..(width * 3).div_ceil(16)]
+        for (k, t) in row.as_chunks::<16>().0[..(width * C).div_ceil(16)]
             .iter()
             .enumerate()
         {
@@ -270,7 +291,7 @@ unsafe fn avx2(tpl: &[u8], src: &[u8], span: usize, width: usize, step: usize) -
             unsafe {
                 let a = _mm256_cvtepi8_epi16(_mm_loadu_si128(t.as_ptr().cast()));
                 for (j, value) in acc.iter_mut().enumerate() {
-                    let p = src.as_ptr().add(i * step + k * 16 + j * 3);
+                    let p = src.as_ptr().add(i * step + k * 16 + j * C);
                     let b = _mm256_cvtepu8_epi16(_mm_loadu_si128(p.cast()));
                     *value = _mm256_add_epi32(*value, _mm256_madd_epi16(a, b));
                 }
@@ -290,6 +311,11 @@ mod tests {
 
     #[test]
     fn packed_products_match_a_scalar_dot_at_the_last_row_and_column() {
+        check::<1>();
+        check::<3>();
+    }
+
+    fn check<const C: usize>() {
         let mut seed = 9u32;
         let mut pixels = |n| {
             (0..n)
@@ -301,10 +327,10 @@ mod tests {
         };
         for width in [1, 5, 8, 13, 16, 19, 21, 22, 27, 42, 43, 64] {
             let height = width.max(19);
-            let step = (width + LANES - 1) * 3;
-            let template = pixels(3 * width * height);
-            let icon = Pattern::new(&template, width).unwrap();
-            let frame = Surface::new(pixels(step * height), step / 3).unwrap();
+            let step = (width + LANES - 1) * C;
+            let template = pixels(C * width * height);
+            let icon = Pattern::<C>::new(&template, width).unwrap();
+            let frame = Surface::<C>::new(pixels(step * height), step / C).unwrap();
             let expected = products(&icon, &frame.pixels, step, LANES, Kernel::Scalar);
             assert_eq!(
                 products(&icon, &frame.pixels, step, LANES, simd()),
@@ -324,7 +350,7 @@ mod tests {
     fn flat_background_is_not_a_match_and_equal_peaks_keep_the_first() {
         let mut pixels = vec![220; 320 * 310 * 3];
         let patch: Vec<_> = (0..15 * 16 * 3).map(|x| (x * 7 % 222) as u8).collect();
-        let icon = Pattern::new(&patch, 15).unwrap();
+        let icon = Pattern::<3>::new(&patch, 15).unwrap();
         let blank = Surface::new(pixels.clone(), 320).unwrap();
         assert!(blank.peak(&icon).is_none());
         // The prefix sum of squares has wrapped by this row.

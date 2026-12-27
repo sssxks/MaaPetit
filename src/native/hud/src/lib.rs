@@ -4,6 +4,7 @@ mod bite;
 mod bobber;
 mod catch;
 mod color;
+mod correlation;
 mod detection;
 mod fishing;
 mod flower;
