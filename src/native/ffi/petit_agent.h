@@ -224,6 +224,11 @@ void maapetit_run_interrupt_v1(petit_run *run);
 int32_t maapetit_run_result_v1(const petit_run *run, uint8_t *out, uint32_t capacity);
 /* Enable search counters and snapshot completed scan intervals as UTF-8 JSON. */
 int32_t maapetit_run_search_profile_v1(petit_run *run, uint8_t *out, uint32_t capacity);
+/* Opt-in, local only. At most 12 pairs per reason per session. First call
+   enables capture. Subsequent calls consume one pair or return 0 if none.
+   Reasons: 1 lost mid-approach, 2 shallows, 3 distant, 4 low. Out contains
+   x0,y0,x1,y1,elapsed_ms then two 112x80 ARGB crops, capacity in words. */
+int32_t maapetit_run_search_sample_v1(petit_run *run, uint32_t *out, uint32_t capacity);
 void maapetit_run_free_v1(petit_run *run);
 
 /* One cast per handle. Use a single owner, monotonic milliseconds and held=0/1.

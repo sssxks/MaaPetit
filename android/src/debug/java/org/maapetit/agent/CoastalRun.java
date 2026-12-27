@@ -322,6 +322,24 @@ public final class CoastalRun extends Instrumentation {
         }
     }
 
+    // Transport only. Rust selects and bounds the paired crops.
+    private void reportPass(NativeRun task, int[] buffer) {
+        long start = SystemClock.elapsedRealtimeNanos();
+        int kind = task.searchSample(buffer);
+        if (kind <= 0) return;
+        var image = Bitmap.createBitmap(buffer, 5, 112, 112, 160, Bitmap.Config.ARGB_8888);
+        try {
+            var bytes = new ByteArrayOutputStream();
+            if (!image.compress(Bitmap.CompressFormat.JPEG, 90, bytes) || bytes.size() > 20480) return;
+            String data = Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP);
+            report("pass=" + kind + " from=" + buffer[0] + "," + buffer[1]
+                    + " to=" + buffer[2] + "," + buffer[3] + " dt=" + buffer[4]
+                    + " encodeUs=" + (SystemClock.elapsedRealtimeNanos()-start)/1000 + " " + data);
+        } finally {
+            image.recycle();
+        }
+    }
+
     private String execute(CastSession game, CoastalCore core, CoastalModels models, CoastMask mask,
             ScanFrames scans, NativeRun task, CatchSheet sheet, long start, PatrolTrace trace) throws Exception {
         NativeRun.Input previous = null;
@@ -331,6 +349,9 @@ public final class CoastalRun extends Instrumentation {
         boolean contacts = "yes".equals(args.getString("contacts")) && game instanceof TouchGame;
         boolean splash = contacts && "yes".equals(args.getString("splash"));
         boolean departures = contacts && "yes".equals(args.getString("departures"));
+        int[] pass = contacts && trace != null && "yes".equals(args.getString("passes"))
+                ? new int[5 + 112 * 160] : null;
+        if (pass != null) task.searchSample(pass);
         boolean sampleSplash = false;
         boolean traceShore = "yes".equals(args.getString("traceShore"));
         boolean verbose = !"launcher".equals(args.getString("source"));
@@ -484,6 +505,7 @@ public final class CoastalRun extends Instrumentation {
                     sampleSplash = splash;
                     if (trace != null) trace.released(task);
                     report(task.searchReport());
+                    if (pass != null) reportPass(task, pass);
                     report("releaseMs=" + (releasedAt - start) + " aimMs=" + (releasedAt - game.downAt())
                             + " flags=" + flags + " " + scene.json());
                 }

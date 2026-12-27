@@ -567,6 +567,27 @@ pub unsafe extern "C" fn maapetit_run_search_profile_v1(
     (capacity as usize - bytes.len()) as i32
 }
 
+/// Enable local inspection on the first call, then take a pending pair.
+/// Capacity is measured in u32 words (five header words + two ARGB crops).
+///
+/// # Safety
+/// Live exclusive handle and capacity writable words not aliasing the handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_run_search_sample_v1(
+    p: *mut Session,
+    out: *mut u32,
+    capacity: u32,
+) -> i32 {
+    if p.is_null() || out.is_null() || capacity as usize > isize::MAX as usize / 4 {
+        return -1;
+    }
+    // SAFETY: validated lengths, disjoint buffers supplied by the caller.
+    let (session, pair) = unsafe { (&mut *p, slice::from_raw_parts_mut(out, capacity as usize)) };
+    session
+        .take_search_sample(pair)
+        .map_or(-1, |code| code as i32)
+}
+
 /// # Safety
 /// Live handle and capacity writable bytes not aliasing the handle.
 #[unsafe(no_mangle)]

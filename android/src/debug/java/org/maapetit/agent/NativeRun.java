@@ -32,6 +32,7 @@ final class NativeRun implements AutoCloseable {
         int maapetit_run_bobber_rest_v1(Pointer p, double[] center);
         int maapetit_run_landed_v1(Pointer p, long now, byte[] name, int len, int[] out);
         int maapetit_run_search_profile_v1(Pointer p, byte[] output, int capacity);
+        int maapetit_run_search_sample_v1(Pointer p, int[] output, int capacity);
         int maapetit_run_result_v1(Pointer p, byte[] output, int capacity);
     }
     private static final Agent API = Native.load("petit_agent", Agent.class);
@@ -159,6 +160,10 @@ final class NativeRun implements AutoCloseable {
     // JSON counters gain digits during a long patrol. Keep the high-water
     // capacity and never let a failed diagnostic abort an active cast.
     private byte[] profile;
+
+    int searchSample(int[] output) {
+        return API.maapetit_run_search_sample_v1(handle, output, output.length);
+    }
 
     String searchReport() {
         if (profile == null) profile = new byte[1024];
