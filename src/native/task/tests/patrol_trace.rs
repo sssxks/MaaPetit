@@ -150,7 +150,8 @@ fn three_cast_shoreline_with_two_tension_releases() {
     rod!(13468, 12, Hold);
     rod!(13683, 12, Rest);
     rod!(13783, 12, Hold);
-    rod!(15375, 0, Rest);
+    // Keep the current touch until the second missing wheel confirms landing.
+    rod!(15375, 0, Hold);
     rod!(15514, 0, Release);
     assert_eq!(run.request(), Request::Evidence);
     assert!(!held);

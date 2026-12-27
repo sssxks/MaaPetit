@@ -344,7 +344,7 @@ pub unsafe extern "C" fn maapetit_run_frame_v2(
         }
         Request::Aim | Request::Bite | Request::Reel => {
             let pause = if flags & (REEL_GLARE | 1 | 4 | 64) == REEL_GLARE {
-                s.obscured_reel(now, held != 0)
+                s.obscured_reel(now, held != 0, flags & 8 != 0)
             } else {
                 None
             };
@@ -872,15 +872,16 @@ mod tests {
         assert_eq!(step(3600, 2, 0, 3200), 5);
         assert_eq!(step(3950, wheel, 1, 350), 5);
         // 626 ms from the last good wheel to a false landing in a live trace.
-        assert_eq!(step(4229, glare, 1, 629), 6);
-        assert_eq!(step(4487, glare, 0, 258), 0);
-        assert_eq!(step(4576, glare, 0, 347), 0);
-        assert_eq!(step(4860, wheel, 0, 631), 5);
+        assert_eq!(step(4229, glare, 1, 629), 0);
+        assert_eq!(step(4350, glare | 8, 1, 750), 6);
+        assert_eq!(step(4487, glare, 0, 137), 0);
+        assert_eq!(step(4576, glare, 0, 226), 0);
+        assert_eq!(step(4860, wheel, 0, 510), 5);
         // Persistent glare cannot renew the last reliable observation.
-        assert_eq!(step(4990, glare, 1, 130), 6);
-        assert_eq!(step(6820, glare, 0, 1830), 0);
-        assert_eq!(step(6880, glare, 0, 1890), 6);
-        assert_eq!(step(7000, glare, 0, 2010), 4);
+        assert_eq!(step(4990, glare, 1, 130), 0);
+        assert_eq!(step(6820, glare, 1, 1960), 0);
+        assert_eq!(step(6880, glare, 1, 2020), 5);
+        assert_eq!(step(7000, glare, 1, 2140), 4);
         assert_eq!(session.request(), Request::Evidence);
     }
 

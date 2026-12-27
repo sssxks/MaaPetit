@@ -378,7 +378,7 @@ fn desktop_and_touch_follow_the_same_hook_and_red_pulses() {
     }
     assert_eq!(reel.tension().events(), 1);
     assert!(!reel.observe_idle(true));
-    assert_eq!(touch.step(5300, view(Ready), true, 350), Action::Rest);
+    assert_eq!(touch.step(5300, view(Ready), true, 350), Action::Hold);
     assert!(reel.observe_idle(true));
-    assert_eq!(touch.step(5400, view(Ready), false, 100), Action::Finished);
+    assert_eq!(touch.step(5400, view(Ready), true, 450), Action::Finished);
 }

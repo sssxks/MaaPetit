@@ -239,11 +239,16 @@ impl Reel {
             self.seen = true;
             self.resume();
         } else if self.seen {
-            // Ignore transient occlusion, but don't start another press during it.
+            // Wait for confirmation without cycling an existing touch.
+            // A red warning can still release it. Never start a new press.
             if self.confirm_end(EndCue::MissingWheel(elapsed)) {
                 return ReelAction::Finished;
             }
-            return ReelAction::Rest;
+            return if held && !red {
+                ReelAction::Hold
+            } else {
+                ReelAction::Rest
+            };
         } else if elapsed >= 2_000 {
             return ReelAction::NoReel;
         }
@@ -346,9 +351,10 @@ mod tests {
         assert_eq!(reel.update(2000, false, false, true, 2000), NoReel);
         let mut reel = Reel::default();
         assert_eq!(reel.update(800, true, false, true, 800), Hold);
-        assert_eq!(reel.update(900, false, false, true, 900), Rest);
-        assert_eq!(reel.update(960, true, false, false, 60), Hold);
-        assert_eq!(reel.update(1100, false, false, true, 140), Rest);
+        assert_eq!(reel.update(900, false, false, true, 900), Hold);
+        assert_eq!(reel.update(960, true, false, true, 960), Hold);
+        assert_eq!(reel.update(1100, false, true, true, 1100), Rest);
+        assert_eq!(reel.update(1180, false, false, false, 80), Rest);
         assert_eq!(reel.update(1200, false, false, false, 100), Finished);
         assert_eq!(reel.update(30000, true, false, true, 1200), Timeout);
     }

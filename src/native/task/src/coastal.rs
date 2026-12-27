@@ -215,8 +215,8 @@ mod tests {
             ),
             Hold
         );
-        assert_eq!(cast.step(5600, idle(), true, 500), Rest);
-        assert_eq!(cast.step(5800, idle(), false, 200), Finished);
+        assert_eq!(cast.step(5600, idle(), true, 500), Hold);
+        assert_eq!(cast.step(5800, idle(), true, 700), Finished);
         assert_eq!(cast.step(6000, idle(), false, 400), Finished);
     }
 

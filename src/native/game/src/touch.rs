@@ -140,18 +140,17 @@ impl Session {
         }
     }
 
-    /// The rim is present but a reflection obscures the hollow. Pause only
-    /// after a reliable sighting, without refreshing that sighting or asking
-    /// the generic cast to confirm a landing. A white scene cannot stall the
-    /// task indefinitely. A missing rim still uses the short end check.
-    pub fn obscured_reel(&self, now: u64, held: bool) -> Option<Command> {
+    /// Glare can fill the hollow even while the rim stays visible. Keep
+    /// the current touch unless a warning arrives. Never start a new press
+    /// or refresh the last reliable wheel sighting from this cue.
+    pub fn obscured_reel(&self, now: u64, held: bool, red: bool) -> Option<Command> {
         if self.continuous
             && self.task.request() == Request::Reel
             && self
                 .wheel_seen_at
                 .is_some_and(|t| now.saturating_sub(t) < 2_000)
         {
-            return Some(if held { Command::Rest } else { Command::Wait });
+            return Some(during_occlusion(held, red));
         }
         None
     }
@@ -188,10 +187,8 @@ impl Session {
         {
             return Some(Command::Wait);
         }
-        // Reflections behind the rotating crank can obscure its hollow
-        // center for several consecutive captures. Stop pulling immediately,
-        // but do not start the end confirmation from those frames. A real
-        // rod selector or line icon needs no additional debounce.
+        // A completely missing crank gets a shorter grace period than
+        // glare. Visible gear immediately enters normal end confirmation.
         if self.continuous && self.task.request() == Request::Reel {
             if observation.reel {
                 self.wheel_seen_at = Some(now);
@@ -201,7 +198,7 @@ impl Session {
                     .wheel_seen_at
                     .is_some_and(|t| now.saturating_sub(t) < 200)
             {
-                return Some(if held { Command::Rest } else { Command::Wait });
+                return Some(during_occlusion(held, observation.red));
             }
         } else {
             self.wheel_seen_at = None;
@@ -561,6 +558,14 @@ pub fn input(command: Command) -> Input {
     }
 }
 
+fn during_occlusion(held: bool, red: bool) -> Command {
+    if held && red {
+        Command::Rest
+    } else {
+        Command::Wait
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -660,22 +665,27 @@ mod tests {
         assert_eq!(s.frame(3950, reel(), true, 350, false), Some(Command::Hold));
         assert_eq!(
             s.frame(4000, Default::default(), true, 400, false),
-            Some(Command::Rest)
+            Some(Command::Wait)
         );
+        let red = CastObservation {
+            red: true,
+            ..Default::default()
+        };
+        assert_eq!(s.frame(4050, red, true, 450, false), Some(Command::Rest));
         assert_eq!(
-            s.frame(4130, Default::default(), false, 130, false),
+            s.frame(4130, Default::default(), false, 80, false),
             Some(Command::Wait)
         );
         assert_eq!(
-            s.frame(4200, reel(), false, 200, false),
+            s.frame(4200, reel(), false, 150, false),
             Some(Command::Hold)
         );
         assert_eq!(
             s.frame(4450, Default::default(), true, 250, false),
-            Some(Command::Rest)
+            Some(Command::Hold)
         );
         assert_eq!(
-            s.frame(4560, Default::default(), false, 110, false),
+            s.frame(4560, Default::default(), true, 360, false),
             Some(Command::Release)
         );
         assert_eq!(s.request(), Request::Evidence);
