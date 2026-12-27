@@ -56,6 +56,7 @@ adb shell am instrument -w -e mode patrol $runner
 
 在实机环岛巡逻命令中加 `-e contacts yes`。长测可以加 `-e source launcher` 关闭逐帧场景输出，保留每竿统计。此开关不保存图片，也不改变提竿时机。
 
+- `startUptimeMs` 是本轮开始时的手机单调时钟。`intentMs` 记录靠近结束、决定进入瞄准时距本轮开始的毫秒数，包含在下一次按下之前的停步和复核。单竿从启动算起。复核未通过等原因退出瞄准时另记 `cancelIntentMs`。汇总中的 `intents` 分开统计已松手、中止和未结束，`intent_to_dip` 只计算有视觉首沉的竿，旧日志缺失的意图时间不会用按下时刻代替。
 - `releaseMs` 是从任务开始到实际松手的时间，`aimMs` 从按下算到松手。同行记录当时的准星、鱼影和朝向标志。
 - 另加 `-e splash yes` 可在松手后 700–950 ms 从已有画面额外检测一次鱼影，记录 `splashMs`、这次推理的 `detectUs` 和单个鱼影的朝向 `heading`（256 向左，512 向右，0 未确定）。超过窗口或看到咬钩提示直接跳过。仅在 `contacts` 下生效，不保存图片。
 - 另加 `-e departures yes` 可以记录久等时浮漂附近的鱼影。需要同时启用 `contacts`。从第一次看到鱼线起等 7.5 秒，每竿额外推理不超过 6 次，间隔至少 450 毫秒。只用已定位到浮漂、能看见鱼线且没有咬钩提示的帧。记录 `probeMs`、连续采样编号 `sequence`、推理耗时 `detectUs` 和鱼影坐标，结果只供离线分析，不会据此收竿。

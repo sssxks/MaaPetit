@@ -378,11 +378,23 @@ public final class CoastalRun extends Instrumentation {
         boolean traceShore = "yes".equals(args.getString("traceShore"));
         boolean verbose = stages == null && !"launcher".equals(args.getString("source"));
         long nextMask = 0;
-        if (contacts) task.searchReport();
+        if (contacts) {
+            task.searchReport();
+            report("startUptimeMs=" + start);
+        }
+        long decidedAt = start;
         long releasedAt = 0, waitMs = 0;
         int samples = 0;
         while (true) {
             var request = task.request();
+            if (contacts && request != lastRequest) {
+                // The touch adapter keeps requesting SCAN during approach.
+                // Timestamp its transition to stationary aim before braking,
+                // the final observation, the ready check and the first press.
+                if (request == NativeRun.Request.AIM) report("intentMs=" + (decidedAt - start));
+                if (lastRequest == NativeRun.Request.AIM && previous != NativeRun.Input.RELEASE)
+                    report("cancelIntentMs=" + (decidedAt - start));
+            }
             if (lastRequest == NativeRun.Request.BITE && request != lastRequest) {
                 if (contacts) report(task.contact(waitMs, request == NativeRun.Request.REEL));
                 if (trace != null) trace.afterBite(request, contacts && task.missingDip());
@@ -467,6 +479,7 @@ public final class CoastalRun extends Instrumentation {
             var input = aiming ? task.aim(game, age, flags, scene)
                     : task.frame(game, flags, map == null ? null : scan.core().pixels(), map, scene);
             long decision = scan != null && stages != null ? SystemClock.elapsedRealtimeNanos() : 0;
+            if (contacts) decidedAt = game.now();
             String motion = timings || trace != null ? task.motion(input) : "";
             if (scan != null) {
                 long end = SystemClock.elapsedRealtimeNanos();

@@ -81,6 +81,7 @@ impl Release {
 }
 
 struct Cast {
+    intent: Option<u64>,
     released: u64,
     aim: u64,
     release: Release,
@@ -136,6 +137,8 @@ struct Patrol {
     end: Option<u64>,
     scans: Scans,
     trace: Option<Value>,
+    cancelled: Vec<u64>,
+    pending_intent: Option<u64>,
 }
 
 fn parse(text: &str) -> Result<Patrol> {
@@ -143,6 +146,9 @@ fn parse(text: &str) -> Result<Patrol> {
     let mut trace = None;
     let mut casts: Vec<Cast> = Vec::new();
     let mut end = None;
+    let mut cancelled = Vec::new();
+    let mut pending_intent = None;
+    let mut intent_end = 0;
     for line in text
         .lines()
         .filter_map(|line| line.split_once("coastal=").map(|(_, event)| event))
@@ -165,13 +171,38 @@ fn parse(text: &str) -> Result<Patrol> {
         ensure!(end.is_none(), "unexpected event after run end");
         if let Some(search) = line.strip_prefix("search=") {
             scans.record(casts.len(), search)?;
+        } else if let Some(ms) = line.strip_prefix("intentMs=") {
+            let at = ms.parse()?;
+            ensure!(
+                pending_intent.is_none()
+                    && at >= intent_end
+                    && casts.last().is_none_or(|c| c.last_event() <= at),
+                "out-of-order cast intent"
+            );
+            pending_intent = Some(at);
+        } else if let Some(ms) = line.strip_prefix("cancelIntentMs=") {
+            let start = pending_intent
+                .take()
+                .context("cancellation without intent")?;
+            intent_end = ms.parse()?;
+            cancelled.push(
+                intent_end
+                    .checked_sub(start)
+                    .context("cancellation before intent")?,
+            );
         } else if let Some(ms) = line.strip_prefix("runMs=") {
             end = Some(ms.parse()?);
+            ensure!(
+                end >= pending_intent && end >= Some(intent_end),
+                "intent past run end"
+            );
         } else if line.starts_with("releaseMs=") {
             let released: u64 = field(line, "releaseMs=")?.parse()?;
             let aim = field(line, "aimMs=")?.parse()?;
             ensure!(
                 released >= aim
+                    && pending_intent.is_none_or(|at| at <= released - aim)
+                    && intent_end <= released - aim
                     && casts
                         .last()
                         .is_none_or(|c| c.last_event() <= released - aim),
@@ -180,6 +211,7 @@ fn parse(text: &str) -> Result<Patrol> {
             let scene: Scene =
                 serde_json::from_str(&line[line.find('{').context("missing scene")?..])?;
             casts.push(Cast {
+                intent: pending_intent.take(),
                 released,
                 aim,
                 release: scene.release(),
@@ -258,6 +290,8 @@ fn parse(text: &str) -> Result<Patrol> {
         end,
         scans,
         trace,
+        cancelled,
+        pending_intent,
     })
 }
 
@@ -294,6 +328,11 @@ fn profile(patrol: &Patrol) -> Value {
     };
     json!({
         "run_ms": end, "catches_per_hour": rate, "catches": catches, "releases": casts.len(),
+        "intents": {
+            "released": casts.iter().filter(|c| c.intent.is_some()).count(),
+            "cancelled": patrol.cancelled.len(),
+            "pending": patrol.pending_intent.is_some(),
+        },
         "bites": casts.iter().filter_map(Cast::hook).count(),
         "pending_wait": casts.iter().filter(|c| c.wait.is_none()).count(),
         "unconfirmed": casts.iter().filter(|c| c.landed.is_some() && !c.caught).count(),
@@ -313,6 +352,11 @@ fn profile(patrol: &Patrol) -> Value {
             "previous_evidence_to_press": stats(casts.windows(2).filter_map(|p|
                 (p[1].released - p[1].aim).checked_sub(p[0].landed?))),
             "aim": stats(casts.iter().map(|c| c.aim)),
+            "intent_to_press": stats(casts.iter().filter_map(|c| Some(c.released - c.aim - c.intent?))),
+            "intent_to_release": stats(casts.iter().filter_map(|c| Some(c.released - c.intent?))),
+            "intent_to_dip": stats(casts.iter().filter_map(|c| Some(c.released - c.intent? + c.dip()?))),
+            "intent_to_bite": stats(casts.iter().filter_map(|c| Some(c.released - c.intent? + c.hook()?))),
+            "intent_to_cancel": stats(patrol.cancelled.iter().copied()),
             "press_to_dip": stats(casts.iter().filter_map(|c| Some(c.aim + c.dip()?))),
             "release_to_dip": stats(casts.iter().filter_map(Cast::dip)),
             "single_under_20px_to_dip": dips(true),
@@ -346,6 +390,32 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distinguish_intent_from_press_and_keep_cancelled_and_missing_contacts() {
+        let log = r#"coastal=intentMs=100
+coastal=cancelIntentMs=260
+coastal=intentMs=400
+coastal=releaseMs=1200 aimMs=600 {"fish":[]}
+coastal=firstDipMs=2000 waitMs=3500 hooked=true
+coastal=intentMs=6000
+coastal=releaseMs=6700 aimMs=500 {"fish":[]}
+coastal=firstDipMs=-1 waitMs=18000 hooked=false
+coastal=intentMs=25000"#;
+        let p = profile(&parse(log).unwrap());
+        assert_eq!(
+            p["intents"],
+            json!({"released":2,"cancelled":1,"pending":true})
+        );
+        let ms = &p["ms"];
+        assert_eq!(ms["intent_to_press"]["mean"], 200);
+        assert_eq!(ms["intent_to_cancel"]["mean"], 160);
+        assert_eq!(ms["intent_to_dip"]["n"], 1);
+        assert_eq!(ms["intent_to_dip"]["mean"], 2800);
+        assert_eq!(ms["intent_to_bite"]["mean"], 4300);
+        assert!(parse(&log.replace("intentMs=400", "intentMs=601")).is_err());
+        assert!(parse(&format!("{log}\ncoastal=runMs=24999")).is_err());
+    }
 
     #[test]
     fn release_height_keeps_misses_and_separates_obscured_and_unfinished_casts() {
