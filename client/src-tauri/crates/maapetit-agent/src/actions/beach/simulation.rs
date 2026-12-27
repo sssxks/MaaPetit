@@ -60,6 +60,7 @@ struct Replay {
     after: Option<Rc<Frame>>,
     clock: f64,
     events: Vec<Value>,
+    held: std::collections::BTreeSet<&'static str>,
     cancel: usize,
     remaining: usize,
 }
@@ -123,6 +124,11 @@ impl Host for Replay {
         Ok(())
     }
     fn set(&mut self, k: Key, down: bool) -> Result {
+        if down {
+            assert!(self.held.insert(k.name()));
+        } else {
+            assert!(self.held.remove(k.name()));
+        }
         self.events
             .push(json!([if down { "down" } else { "up" }, k.name()]));
         Ok(())
@@ -140,7 +146,13 @@ impl Host for Replay {
         self.events.push(json!(["alt", x, y]));
         Ok(())
     }
-    fn release(&mut self) {}
+    fn release(&mut self) {
+        if !self.held.is_empty() {
+            let mut released = vec!["cleanup"];
+            released.extend(std::mem::take(&mut self.held));
+            self.events.push(json!(released));
+        }
+    }
     fn log(&self, _: &str) {}
     fn classify(&mut self, _: &Frame, _: u8) -> Step {
         Step::Wait
@@ -163,7 +175,7 @@ fn replay_events() {
         .unwrap()
         .commit();
     let rows: Vec<(String, String, Vec<Value>, u32, u32, u32)> =
-        serde_json::from_slice(&fs::read(dir.join("extended.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(dir.join("final-events.json")).unwrap()).unwrap();
     let read = |s: &str| Rc::new(Frame(fs::read(dir.join(s)).unwrap(), ""));
     let blank = read("blank.frame");
     let yellow = read("yellow.frame");
@@ -218,6 +230,7 @@ fn replay_events() {
             },
             clock: 0.,
             events: vec![],
+            held: Default::default(),
             cancel: if name == "cancel" { 5 } else { usize::MAX },
             remaining: if chase.is_some() {
                 6
@@ -274,6 +287,8 @@ fn replay_events() {
                 ),
             }
         };
+        r.release();
+        assert!(r.io.held.is_empty());
         let actual = match result {
             Ok(()) => "ok",
             Err(Stop::Stopped) => "stopped",
