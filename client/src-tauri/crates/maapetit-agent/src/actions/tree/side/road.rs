@@ -121,72 +121,7 @@ fn peaks<const N: usize>(
     out
 }
 
-// NumPy default_rng(1) uses PCG64, low half first, for bounded 32-bit samples.
-fn pairs(n: usize) -> [(usize, usize); 400] {
-    let mut state = 207833532711051698738587646355624148094u128;
-    let mut high = None;
-    let seq: [usize; 800] = std::array::from_fn(|_| loop {
-        let x = high.take().unwrap_or_else(|| {
-            state = state
-                .wrapping_mul(47026247687942121848144207491837523525)
-                .wrapping_add(194290289479364712180083596243593368443);
-            let z = ((state ^ (state >> 64)) as u64).rotate_right((state >> 122) as u32);
-            high = Some((z >> 32) as u32);
-            z as u32
-        });
-        let v = x as u64 * n as u64;
-        if v as u32 >= (n as u32).wrapping_neg() % n as u32 {
-            break (v >> 32) as usize;
-        }
-    });
-    std::array::from_fn(|i| (seq[i], seq[i + 400]))
-}
 type Point = (f64, f64);
-fn fit(p: &[Point]) -> Option<(f64, f64, Vec<Point>)> {
-    if p.len() < 8 {
-        return None;
-    }
-    let mut best = 0.;
-    let mut q = Vec::new();
-    for (i, j) in pairs(p.len()) {
-        let (x, y) = p[i];
-        let dx = p[j].0 - x;
-        if dx.abs() < 40. {
-            continue;
-        }
-        let k = (p[j].1 - y) / dx;
-        let y0 = y + k * (640. - x);
-        if k.abs() > 0.25 || !(370.0..=545.).contains(&y0) {
-            continue;
-        }
-        let good = || {
-            p.iter()
-                .copied()
-                .filter(|&(x, y)| (y - y0 - k * (x - 640.)).abs() < 4.)
-        };
-        let s = good().count() as f64 - 0.001 * (y0 - 450.).abs();
-        if s > best {
-            best = s;
-            q = good().collect();
-        }
-    }
-    if q.len() < 8 {
-        return None;
-    }
-    let regress = |q: &[Point]| {
-        let x = q.iter().map(|p| p.0).sum::<f64>() / q.len() as f64;
-        let y = q.iter().map(|p| p.1).sum::<f64>() / q.len() as f64;
-        let k = q.iter().map(|p| (p.0 - x) * (p.1 - y)).sum::<f64>()
-            / q.iter().map(|p| (p.0 - x).powi(2)).sum::<f64>();
-        (y + k * (640. - x), k)
-    };
-    let (y, k) = regress(&q);
-    let err = |p: &Point| (p.1 - y - k * (p.0 - 640.)).abs();
-    q.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| err(a).total_cmp(&err(b))));
-    q.dedup_by(|a, b| a.0 == b.0);
-    let (y, k) = regress(&q);
-    Some((y, k, q))
-}
 
 pub(super) struct Scene {
     colors: Vec<[u8; 3]>,
@@ -400,7 +335,11 @@ impl Scene {
                 out.push(((x + 4) as f64, (y + 345) as f64));
             }
         }
-        let (y, k, p) = fit(&candidates.concat())?;
+        let petit_game::TreeRoadFit {
+            center_y: y,
+            slope: k,
+            inliers: p,
+        } = petit_game::fit_tree_road(&candidates.concat())?;
         let ends = [-1, 1].map(|d| self.scan(y, k, &p, d));
         let feet = [(1, 266., 106.), (-1, 494., 654.)]
             .into_iter()

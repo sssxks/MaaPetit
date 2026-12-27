@@ -5,6 +5,7 @@ pub(super) mod pond;
 pub(super) mod servo;
 pub(super) mod shadow;
 pub mod steering;
+pub(super) mod tree;
 pub mod verification;
 
 use petit_task::TargetLock;
