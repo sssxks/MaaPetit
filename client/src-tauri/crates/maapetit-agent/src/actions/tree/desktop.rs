@@ -19,7 +19,7 @@ use std::{
 };
 
 pub(super) struct Desktop<'a> {
-    session: &'a Session<'a>,
+    pub(super) session: &'a Session<'a>,
     start: Instant,
     axe: Axe,
     pickup: Option<Pickup>,
@@ -53,7 +53,7 @@ impl<'a> Desktop<'a> {
         })
     }
 
-    fn binding(&self, key: &str) -> Result<Binding> {
+    pub(super) fn binding(&self, key: &str) -> Result<Binding> {
         key::resolve(self.session.context, key).ok_or(Stop::Blocked)
     }
     fn wheel(&self) -> Option<(i32, i32)> {

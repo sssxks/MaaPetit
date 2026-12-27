@@ -692,3 +692,9 @@ fn replay_orchard() {
         }
     }
 }
+pub(super) fn blocked(s: &str) -> bool {
+    matches!(
+        s,
+        BLOCKED | "无法安全离开上一棵树，请确认位置" | "连续两次移动无进展，请检查朝向、地形和障碍"
+    )
+}

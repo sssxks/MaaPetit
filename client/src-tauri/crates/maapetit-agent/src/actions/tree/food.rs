@@ -89,13 +89,13 @@ impl Food {
             empty: slots,
         })
     }
-    fn key(&self, p: &Pixels) -> Option<(usize, usize)> {
+    pub(super) fn key(&self, p: &Pixels) -> Option<(usize, usize)> {
         self.keys
             .iter()
             .find_map(|tpl| tpl.center(p, [1048, 575, 110, 87], 0.78, 0.80))
             .map(|(x, y)| (x as usize, y as usize))
     }
-    fn hungry(&self, p: &Pixels, (x, y): (usize, usize)) -> bool {
+    pub(super) fn hungry(&self, p: &Pixels, (x, y): (usize, usize)) -> bool {
         let mut count = 0;
         let mask = GrayImage::from_fn(48, 39, |i, j| {
             let [b, g, r] = p[(y - 51 + j as usize) * 1280 + x - 87 + i as usize].map(i32::from);

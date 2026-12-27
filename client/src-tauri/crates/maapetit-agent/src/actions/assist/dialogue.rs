@@ -30,6 +30,10 @@ pub(in crate::actions) struct LandingDialogue {
 }
 
 impl LandingDialogue {
+    pub(in crate::actions) fn visible(&mut self, frame: &Frame<'_>) -> bool {
+        self.detector.observe(frame.bgr().as_chunks::<3>().0) != State::None
+    }
+
     pub(in crate::actions) fn new(context: &Context) -> Result<Self, &'static str> {
         Ok(Self {
             detector: Detector::load(Path::new("resource/image")).ok_or("无法读取对话模板。")?,

@@ -186,7 +186,10 @@ fn picker(dir: &Path, state: Value) -> Result {
 mod harvest;
 mod ledger;
 
+mod camera;
+mod controller;
 mod map;
 mod motion;
 mod navigation;
 mod register;
+pub(super) use controller::run;
