@@ -2,6 +2,7 @@
 //! Times are relative to the run's monotonic clock. Never extrapolate the
 //! last catch of a partial log into an hourly rate.
 mod clock;
+mod departures;
 mod landing;
 mod search;
 mod splash;
@@ -83,6 +84,7 @@ struct Cast {
     aim: u64,
     release: Release,
     splash: Option<splash::Splash>,
+    probes: Vec<departures::Probe>,
     wait: Option<Wait>,
     landed: Option<u64>,
     caught: bool,
@@ -104,6 +106,7 @@ impl Cast {
                     .wait
                     .as_ref()
                     .map(|w| w.elapsed)
+                    .or_else(|| self.probes.last().map(|p| p.elapsed))
                     .or_else(|| self.splash.as_ref().map(|s| s.elapsed))
                     .unwrap_or_default()
         })
@@ -180,6 +183,7 @@ fn parse(text: &str) -> Result<Patrol> {
                 aim,
                 release: scene.release(),
                 splash: None,
+                probes: Vec::new(),
                 wait: None,
                 landed: None,
                 caught: false,
@@ -190,11 +194,15 @@ fn parse(text: &str) -> Result<Patrol> {
                 let splash = splash::Splash::parse(line)?;
                 ensure!(
                     cast.splash.is_none()
+                        && cast.probes.is_empty()
                         && cast.wait.is_none()
                         && cast.released.checked_add(splash.elapsed).is_some(),
                     "unexpected splash"
                 );
                 cast.splash = Some(splash);
+            } else if line.starts_with("probeMs=") {
+                let probe = departures::Probe::parse(cast, line)?;
+                cast.probes.push(probe);
             } else if line.starts_with("firstDipMs=") {
                 let dip = field(line, "firstDipMs=")?.parse()?;
                 let elapsed = field(line, "waitMs=")?.parse()?;
@@ -203,16 +211,22 @@ fn parse(text: &str) -> Result<Patrol> {
                     cast.wait.is_none()
                         && cast.released.checked_add(elapsed).is_some()
                         && cast.splash.as_ref().is_none_or(|s| s.elapsed <= elapsed)
+                        && cast.probes.last().is_none_or(|p| p.elapsed <= elapsed)
                         && dip >= -1
                         && (dip <= 0 || dip as u64 <= elapsed),
                     "inconsistent wait at {} ms",
                     cast.released
                 );
+                let rest = splash::resting_position(line, dip)?;
+                ensure!(
+                    cast.probes.is_empty() || rest.is_some(),
+                    "missing reference for shadow probes"
+                );
                 cast.wait = Some(Wait {
                     dip,
                     elapsed,
                     hooked,
-                    rest: splash::resting_position(line, dip)?,
+                    rest,
                 });
             } else if line.starts_with("sampleUs=") {
                 ensure!(
@@ -293,6 +307,7 @@ fn profile(patrol: &Patrol) -> Value {
         "trace": patrol.trace,
         "release": Release::profile(casts),
         "splash": splash::profile(casts),
+        "departures": departures::profile(casts),
         "ms": {
             "previous_evidence_to_press": stats(casts.windows(2).filter_map(|p|
                 (p[1].released - p[1].aim).checked_sub(p[0].landed?))),
