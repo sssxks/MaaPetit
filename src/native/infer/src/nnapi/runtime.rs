@@ -13,6 +13,13 @@ struct OperandType {
     zero: i32,
 }
 
+#[repr(C)]
+struct ChannelScales {
+    axis: u32,
+    count: u32,
+    scales: *const f32,
+}
+
 // Resolve the NDK ABI at session creation. API 28 clients can still load the
 // agent even when the API 29 device selection and compute symbols are absent.
 macro_rules! bindings {
@@ -43,6 +50,7 @@ bindings! {
     Device_getType(Handle,*mut i32)->i32;
     Model_create(*mut Handle)->i32;
     Model_addOperand(Handle,*const OperandType)->i32;
+    Model_setOperandSymmPerChannelQuantParams(Handle,i32,*const ChannelScales)->i32;
     Model_setOperandValue(Handle,i32,*const c_void,usize)->i32;
     Model_addOperation(Handle,i32,u32,*const u32,u32,*const u32)->i32;
     Model_identifyInputsAndOutputs(Handle,u32,*const u32,u32,*const u32)->i32;
@@ -97,12 +105,16 @@ impl Drop for Accelerator {
 
 impl Accelerator {
     pub fn load(bytes: &[u8], shape: [u32; 4], relax: bool) -> Result<Self> {
-        let data = bytes.strip_prefix(MAGIC).context("unknown NNAPI plan")?;
-        let (plan, rest): (Plan, _) = postcard::take_from_bytes(data)?;
-        ensure!(
-            rest.is_empty() && !plan.operations.is_empty(),
-            "invalid NNAPI plan"
-        );
+        let plan = if let Some(data) = bytes.strip_prefix(MAGIC) {
+            let (plan, rest): (Plan, _) = postcard::take_from_bytes(data)?;
+            ensure!(
+                rest.is_empty() && !plan.operations.is_empty(),
+                "invalid NNAPI plan"
+            );
+            plan
+        } else {
+            Plan::from_int8(crate::Model::load(bytes)?)?
+        };
         for operand in [plan.operands.first(), plan.operands.last()]
             .into_iter()
             .flatten()
@@ -161,10 +173,21 @@ impl Accelerator {
                     } else {
                         dims.as_ptr()
                     },
-                    scale: 0.,
-                    zero: 0,
+                    scale: operand.quant.map_or(0., |q| q.scale),
+                    zero: operand.quant.map_or(0, |q| i32::from(q.zero)),
                 };
                 check((api.Model_addOperand)(m, &ty)).with_context(|| format!("operand {i}"))?;
+                if let Some((axis, scales)) = &operand.channels {
+                    let params = ChannelScales {
+                        axis: *axis,
+                        count: scales.len() as u32,
+                        scales: scales.as_ptr(),
+                    };
+                    check((api.Model_setOperandSymmPerChannelQuantParams)(
+                        m, i as i32, &params,
+                    ))
+                    .with_context(|| format!("per-channel filter {i}"))?;
+                }
                 if !operand.data.is_empty() {
                     check((api.Model_setOperandValue)(
                         m,

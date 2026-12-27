@@ -15,6 +15,14 @@ struct Operand {
     dims: Vec<u32>,
     #[serde(with = "serde_bytes")]
     data: Vec<u8>,
+    // Only the legacy floating point plan is serialized. INT8 plans are
+    // derived directly from the CPU artifact when the accelerator opens.
+    #[cfg(any(target_os = "android", test))]
+    #[serde(skip)]
+    quant: Option<crate::op::Quant>,
+    #[cfg(any(target_os = "android", test))]
+    #[serde(skip)]
+    channels: Option<(u32, Vec<f32>)>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -77,14 +85,7 @@ pub(crate) fn encode(model: crate::Model) -> anyhow::Result<Vec<u8>> {
                     }
                     args.push(plan.tensor(&[o, ky, kx, i], &weights));
                     args.push(plan.tensor(&[f.outputs], &f.bias));
-                    for v in [kx / 2, kx / 2, ky / 2, ky / 2, sx, sy] {
-                        args.push(plan.int(v));
-                    }
-                    if f.depthwise {
-                        args.push(plan.int(1));
-                    }
-                    args.push(plan.int(0));
-                    if f.depthwise { 4 } else { 3 }
+                    plan.conv_params(&mut args, [ky, kx], [sy, sx], f.depthwise)
                 }
                 Reference::Activate(Activation::Clip(v)) if *v == 6. => 21,
                 Reference::Activate(Activation::Clip(v)) if *v == f32::INFINITY => 19,
@@ -100,12 +101,7 @@ pub(crate) fn encode(model: crate::Model) -> anyhow::Result<Vec<u8>> {
                 }
             }
             Op::Resize { width, height } => {
-                args.push(plan.int(*width));
-                args.push(plan.int(*height));
-                // NHWC, align_corners=false, half_pixel_centers=true (API 30).
-                for b in [0, 0, 1] {
-                    args.push(plan.operand(6, &[], vec![b]));
-                }
+                plan.resize_params(&mut args, *height, *width);
                 23
             }
             _ => bail!("unsupported NNAPI operation {}", step.name),
@@ -119,14 +115,45 @@ pub(crate) fn encode(model: crate::Model) -> anyhow::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(any(target_os = "android", test))]
+mod int8;
+
 impl Plan {
+    fn conv_params(
+        &mut self,
+        args: &mut Vec<u32>,
+        [ky, kx]: [usize; 2],
+        [sy, sx]: [usize; 2],
+        depthwise: bool,
+    ) -> i32 {
+        for v in [kx / 2, kx / 2, ky / 2, ky / 2, sx, sy] {
+            args.push(self.int(v));
+        }
+        if depthwise {
+            args.push(self.int(1));
+        }
+        args.push(self.int(0));
+        if depthwise { 4 } else { 3 }
+    }
+    fn resize_params(&mut self, args: &mut Vec<u32>, height: usize, width: usize) {
+        args.push(self.int(width));
+        args.push(self.int(height));
+        // NHWC, align_corners=false, half_pixel_centers=true (API 30).
+        for b in [0, 0, 1] {
+            args.push(self.operand(6, &[], vec![b]));
+        }
+    }
+
     fn operand(&mut self, kind: i32, dims: &[usize], data: Vec<u8>) -> u32 {
         let id = self.operands.len() as u32;
         self.operands.push(Operand {
             kind,
             dims: dims.iter().map(|&d| d as u32).collect(),
             data,
+            #[cfg(any(target_os = "android", test))]
+            quant: None,
+            #[cfg(any(target_os = "android", test))]
+            channels: None,
         });
         id
     }

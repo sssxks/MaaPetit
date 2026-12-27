@@ -3,11 +3,15 @@
 fn main() -> anyhow::Result<()> {
     use std::{fs, io::Write, time::Instant};
     let args: Vec<_> = std::env::args().collect();
-    anyhow::ensure!(args.len() == 5, "nnapi PLAN FRAMES.f32 RUNS OUTPUT.f32");
+    anyhow::ensure!(
+        args.len() == 5 || (args.len() == 6 && args[5] == "--strict"),
+        "nnapi MODEL FRAMES.f32 RUNS OUTPUT.f32 [--strict]"
+    );
     let runs: usize = args[3].parse()?;
     let frames = fs::read(&args[2])?;
     let start = Instant::now();
-    let mut session = petit_infer::Accelerator::load(&fs::read(&args[1])?, [1, 3, 192, 320], true)?;
+    let mut session =
+        petit_infer::Accelerator::load(&fs::read(&args[1])?, [1, 3, 192, 320], args.len() == 5)?;
     let bytes = session.input_mut().len() * 4;
     let n = frames.len() / bytes;
     anyhow::ensure!(n > 0 && frames.len() % bytes == 0 && runs >= n);
