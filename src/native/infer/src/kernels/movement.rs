@@ -44,8 +44,17 @@ pub(crate) fn slice<T: Copy>(
     for (&n, &s) in dims.iter().zip(start) {
         base = base * n + s;
     }
+    let row = dims[axis..].iter().product::<usize>();
+    // A channel split is the same contiguous interval in every pixel.
+    // Unchanged axes have zero start, guaranteed by shape validation.
+    if dims[..axis] == to[..axis] {
+        for (src, dst) in x.chunks_exact(row).zip(out.chunks_exact_mut(inner)) {
+            dst.copy_from_slice(&src[base..base + inner]);
+        }
+        return;
+    }
     for (i, v) in out.chunks_exact_mut(inner).enumerate() {
-        let mut stride = dims[axis..].iter().product::<usize>();
+        let mut stride = row;
         let (mut r, mut pos) = (i, base);
         for d in (0..axis).rev() {
             pos += r % to[d] * stride;
@@ -53,6 +62,32 @@ pub(crate) fn slice<T: Copy>(
             r /= to[d];
         }
         v.copy_from_slice(&x[pos..pos + inner]);
+    }
+}
+
+#[test]
+fn channel_split_and_spatial_crop_read_the_same_nhwc_offsets() {
+    let src: Vec<u8> = (0..96).collect();
+    let dims = [2, 3, 4, 4];
+    for (start, to) in [
+        ([0, 0, 0, 2], [2, 3, 4, 2]),
+        ([0, 1, 0, 0], [2, 2, 4, 4]),
+        ([0, 1, 1, 2], [2, 2, 2, 2]),
+        ([1, 0, 0, 0], [1, 3, 4, 4]),
+        ([0; 4], dims),
+    ] {
+        let mut output = vec![0; to.iter().product()];
+        slice(&src, &dims, &start, &to, &mut output);
+        let expected: Vec<_> = src
+            .iter()
+            .copied()
+            .filter(|&i| {
+                let i = i as usize;
+                let point = [i / 48, i / 16 % 3, i / 4 % 4, i % 4];
+                (0..4).all(|d| (start[d]..start[d] + to[d]).contains(&point[d]))
+            })
+            .collect();
+        assert_eq!(output, expected);
     }
 }
 
