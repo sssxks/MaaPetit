@@ -71,6 +71,7 @@ adb exec-out run-as org.maapetit.flower.preview cat cache/coastal-recording.json
 - 使用 [PatrolRecording](src/debug/java/org/maapetit/agent/PatrolRecording.java) 写出的 `version = 1` 数据。完成后原子替换上一次文件，最多 60,000 个事件，约 24 MiB。中断时可能保留旧文件，必须检查 `id`。新功能加字段时无需分析 instrumentation 的文本输出。
 - `epoch_us` 和 `uptime_ms` 同时锚定任务起点。事件 `ms` 是起点以来的决策、阶段切换或触控完成时间，`frame.ms` 是对应画面交付时间。识别框为 1280×720 居中视口中的左上角和宽高。目标切换、捕获与结算以任务事件为准。
 - `intent` 从开始准备抛竿算起，`cancel` 结束未松手的意图。以 `touch` 的 `RELEASE` 为松手时刻，`contact` 给出 `wait_ms`、`first_dip_ms` 和 `hooked`。没有视觉首沉时不要用咬钩时间代填。开启录制不依赖 `-e contacts yes`。
+- 收线时白线和黄线持续按住。红线预警时短暂松开，卷线轮短暂被挡时保持原有触控，确认结束后收竿。`reel` 事件的 `red` 和 `wheel` 表示本帧是否检测到红线和卷线轮。只有按下状态实际变化才带触控完成时间 `touch_ms`。统计控线松手只计带 `touch_ms` 的 `REST`，排除冷却期重复指令和收竿的 `RELEASE`。旧版没有 `wheel`，无法还原触控完成时间。
 - [GameAudio](src/debug/java/org/maapetit/agent/GameAudio.java) 是调试包的 ADB shell 入口，依赖 Android 12 及以上的音频路由能力。它要求游戏独占 UID，路由失败就退出，不打开麦克风。输出 `audio.json` 与 48 kHz 双声道 s16le 的 `ambient.pcm`。`uptime_ns` 对应第零个采样帧，`knock_frames` 是 [CoastalKnocks](../src/native/audio/src/coastal.rs) 的声音候选，单位为双声道采样帧。计算 `(uptime_ns / 1e6 + frame * 1000 / rate) - uptime_ms` 得到任务内毫秒数。取每竿松手至等待结束之间的首个候选。声音不参与提竿决策。
 
 ### 测量首次沉漂

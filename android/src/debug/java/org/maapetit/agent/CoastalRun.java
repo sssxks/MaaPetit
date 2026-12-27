@@ -550,7 +550,8 @@ public final class CoastalRun extends Instrumentation {
             }
             // The launcher discards the shell stream. Don't serialize every
             // scene or send 30 Binder reports per second to a closed consumer.
-            boolean log = verbose && (input != previous || request != lastRequest || flags != lastFlags || scene != null);
+            boolean changed = input != previous || request != lastRequest || flags != lastFlags;
+            boolean log = verbose && (changed || scene != null);
             if (trace != null || log) {
                 String detections = scene == null ? "" : " " + scene.json();
                 if (trace != null) trace.sample(now - start, request, input, flags, motion,
@@ -558,14 +559,12 @@ public final class CoastalRun extends Instrumentation {
                         aiming ? models.proposals() : 0);
                 if (log) report((now - start) + "ms " + request + " " + input + " flags=" + flags + detections);
             }
-            if (recording != null) {
-                boolean changed = input != previous || request != lastRequest || flags != lastFlags;
+            if (recording != null && request != NativeRun.Request.REEL) {
                 switch (request) {
                     case SCAN -> recording.scan(decidedAt, task, input, scene, scan.timing(), begin, decision,
                             observation != null && observation.fast());
                     case AIM -> recording.aim(decidedAt, task, input, scene, aimCapture, decision, models.fishUs());
                     case BITE -> { if (changed) recording.bite(decidedAt, input, task.action()); }
-                    case REEL -> { if (changed) recording.reel(decidedAt, input, flags); }
                     default -> throw new IllegalStateException("Unexpected recorded frame");
                 }
             }
@@ -575,9 +574,12 @@ public final class CoastalRun extends Instrumentation {
             android.os.Trace.beginSection("MaaPetit.dispatch");
             try {
                 long previousTouch = game.changedAt();
+                boolean wasHeld = game.held();
                 long commandAt = recording == null ? 0 : game.now();
                 long dispatch = decision != 0 ? SystemClock.elapsedRealtimeNanos() : 0;
                 task.dispatch(input, game, scene);
+                if (recording != null && request == NativeRun.Request.REEL && (changed || wasHeld != game.held()))
+                    recording.reel(decidedAt, input, flags, wasHeld != game.held() ? game.changedAt() : -1);
                 if (recording != null && request == NativeRun.Request.AIM && game.changedAt() != previousTouch)
                     recording.touch(commandAt, game.changedAt(), input);
                 if (scan != null && stages != null) {

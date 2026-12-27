@@ -111,9 +111,14 @@ final class PatrolRecording implements AutoCloseable {
                 .name("retract").value(action == NativeRun.Action.RETRACT).endObject();
     }
 
-    void reel(long at, NativeRun.Input input, int flags) throws IOException {
+    void reel(long at, NativeRun.Input input, int flags, long appliedAt) throws IOException {
         event(at, "reel").name("input").value(input.name())
-                .name("red").value((flags & CoastalCore.RED) != 0).endObject();
+                .name("red").value((flags & CoastalCore.RED) != 0)
+                .name("wheel").value((flags & CoastalCore.REEL) != 0);
+        // REST is also returned during cooldown. Count a lift only when
+        // dispatch actually changed the touch state.
+        if (appliedAt >= 0) out.name("touch_ms").value(appliedAt - start);
+        out.endObject();
     }
 
     void finish(long at, NativeRun.Result result) throws IOException {
