@@ -261,6 +261,7 @@ public final class CoastalModels implements AutoCloseable {
     }
 
     synchronized long headingUs() { return headingNs / 1000; }
+    synchronized long fishUs() { return fishNs / 1000; }
 
     synchronized String aimTimings() {
         return " fishUs=" + fishNs / 1000 + " finderUs=" + finderNs / 1000 + " labelUs=" + labelNs / 1000;

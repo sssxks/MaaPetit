@@ -113,6 +113,7 @@ final class NativeRun implements AutoCloseable {
     int shadowProbe() { return sample[7]; }
 
     boolean missingDip() { return sample[0] <= 0; }
+    int firstDipMs() { return sample[0]; }
 
     String contact(long waitMs, boolean hooked) {
         double[] center = new double[2];
@@ -182,7 +183,7 @@ final class NativeRun implements AutoCloseable {
 
     void interrupt() { API.maapetit_run_interrupt_v1(handle); }
 
-    String result(boolean patrol) throws Exception {
+    Result result() throws Exception {
         if (request() != Request.DONE) throw new IllegalStateException("Missing task result");
         byte[] json = new byte[8192];
         int n = API.maapetit_run_result_v1(handle, json, json.length);
@@ -193,31 +194,39 @@ final class NativeRun implements AutoCloseable {
         if (n < 0) throw new IllegalStateException("Missing task result");
         var result = new JSONObject(new String(json, 0, n, StandardCharsets.UTF_8));
         var fish = result.getJSONArray("catches");
-        String reason = switch (result.getString("reason")) {
-            case "complete" -> "完成巡逻";
-            case "interrupted" -> "游戏已离开前台，已停止";
-            case "deadline" -> "已到时间";
-            case "lost" -> "未找到海岸";
-            case "blocked" -> "通行受阻";
-            case "exhausted" -> "体力不足，请检查快捷食物";
-            case "not_ready" -> "鱼竿未就绪";
-            case "no_fish" -> "未发现鱼影";
-            case "no_bite" -> "未等到咬钩，请检查鱼竿";
-            case "cancelled" -> "鱼竿已收回，未等到咬钩";
-            default -> "收线超时，请检查鱼竿";
-        };
-        if (!patrol) {
-            if (!result.getString("reason").equals("complete")) return reason;
-            return fish.length() == 0 ? "已提竿，渔获待确认" : "钓到" + fish.getString(0);
+        var catches = new java.util.ArrayList<String>(fish.length());
+        for (int i = 0; i < fish.length(); i++) catches.add(fish.getString(i));
+        return new Result(result.getString("reason"), result.getInt("attempts"),
+                result.getInt("bites"), result.getInt("meal_requests"), catches);
+    }
+
+    record Result(String reason, int attempts, int bites, int meals, java.util.List<String> catches) {
+        String display(boolean patrol) {
+            String message = switch (reason) {
+                case "complete" -> "完成巡逻";
+                case "interrupted" -> "游戏已离开前台，已停止";
+                case "deadline" -> "已到时间";
+                case "lost" -> "未找到海岸";
+                case "blocked" -> "通行受阻";
+                case "exhausted" -> "体力不足，请检查快捷食物";
+                case "not_ready" -> "鱼竿未就绪";
+                case "no_fish" -> "未发现鱼影";
+                case "no_bite" -> "未等到咬钩，请检查鱼竿";
+                case "cancelled" -> "鱼竿已收回，未等到咬钩";
+                default -> "收线超时，请检查鱼竿";
+            };
+            if (!patrol) {
+                if (!reason.equals("complete")) return message;
+                return catches.isEmpty() ? "已提竿，渔获待确认" : "钓到" + catches.get(0);
+            }
+            var counts = new java.util.LinkedHashMap<String, Integer>();
+            for (String fish : catches) counts.merge(fish, 1, Integer::sum);
+            var names = new java.util.ArrayList<String>();
+            counts.forEach((name, count) -> names.add(count == 1 ? name : name + " × " + count));
+            return message + "\n抛竿 " + attempts + " 次　咬钩 " + bites
+                    + " 次　钓获 " + catches.size() + " 条" + (meals == 0 ? "" : "　补给 " + meals + " 次")
+                    + (names.isEmpty() ? "" : "\n" + String.join("、", names));
         }
-        var counts = new java.util.LinkedHashMap<String, Integer>();
-        for (int i = 0; i < fish.length(); i++) counts.merge(fish.getString(i), 1, Integer::sum);
-        var names = new java.util.ArrayList<String>();
-        counts.forEach((name, count) -> names.add(count == 1 ? name : name + " × " + count));
-        int meals = result.getInt("meal_requests");
-        return reason + "\n抛竿 " + result.getInt("attempts") + " 次　咬钩 " + result.getInt("bites")
-                + " 次　钓获 " + fish.length() + " 条" + (meals == 0 ? "" : "　补给 " + meals + " 次")
-                + (names.isEmpty() ? "" : "\n" + String.join("、", names));
     }
 
     @Override public void close() {

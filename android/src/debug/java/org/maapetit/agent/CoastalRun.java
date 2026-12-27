@@ -327,13 +327,18 @@ public final class CoastalRun extends Instrumentation {
             var trace = scans != null && "yes".equals(args.getString("incidents"))
                     ? new PatrolTrace(getTargetContext().getCacheDir(),
                             patrol instanceof NativeRun.Survey survey ? survey.seconds() : 0) : null;
-            try (trace) {
-                String result = execute(game, core, models, mask, scans, task, sheet, start, trace);
+            try (trace; var recording = args.containsKey("recording")
+                    ? new PatrolRecording(getTargetContext().getCacheDir(),
+                            args.getString("recording", ""), start, patrol) : null) {
+                execute(game, core, models, mask, scans, task, sheet, start, trace, recording);
+                var summary = task.result();
+                if (recording != null) recording.finish(game.now(), summary);
+                String result = summary.display(patrol != null);
                 if (trace != null) trace.finished(result);
                 return result;
             } catch (TouchGame.LostFocus stopped) {
                 task.interrupt();
-                return task.result(patrol != null);
+                return task.result().display(patrol != null);
             } finally {
                 if ("yes".equals(args.getString("contacts"))) {
                     report(task.searchReport());
@@ -362,13 +367,15 @@ public final class CoastalRun extends Instrumentation {
         }
     }
 
-    private String execute(CastSession game, CoastalCore core, CoastalModels models, CoastMask mask,
-            ScanFrames scans, NativeRun task, CatchSheet sheet, long start, PatrolTrace trace) throws Exception {
+    private void execute(CastSession game, CoastalCore core, CoastalModels models, CoastMask mask,
+            ScanFrames scans, NativeRun task, CatchSheet sheet, long start, PatrolTrace trace,
+            PatrolRecording recording) throws Exception {
         NativeRun.Input previous = null;
         NativeRun.Request lastRequest = null;
         int lastFlags = -1;
         boolean timings = "yes".equals(args.getString("timings"));
         boolean contacts = "yes".equals(args.getString("contacts")) && game instanceof TouchGame;
+        boolean measure = contacts || recording != null;
         boolean splash = contacts && "yes".equals(args.getString("splash"));
         boolean departures = contacts && "yes".equals(args.getString("departures"));
         int[] pass = contacts && trace != null && "yes".equals(args.getString("passes"))
@@ -376,7 +383,7 @@ public final class CoastalRun extends Instrumentation {
         if (pass != null) task.searchSample(pass);
         boolean sampleSplash = false;
         boolean traceShore = "yes".equals(args.getString("traceShore"));
-        boolean verbose = stages == null && !"launcher".equals(args.getString("source"));
+        boolean verbose = stages == null && recording == null && !"launcher".equals(args.getString("source"));
         long nextMask = 0;
         if (contacts) {
             task.searchReport();
@@ -387,23 +394,31 @@ public final class CoastalRun extends Instrumentation {
         int samples = 0;
         while (true) {
             var request = task.request();
-            if (contacts && request != lastRequest) {
+            if (measure && request != lastRequest) {
                 // The touch adapter keeps requesting SCAN during approach.
                 // Timestamp its transition to stationary aim before braking,
                 // the final observation, the ready check and the first press.
-                if (request == NativeRun.Request.AIM) report("intentMs=" + (decidedAt - start));
-                if (lastRequest == NativeRun.Request.AIM && previous != NativeRun.Input.RELEASE)
-                    report("cancelIntentMs=" + (decidedAt - start));
+                if (request == NativeRun.Request.AIM) {
+                    if (contacts) report("intentMs=" + (decidedAt - start));
+                    if (recording != null) recording.intent(decidedAt, false);
+                }
+                if (lastRequest == NativeRun.Request.AIM && previous != NativeRun.Input.RELEASE) {
+                    if (contacts) report("cancelIntentMs=" + (decidedAt - start));
+                    if (recording != null) recording.intent(decidedAt, true);
+                }
             }
             if (lastRequest == NativeRun.Request.BITE && request != lastRequest) {
                 if (contacts) report(task.contact(waitMs, request == NativeRun.Request.REEL));
+                if (recording != null) recording.contact(decidedAt, task.firstDipMs(), waitMs,
+                        request == NativeRun.Request.REEL);
                 if (trace != null) trace.afterBite(request, contacts && task.missingDip());
             }
-            if (request == NativeRun.Request.DONE) return task.result(mask != null);
+            if (request == NativeRun.Request.DONE) return;
             if (request == NativeRun.Request.EVIDENCE) {
                 String name = readResult(game, sheet, ++samples, timings);
                 if (trace != null) trace.landing(samples, name, sheet);
                 sheet.reset();
+                if (recording != null) recording.landed(game.now(), name);
                 report((game.now()-start) + "ms EVIDENCE " + name);
                 task.dispatch(task.evidence(game.now(), name), game, null);
                 continue;
@@ -414,6 +429,7 @@ public final class CoastalRun extends Instrumentation {
             CoastalModels.Detection scene;
             byte[] map = null;
             CoastalModels.Scan observation = null;
+            TouchGame.Capture aimCapture = null;
             long begin = SystemClock.elapsedRealtimeNanos();
             long hudDone = 0;
             long joined = 0;
@@ -437,7 +453,7 @@ public final class CoastalRun extends Instrumentation {
                 } else {
                     game.read(core);
                 }
-                if (contacts && request == NativeRun.Request.BITE && game instanceof TouchGame live) {
+                if (measure && request == NativeRun.Request.BITE && game instanceof TouchGame live) {
                     long ageMs = Math.max(0, (SystemClock.elapsedRealtimeNanos()
                             - live.timing().delivered()) / 1_000_000);
                     waitMs = Math.max(0, game.now() - releasedAt - ageMs);
@@ -466,6 +482,8 @@ public final class CoastalRun extends Instrumentation {
                             ? core.gearHud(false) : core.hud();
                 }
                 if (timings) hudDone = SystemClock.elapsedRealtimeNanos();
+                if (recording != null && request == NativeRun.Request.AIM && game instanceof TouchGame live)
+                    aimCapture = live.timing();
                 // Only a held rod can have a reticle. Keep both fresh fish and
                 // gear checks before injecting the initial press.
                 scene = request == NativeRun.Request.AIM && (game.held() || (flags & CoastalCore.READY) != 0)
@@ -484,8 +502,9 @@ public final class CoastalRun extends Instrumentation {
                     (SystemClock.elapsedRealtimeNanos() - live.timing().delivered()) / 1_000_000) : 0;
             var input = aiming ? task.aim(game, age, flags, scene)
                     : task.frame(game, flags, map == null ? null : scan.core().pixels(), map, scene);
-            long decision = scan != null && stages != null ? SystemClock.elapsedRealtimeNanos() : 0;
-            if (contacts) decidedAt = game.now();
+            long decision = recording != null || (scan != null && stages != null)
+                    ? SystemClock.elapsedRealtimeNanos() : 0;
+            if (measure) decidedAt = game.now();
             String motion = timings || trace != null ? task.motion(input) : "";
             if (scan != null) {
                 long end = SystemClock.elapsedRealtimeNanos();
@@ -539,25 +558,42 @@ public final class CoastalRun extends Instrumentation {
                         aiming ? models.proposals() : 0);
                 if (log) report((now - start) + "ms " + request + " " + input + " flags=" + flags + detections);
             }
+            if (recording != null) {
+                boolean changed = input != previous || request != lastRequest || flags != lastFlags;
+                switch (request) {
+                    case SCAN -> recording.scan(decidedAt, task, input, scene, scan.timing(), begin, decision,
+                            observation != null && observation.fast());
+                    case AIM -> recording.aim(decidedAt, task, input, scene, aimCapture, decision, models.fishUs());
+                    case BITE -> { if (changed) recording.bite(decidedAt, input, task.action()); }
+                    case REEL -> { if (changed) recording.reel(decidedAt, input, flags); }
+                    default -> throw new IllegalStateException("Unexpected recorded frame");
+                }
+            }
             previous = input;
             lastRequest = request;
             lastFlags = flags;
             android.os.Trace.beginSection("MaaPetit.dispatch");
             try {
+                long previousTouch = game.changedAt();
+                long commandAt = recording == null ? 0 : game.now();
                 long dispatch = decision != 0 ? SystemClock.elapsedRealtimeNanos() : 0;
                 task.dispatch(input, game, scene);
+                if (recording != null && request == NativeRun.Request.AIM && game.changedAt() != previousTouch)
+                    recording.touch(commandAt, game.changedAt(), input);
                 if (scan != null && stages != null) {
                     stages.record(scan, observation, task.tracking(), begin, hudDone, joined, decision,
                             dispatch, SystemClock.elapsedRealtimeNanos());
                 }
-                if (contacts && request == NativeRun.Request.AIM && input == NativeRun.Input.RELEASE) {
+                if (measure && request == NativeRun.Request.AIM && input == NativeRun.Input.RELEASE) {
                     releasedAt = game.changedAt();
                     sampleSplash = splash;
                     if (trace != null) trace.released(task);
-                    report(task.searchReport());
-                    if (pass != null) reportPass(task, pass);
-                    report("releaseMs=" + (releasedAt - start) + " aimMs=" + (releasedAt - game.downAt())
-                            + " flags=" + flags + " " + scene.json());
+                    if (contacts) {
+                        report(task.searchReport());
+                        if (pass != null) reportPass(task, pass);
+                        report("releaseMs=" + (releasedAt - start) + " aimMs=" + (releasedAt - game.downAt())
+                                + " flags=" + flags + " " + scene.json());
+                    }
                 }
                 if (timings && request == NativeRun.Request.AIM && input != NativeRun.Input.DELAY)
                     report("touch=" + input + " completedMs=" + (game.changedAt() - start)
