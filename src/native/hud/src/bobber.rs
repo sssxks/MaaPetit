@@ -50,9 +50,9 @@ impl Tint {
                 (104..=210).contains(&r)
                     && g >= 54
                     && b >= g.saturating_sub(4)
-                    && b <= g.saturating_add(24)
-                    && r.saturating_sub(g) >= 26
-                    && r.saturating_sub(b) >= 16
+                    && b <= g.saturating_add(28)
+                    && r.saturating_sub(g) >= 16
+                    && r >= b
             }
         }
     }
@@ -184,6 +184,24 @@ fn locate(frame: &[Pixel], anchor: [usize; 2]) -> Option<Rest> {
         .find_map(|tint| locate_tint(frame, anchor, tint))
 }
 
+fn rose_body(frame: &[Pixel], [x, y]: [usize; 2]) -> bool {
+    if x < 3 || x + 3 >= WIDTH || y < 2 || y + 7 >= HEIGHT {
+        return false;
+    }
+    let mut strong = 0;
+    let mut pale = 0;
+    for row in y - 2..=y + 7 {
+        for &[b, g, r, _] in &frame[row * WIDTH + x - 3..=row * WIDTH + x + 3] {
+            if row <= y + 2 {
+                strong += usize::from(r.saturating_sub(g) >= 26 && r.saturating_sub(b) >= 16);
+            } else {
+                pale += usize::from(b >= 150 && g >= 140 && r >= 120 && r <= g.saturating_add(22));
+            }
+        }
+    }
+    strong >= 16 || pale >= 12
+}
+
 fn locate_tint(frame: &[Pixel], anchor: [usize; 2], tint: Tint) -> Option<Rest> {
     let p = patch(frame, anchor, 64, tint);
     if !(28..=120).contains(&p.area) {
@@ -196,6 +214,29 @@ fn locate_tint(frame: &[Pixel], anchor: [usize; 2], tint: Tint) -> Option<Rest> 
     // The top of the float is compact, even when waves pass across the line.
     let body = patch(frame, center, 8, tint);
     if body.area * 10 < p.area * 9 {
+        return None;
+    }
+    // Discard isolated bright flecks on a broader red surface such as
+    // the sleeve of the character. These can also form a compact tip.
+    let [cx, cy] = center;
+    let mut outside = 0;
+    for y in cy.saturating_sub(16)..=(cy + 16).min(HEIGHT - 1) {
+        for x in cx.saturating_sub(16)..=(cx + 16).min(WIDTH - 1) {
+            if x.abs_diff(cx) <= 8 && y.abs_diff(cy) <= 8 {
+                continue;
+            }
+            let [b, g, r, _] = frame[y * WIDTH + x];
+            if r.saturating_sub(g) >= 10 && r > b {
+                outside += 1;
+            }
+        }
+    }
+    if outside >= 100 {
+        return None;
+    }
+    // At night blue reflections can nearly cancel the rose tip's
+    // red excess. Require its paler lower half when the core is faint.
+    if matches!(tint, Tint::Rose) && !rose_body(frame, center) {
         return None;
     }
     Some(Rest {
@@ -269,6 +310,37 @@ mod tests {
         }
         assert_eq!(tracker.observe(&dip, 2110), Dip::Watching);
         assert_eq!(tracker.observe(&dip, 2150), Dip::Observed(2110));
+    }
+
+    #[test]
+    fn a_low_contrast_night_tip_needs_the_pale_base_and_a_clear_margin() {
+        let mut tracker = Bobber::new([640., 360.]).unwrap();
+        let mut im = float(0);
+        for p in im.as_chunks_mut::<4>().0 {
+            if p[3] != 0 {
+                *p = [127, 103, 134, 255];
+            }
+        }
+        for t in [1700, 1850] {
+            assert_eq!(tracker.observe(&im, t), Dip::Unlocated);
+        }
+        for y in 297..301 {
+            for x in 645..652 {
+                im[(y * WIDTH + x) * 4..][..4].copy_from_slice(&[204, 179, 167, 255]);
+            }
+        }
+        let mut shirt = im.clone();
+        for y in 280..306 {
+            for x in 656..663 {
+                shirt[(y * WIDTH + x) * 4..][..4].copy_from_slice(&[88, 78, 101, 255]);
+            }
+        }
+        for t in [1880, 2040] {
+            assert_eq!(tracker.observe(&shirt, t), Dip::Unlocated);
+        }
+        assert_eq!(tracker.observe(&im, 2100), Dip::Unlocated);
+        assert_eq!(tracker.observe(&im, 2250), Dip::Watching);
+        assert_eq!(tracker.rest(), Some([650., 366.25]));
     }
 
     #[test]
