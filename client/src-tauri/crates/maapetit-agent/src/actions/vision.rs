@@ -131,6 +131,10 @@ impl<'a> Frame<'a> {
 
     /// Coordinates are in the captured frame, including the ROI offset.
     pub(super) fn ocr(&self, roi: [i32; 4]) -> Option<Vec<TextHit>> {
+        self.ocr_results(roi, false)
+    }
+
+    pub(super) fn ocr_results(&self, roi: [i32; 4], unfiltered: bool) -> Option<Vec<TextHit>> {
         #[derive(Serialize)]
         struct Query {
             roi: [i32; 4],
@@ -144,7 +148,7 @@ impl<'a> Frame<'a> {
             },
         )?;
         let hits: OcrResults = serde_json::from_value(detail.detail).ok()?;
-        Some(if hits.filtered.is_empty() {
+        Some(if unfiltered || hits.filtered.is_empty() {
             hits.all
         } else {
             hits.filtered
