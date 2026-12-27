@@ -122,3 +122,22 @@ impl BiteWait {
         }
     }
 }
+
+#[pyclass]
+pub struct CatchWatch(petit_task::CatchWatch);
+
+#[pymethods]
+impl CatchWatch {
+    #[new]
+    fn new(task: i64, started: f64, minutes: u32) -> Self {
+        Self(petit_task::CatchWatch::new(task, started, minutes))
+    }
+
+    fn patrol(&mut self, now: f64) -> Option<String> {
+        self.0.patrol(now)
+    }
+
+    fn caught(&mut self, now: f64) -> Option<String> {
+        self.0.caught(now)
+    }
+}

@@ -6,6 +6,11 @@ from typing import Literal, Protocol, Self
 from maapetit.agent.coastal.models import AimResult as _AimResult
 from maapetit.agent.coastal.models import FishShadow as _FishShadow
 
+class CatchWatch:
+    def __init__(self, task: int, started: float, minutes: int) -> None: ...
+    def patrol(self, now: float) -> str | None: ...
+    def caught(self, now: float) -> str | None: ...
+
 RED_HOLD_S: float
 RED_RELEASE_S: float
 FISH_GLYPHS: str

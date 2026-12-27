@@ -1,4 +1,5 @@
 //! Task payloads shared by the desktop agent and native clients.
+mod catch_watch;
 mod coastal;
 mod coastal_run;
 mod creature;
@@ -12,6 +13,7 @@ mod recast;
 mod species;
 mod target;
 
+pub use catch_watch::CatchWatch;
 pub use coastal::{Action as CastAction, Cast, CastTiming, Observation as CastObservation};
 pub use coastal_run::{
     CatchPage, Command, End, Gear, Mode, PatrolLimits, Report, Request, Run, Scan,

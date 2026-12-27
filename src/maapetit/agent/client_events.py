@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
 
+from maapetit._native import CatchWatch
+
 CLIENT_EVENT_PREFIX = "__MAAPETIT_EVENT_V1__"
 HARVEST_SESSION_EVENT_PREFIX = "__MAAPETIT_HARVEST_SESSION_V1__"
 _COUNTERS = (
@@ -39,31 +41,16 @@ NO_CATCH_MINUTES = int(Path(__file__).with_name("no_catch_minutes.json").read_te
 
 
 class FishingCatchWatch:
-    """One alert per dry spell, independent of patrol stop policy."""
-
     def __init__(self, task: int | None, started: float) -> None:
-        self._task = task
-        self._since = started
-        self._cycle = 1
-        self._alerted = False
+        self._watch = CatchWatch(task if type(task) is int else 0, started, NO_CATCH_MINUTES)
 
     def patrol(self, now: float) -> None:
-        if not self._alerted and now - self._since >= NO_CATCH_MINUTES * 60:
-            self._alerted = True
-            self._emit(True)
+        if event := self._watch.patrol(now):
+            _write_event_line(event)
 
     def caught(self, now: float) -> None:
-        self._since = now
-        if self._alerted:
-            self._emit(False)
-            self._cycle += 1
-            self._alerted = False
-
-    def _emit(self, active: bool) -> None:
-        if type(self._task) is not int or self._task <= 0:
-            return
-        data = {"task": self._task, "cycle": self._cycle, "active": active}
-        _write_event_line("__MAAPETIT_FISHING_NO_CATCH_V2__" + json.dumps(data))
+        if event := self._watch.caught(now):
+            _write_event_line(event)
 
 
 def emit_task_progress(request: object, current: int, completed: int) -> None:
