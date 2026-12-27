@@ -65,7 +65,7 @@ final class PatrolTrace implements AutoCloseable {
         }
     }
 
-    /** Lossless crop of the 1280×576 source, before detector resizing.
+    /** Lossless pixels from the 1280×576 source, before detector resizing.
      * Only allocate on the first relevant frame, never during a survey. */
     private static final class Detail {
         private final int width, height;
@@ -88,10 +88,14 @@ final class PatrolTrace implements AutoCloseable {
         }
 
         void encode(ZipOutputStream zip, String stage) throws IOException {
+            encode(zip, stage + "-" + time + ".png", 0, width, height);
+        }
+
+        void encode(ZipOutputStream zip, String name, int offset, int w, int h) throws IOException {
             if (time < 0) return;
-            Bitmap image = Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888);
+            Bitmap image = Bitmap.createBitmap(pixels, offset, width, w, h, Bitmap.Config.ARGB_8888);
             try {
-                zip.putNextEntry(new ZipEntry(stage + "-" + time + ".png"));
+                zip.putNextEntry(new ZipEntry(name));
                 if (!image.compress(Bitmap.CompressFormat.PNG, 100, zip)) throw new IOException("Aim crop");
             } finally {
                 image.recycle();
@@ -100,7 +104,7 @@ final class PatrolTrace implements AutoCloseable {
     }
 
     private static final class Ring {
-        final Detail opening = new Detail(384, 448), release = new Detail(384, 448);
+        final Detail opening = new Detail(384, 448), release = new Detail(1280, 576);
         // Splash, acquisition, then sparse samples past the first few knocks.
         static final int[] WATER_MS = {700, 1700, 1930, 2160, 2390, 3400, 6600, 9600};
         final Detail[] water = new Detail[WATER_MS.length];
@@ -145,7 +149,7 @@ final class PatrolTrace implements AutoCloseable {
             return frame;
         }
 
-        void encode(ZipOutputStream zip, boolean details) throws IOException {
+        void encode(ZipOutputStream zip, boolean details, boolean full) throws IOException {
             Bitmap image = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888);
             StringBuilder index = new StringBuilder();
             try {
@@ -162,10 +166,11 @@ final class PatrolTrace implements AutoCloseable {
                 }
                 zip.putNextEntry(new ZipEntry("frames.txt"));
                 zip.write(index.toString().getBytes(StandardCharsets.UTF_8));
-                if (details) {
-                    opening.encode(zip, "opening");
-                    release.encode(zip, "release");
-                }
+                if (details) opening.encode(zip, "opening");
+                if (full)
+                    release.encode(zip, "aim-" + release.time + ".frame.png", 0, 1280, 576);
+                else if (details)
+                    release.encode(zip, "release-" + release.time + ".png", 80 * 1280 + 448, 384, 448);
                 if (hook.time >= 0) {
                     hook.encode(zip, "hook-" + cue[2] + "-" + cue[3] + "-" + cue[4]
                             + "-" + cue[5] + "-" + cue[6]);
@@ -197,7 +202,6 @@ final class PatrolTrace implements AutoCloseable {
                 active.slow |= held - age >= 500;
             }
             if (input == NativeRun.Input.RELEASE) {
-                active.release.set(ms, pixels, 448, 80);
                 active.obscured = (flags & (CoastalCore.HIT | CoastalCore.FISH)) == CoastalCore.HIT;
                 active.slow |= ms - active.pressed >= 1250;
             }
@@ -236,7 +240,11 @@ final class PatrolTrace implements AutoCloseable {
         }
     }
 
-    void released(NativeRun task) {
+    void released(NativeRun task, int[] pixels) {
+        // Copy after touch-up, before the next observation reuses this frame.
+        long start = SystemClock.elapsedRealtimeNanos();
+        active.release.set(released, pixels, 0, 0);
+        measure(start);
         if (task.bobberAnchor(active.anchor)) {
             active.left = Math.max(0, Math.min(1280 - 160, active.anchor[0] - 80));
             active.top = Math.max(0, Math.min(576 - 160, active.anchor[1] - 80));
@@ -332,19 +340,10 @@ final class PatrolTrace implements AutoCloseable {
         try {
             Files.createDirectories(directory.toPath());
             File target = kind == null ? new File(directory, "end.zip") : oldest(kind);
-            try (var stream = new FileOutputStream(temp);
-                 var zip = new ZipOutputStream(new BufferedOutputStream(new Limited(stream)))) {
-                zip.setLevel(1);
-                ring.encode(zip, toast == null);
-                zip.putNextEntry(new ZipEntry("started.txt"));
-                zip.write(Long.toString(started).getBytes(StandardCharsets.UTF_8));
-                zip.putNextEntry(new ZipEntry("outcome.txt"));
-                zip.write(reason.getBytes(StandardCharsets.UTF_8));
-                if (toast != null) {
-                    zip.putNextEntry(new ZipEntry("toast.png"));
-                    if (!toast.compress(Bitmap.CompressFormat.PNG, 100, zip)) throw new IOException("Trace PNG");
-                }
-            }
+            // A noisy full frame must not displace the original incident.
+            if (!write(temp, ring, toast, reason, true)
+                    && (ring.release.time < 0 || !write(temp, ring, toast, reason, false)))
+                throw new IOException("Trace too large");
             Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE,
                     StandardCopyOption.REPLACE_EXISTING);
             saved++;
@@ -358,19 +357,40 @@ final class PatrolTrace implements AutoCloseable {
         }
     }
 
+    private boolean write(File file, Ring ring, Bitmap toast, String reason, boolean full) throws IOException {
+        try (var stream = new FileOutputStream(file)) {
+            var limit = new Limited(stream);
+            try (var zip = new ZipOutputStream(new BufferedOutputStream(limit))) {
+                zip.setLevel(1);
+                ring.encode(zip, toast == null, full);
+                zip.putNextEntry(new ZipEntry("started.txt"));
+                zip.write(Long.toString(started).getBytes(StandardCharsets.UTF_8));
+                zip.putNextEntry(new ZipEntry("outcome.txt"));
+                zip.write(reason.getBytes(StandardCharsets.UTF_8));
+                if (toast != null) {
+                    zip.putNextEntry(new ZipEntry("toast.png"));
+                    if (!toast.compress(Bitmap.CompressFormat.PNG, 100, zip)) throw new IOException("Trace PNG");
+                }
+            }
+            return limit.remaining >= 0;
+        }
+    }
+
     private static final class Limited extends OutputStream {
         final OutputStream stream;
         int remaining = LIMIT;
         Limited(OutputStream stream) { this.stream = stream; }
+        // Bitmap.compress consumes stream exceptions. Discard excess bytes
+        // and check after closing the ZIP, including its directory.
+        private boolean fits(int length) {
+            remaining = length > remaining ? -1 : remaining - length;
+            return remaining >= 0;
+        }
         @Override public void write(int b) throws IOException {
-            if (remaining == 0) throw new IOException("Trace too large");
-            remaining--;
-            stream.write(b);
+            if (fits(1)) stream.write(b);
         }
         @Override public void write(byte[] data, int off, int length) throws IOException {
-            if (length > remaining) throw new IOException("Trace too large");
-            remaining -= length;
-            stream.write(data, off, length);
+            if (fits(length)) stream.write(data, off, length);
         }
     }
 

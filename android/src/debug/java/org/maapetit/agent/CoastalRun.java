@@ -586,10 +586,10 @@ public final class CoastalRun extends Instrumentation {
                     stages.record(scan, observation, input, task.tracking(), begin, hudDone, joined, decision,
                             dispatch, SystemClock.elapsedRealtimeNanos());
                 }
-                if (measure && request == NativeRun.Request.AIM && input == NativeRun.Input.RELEASE) {
+                if (request == NativeRun.Request.AIM && input == NativeRun.Input.RELEASE) {
                     releasedAt = game.changedAt();
                     sampleSplash = splash;
-                    if (trace != null) trace.released(task);
+                    if (trace != null) trace.released(task, core.pixels());
                     if (contacts) {
                         report(task.searchReport());
                         if (pass != null) reportPass(task, pass);
