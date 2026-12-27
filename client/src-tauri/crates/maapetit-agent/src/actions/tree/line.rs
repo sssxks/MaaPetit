@@ -301,8 +301,62 @@ fn runs(row: &[u8], start: usize, end: usize, mut visit: impl FnMut(usize, usize
     }
 }
 
+// The Python host samples every n/40-th run *after* NumPy 1.26 argsort.
+// Multiple runs at the same y are common at junctions. A stable ordering
+// changes which x enters a sample, and can select a different road.
+fn order_runs(pts: &mut [(f64, f64)], depth: u32) {
+    if pts.len() <= 16 || depth == 0 {
+        pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        return;
+    }
+    let last = pts.len() - 1;
+    let mid = last / 2;
+    for (i, j) in [(0, mid), (0, last), (mid, last)] {
+        if pts[i].0 > pts[j].0 {
+            pts.swap(i, j);
+        }
+    }
+    let pivot = pts[mid].0;
+    pts.swap(mid, last - 1);
+    let (mut left, mut right) = (1, last - 2);
+    loop {
+        while pts[left].0 < pivot {
+            left += 1;
+        }
+        while pts[right].0 > pivot {
+            right -= 1;
+        }
+        if left >= right {
+            break;
+        }
+        pts.swap(left, right);
+        left += 1;
+        right -= 1;
+    }
+    pts.swap(left, last - 1);
+    order_runs(&mut pts[..left], depth - 1);
+    order_runs(&mut pts[left + 1..], depth - 1);
+}
+
+#[test]
+fn equal_row_sampling_order() {
+    let mut points: Vec<_> = (0..24).map(|i| ((i / 4) as f64, i as f64)).collect();
+    order_runs(&mut points, 8);
+    assert_eq!(
+        points.iter().map(|p| p.1 as usize).collect::<Vec<_>>(),
+        [0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 8, 9, 12, 13, 14, 15, 16, 17, 18, 19, 22, 20, 21, 23]
+    );
+}
 impl Leg {
     fn fit(pts: &[(f64, f64)]) -> Option<Self> {
+        let mut sorted;
+        let pts = if pts.windows(2).any(|p| p[0].0 >= p[1].0) {
+            sorted = pts.to_vec();
+            order_runs(&mut sorted, 2 * pts.len().ilog2());
+            sorted.as_slice()
+        } else {
+            pts
+        };
         let n = pts.len();
         if n < 14 {
             return None;
@@ -661,6 +715,10 @@ fn replay_line() {
         );
         assert_eq!(view.ahead as f64, want["ahead_px"].as_f64().unwrap());
         assert_eq!(view.behind as f64, want["behind_px"].as_f64().unwrap());
+        assert_eq!(
+            view.ahead_gap as f64,
+            want["ahead_gap_px"].as_f64().unwrap()
+        );
         assert_eq!(view.end, want["end_ahead"].as_bool().unwrap());
         assert_eq!(view.hidden, want["hidden_ahead"].as_bool().unwrap());
         assert_eq!(view.under, want["under_feet"].as_bool().unwrap());
