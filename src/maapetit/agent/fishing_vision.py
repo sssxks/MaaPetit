@@ -19,7 +19,16 @@ import time
 import cv2
 import numpy as np
 
-from maapetit._native import RED_HOLD_S, RED_RELEASE_S, FishingReel
+from maapetit._native import (
+    BITE_CC_THRESHOLD as BITE_CC_THRESHOLD,
+    BITE_SCALES as BITE_SCALES,
+    BITE_SEARCH_ROI as BITE_SEARCH_ROI,
+    BITE_SQ_THRESHOLD as BITE_SQ_THRESHOLD,
+    RED_HOLD_S,
+    RED_RELEASE_S,
+    FishingReel,
+    bite_windows,
+)
 from maapetit.agent import video_annotations
 from maapetit.agent.img_types import Frame
 from maapetit.agent.time_budget import timed_fn
@@ -1314,7 +1323,6 @@ def format_harvest_summary(
 
 # Normalized 1280x720 ROIs (scaled 2/3 from 1920x1080 verified coordinates, with upward/left
 # tolerance for ~21-25 px bordered-window titlebar/DPI capture offsets).
-BITE_SEARCH_ROI = (80, 40, 1120, 620)
 TOOL_TAB_ROI = (1160, 535, 110, 95)
 # Covers both bordered windowed (x~1127..1176) and fullscreen 16:9 (x~1157..1200) idle rod
 # positions without reaching the jump icon (x>=1218) or the shifted active cast rod (x~1203..1246).
@@ -1328,9 +1336,6 @@ WHEEL_CENTER_XY = (640, 360)
 WHEEL_ROD_DEFAULT_XY = (642, 206)
 RED_LINE_ROI = (80, 100, 1120, 480)
 
-BITE_SCALES = (0.72, 0.80, 0.88, 0.96, 1.00, 1.08, 1.18, 1.30)
-BITE_CC_THRESHOLD = 0.78
-BITE_SQ_THRESHOLD = 0.70
 ASSIST_DIM_ROD_BITE_CC_THRESHOLD = 0.90
 ASSIST_DIM_ROD_BITE_SQ_THRESHOLD = 0.92
 
@@ -1863,90 +1868,18 @@ class FishingVision:
             (max(8, cw // 2), max(8, ch // 2)),
             interpolation=cv2.INTER_AREA,
         )
-        hh_c, hw_c = crop_half.shape[:2]
-        sx = cw / float(hw_c)
-        sy = ch / float(hh_c)
-        hb = crop_half[:, :, 0].astype(np.int16)
-        hg = crop_half[:, :, 1].astype(np.int16)
-        hr = crop_half[:, :, 2].astype(np.int16)
-        gold_half = (
-            (hr >= 200)
-            & (hg >= 150)
-            & ((hr - hb) >= 65)
-            & ((hg - hb) >= 35)
-        ).astype(np.uint8) * 255
+        def pyramid_peaks() -> list[tuple[float, int, int]]:
+            peaks: list[tuple[float, int, int]] = []
+            for _, tpl in self._bite_templates_half:
+                if crop_half.shape[0] < tpl.shape[0] or crop_half.shape[1] < tpl.shape[1]:
+                    continue
+                scores = cv2.matchTemplate(crop_half, tpl, cv2.TM_CCOEFF_NORMED)
+                _, score, _, (x, y) = cv2.minMaxLoc(scores)
+                peaks.append((float(score), int(x), int(y)))
+            return peaks
 
-        if int(cv2.countNonZero(gold_half)) < 8:
-            return None
-
-        gold_dil = cv2.dilate(
-            gold_half,
-            cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)),
-        )
-        num_g, _, stats_g, _ = cv2.connectedComponentsWithStats(gold_dil)
-        pad = self._max_bite_dim + 12
-        boxes: list[tuple[int, int, int, int]] = []
-        for lbl in range(1, num_g):
-            gx, gy, gw, gh, _ = stats_g[lbl]
-            # Verify raw golden pixels inside component (even 0.72x bite icon has ~28+ half-res px).
-            raw_px = int(cv2.countNonZero(gold_half[gy : gy + gh, gx : gx + gw]))
-            if raw_px < 8:
-                continue
-            x0 = max(0, int(int(gx) * sx) - pad)
-            y0 = max(0, int(int(gy) * sy) - pad)
-            x1 = min(cw, int(int(gx + gw) * sx) + 1 + pad)
-            y1 = min(ch, int(int(gy + gh) * sy) + 1 + pad)
-            boxes.append((x0, y0, x1, y1))
-
-        if not boxes:
-            return None
-
-        # Merge overlapping candidate boxes to avoid redundant template matching.
-        merged: list[list[int]] = []
-        for x0, y0, x1, y1 in sorted(boxes):
-            placed = False
-            for mb in merged:
-                if x0 <= mb[2] and x1 >= mb[0] and y0 <= mb[3] and y1 >= mb[1]:
-                    mb[0] = min(mb[0], x0)
-                    mb[1] = min(mb[1], y0)
-                    mb[2] = max(mb[2], x1)
-                    mb[3] = max(mb[3], y1)
-                    placed = True
-                    break
-            if not placed:
-                merged.append([x0, y0, x1, y1])
-
-        total_area = sum((b[2] - b[0]) * (b[3] - b[1]) for b in merged)
         best: BiteHit | None = None
-        if total_area <= int(cw * ch * 0.20) and len(merged) <= 10:
-            for x0, y0, x1, y1 in merged:
-                best = self._match_bite_in_crop(crop[y0:y1, x0:x1], rx + x0, ry + y0, best)
-            return best
-
-        # 2. Coarse-to-fine 0.5x fallback when bright warm sand/glint fills >20% of ROI (or >10 boxes);
-        # directly reuses `crop_half` computed above to avoid a duplicate INTER_AREA resize.
-        peaks: list[tuple[float, int, int]] = []
-        coarse_thresh = BITE_CC_THRESHOLD - 0.16
-        for _, tpl_h in self._bite_templates_half:
-            th, tw = tpl_h.shape[:2]
-            if hh_c < th or hw_c < tw:
-                continue
-            cc_h = cv2.matchTemplate(crop_half, tpl_h, cv2.TM_CCOEFF_NORMED)
-            _, mv, _, ml = cv2.minMaxLoc(cc_h)
-            if float(mv) >= coarse_thresh:
-                peaks.append((float(mv), int(round(int(ml[0]) * sx)), int(round(int(ml[1]) * sy))))
-        peaks.sort(key=lambda item: item[0], reverse=True)
-        chosen: list[tuple[int, int]] = []
-        for _, px, py in peaks:
-            if all(abs(px - ox) > 24 or abs(py - oy) > 24 for ox, oy in chosen):
-                chosen.append((px, py))
-                if len(chosen) >= 4:
-                    break
-        for px, py in chosen:
-            x0 = max(0, px - pad)
-            y0 = max(0, py - pad)
-            x1 = min(cw, px + self._max_bite_dim + pad)
-            y1 = min(ch, py + self._max_bite_dim + pad)
+        for x0, y0, x1, y1 in bite_windows(crop_half, cw, ch, self._max_bite_dim, pyramid_peaks):
             best = self._match_bite_in_crop(crop[y0:y1, x0:x1], rx + x0, ry + y0, best)
         return best
 

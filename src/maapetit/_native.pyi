@@ -173,6 +173,19 @@ class RouteRecast:
     def expired(self, walk: float, now: float) -> bool: ...
     def observe(self, fishes: Iterable[_FishShadow], walk: float) -> _FishShadow | None: ...
 
+BITE_SEARCH_ROI: tuple[int, int, int, int]
+BITE_SCALES: tuple[float, ...]
+BITE_CC_THRESHOLD: float
+BITE_SQ_THRESHOLD: float
+
+class BiteSchedule:
+    def local(self, center: tuple[int, int]) -> tuple[int, int, int, int] | None: ...
+    def check_full(self, sampled_at: float, tried_local: bool) -> bool: ...
+
+def bite_windows(
+    half: object, width: int, height: int, icon: int, peaks: Callable[[], list[tuple[float, int, int]]]
+) -> list[tuple[int, int, int, int]]: ...
+
 class BiteWait:
     def __init__(self, timeout_s: float) -> None: ...
     @property

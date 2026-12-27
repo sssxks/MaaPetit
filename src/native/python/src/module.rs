@@ -1,7 +1,7 @@
 #[cfg(windows)]
 use super::wasapi;
 use super::{
-    audio, creature, desktop_cast, desktop_navigation, dishes, fishing, flick, flower, grid,
+    audio, bite, creature, desktop_cast, desktop_navigation, dishes, fishing, flick, flower, grid,
     harvest, inference, placement, plan, pond, recast, shadow, species, vision,
 };
 use pyo3::prelude::*;
@@ -10,6 +10,7 @@ use pyo3::prelude::*;
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("RED_HOLD_S", petit_task::PULSE_MS as f64 / 1000.)?;
     m.add("RED_RELEASE_S", petit_task::RELEASE_MS as f64 / 1000.)?;
+    bite::register(m)?;
     desktop_cast::register(m)?;
     dishes::register(m)?;
     flick::register(m)?;

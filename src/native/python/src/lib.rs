@@ -1,4 +1,5 @@
 mod audio;
+mod bite;
 mod creature;
 mod desktop_cast;
 mod desktop_navigation;
