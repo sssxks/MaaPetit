@@ -1,4 +1,4 @@
-//! Desktop invalid-cast markers. A dotted rim and its center can be
+//! Invalid-cast markers. A dotted rim and its center can be
 //! disconnected. Dilate to join the rim, then count original pixels in the
 //! entire box, including any detached center.
 use super::{Candidate, Detector, H, W, next_red, red_candidate};
@@ -71,7 +71,7 @@ fn bounds(dilated: &mut [u8], queue: &mut [u32], first: usize) -> [usize; 4] {
 }
 
 impl Detector {
-    pub(super) fn desktop_red(&mut self, out: &mut Vec<Candidate>) -> bool {
+    pub(super) fn red_candidates(&mut self, out: &mut Vec<Candidate>) -> bool {
         if self.red.iter().filter(|&&p| p).count() < 90 {
             return false;
         }
@@ -138,7 +138,7 @@ impl Detector {
         for (y, line) in self.red.as_chunks_mut::<W>().0.iter_mut().enumerate() {
             super::clear_hud(y, line);
         }
-        self.desktop_red(out);
+        self.red_candidates(out);
     }
 }
 

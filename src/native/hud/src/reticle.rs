@@ -259,12 +259,8 @@ impl Detector {
         if let Some(white) = self.white_candidate(pixels) {
             out.push(white);
         }
-        if self.desktop {
-            if self.desktop_red(&mut out) {
-                self.warm_red(pixels, &mut out);
-            }
-        } else {
-            self.red_candidates(&mut out);
+        if self.red_candidates(&mut out) && self.desktop {
+            self.warm_red(pixels, &mut out);
         }
         out
     }
@@ -516,84 +512,22 @@ impl Detector {
             State::Miss
         }
     }
-
-    fn red_candidates(&mut self, out: &mut Vec<Candidate>) {
-        // Keep the original mask for sampling while flood fill consumes red.
-        for (value, &red) in self.ring.iter_mut().zip(&self.red) {
-            *value = u8::from(red) as f32;
-        }
-        // The scaled white plane is dead once the byte response is ready.
-        let queue = &mut self.scratch;
-        let mut next = 0;
-        while let Some(offset) = next_red(&self.red[next..]) {
-            let i = next + offset;
-            next = i + 1;
-            let (mut left, mut right, mut top, mut bottom) = (i % W, i % W, i / W, i / W);
-            self.red[i] = false;
-            queue[0] = i as u32;
-            let mut size = 1;
-            let mut head = 0;
-            while head < size {
-                let p = queue[head] as usize;
-                head += 1;
-                let (x, y) = (p % W, p / W);
-                left = left.min(x);
-                right = right.max(x);
-                top = top.min(y);
-                bottom = bottom.max(y);
-                for row in y.saturating_sub(4)..=(y + 4).min(H - 1) {
-                    for col in x.saturating_sub(4)..=(x + 4).min(W - 1) {
-                        let p = row * W + col;
-                        if self.red[p] {
-                            self.red[p] = false;
-                            queue[size] = p as u32;
-                            size += 1;
-                        }
-                    }
-                }
-            }
-            let w = (right - left + 9) as f64;
-            let h = (bottom - top + 9) as f64;
-            if !(90..=2200).contains(&size)
-                || !(42.0..=130.0).contains(&w)
-                || !(32.0..=115.0).contains(&h)
-                || w < 0.85 * h
-                || w > 1.68 * h
-                || (size as f64) < 0.032 * w * h
-                || size as f64 > 0.34 * w * h
-            {
-                continue;
-            }
-            let x = left as f64 - 4.0 + w * 0.5;
-            let y = top as f64 - 4.0 + h * 0.5;
-            if let Some(candidate) =
-                red_candidate(|i| self.ring[i] != 0., &self.directions, x, y, w, h)
-            {
-                out.push(candidate);
-            }
-        }
-    }
 }
 
 // Flood fill clears neighbors, so resume on the live mask after each component.
 fn next_red<T: Copy + Default + Eq>(red: &[T]) -> Option<usize> {
-    #[cfg(target_arch = "x86_64")]
-    {
-        let (blocks, tail) = red.as_chunks::<64>();
-        for (i, block) in blocks.iter().enumerate() {
-            if block != &[T::default(); 64] {
-                return block
-                    .iter()
-                    .position(|&v| v != T::default())
-                    .map(|x| i * 64 + x);
-            }
+    let (blocks, tail) = red.as_chunks::<64>();
+    for (i, block) in blocks.iter().enumerate() {
+        if block != &[T::default(); 64] {
+            return block
+                .iter()
+                .position(|&v| v != T::default())
+                .map(|x| i * 64 + x);
         }
-        tail.iter()
-            .position(|&v| v != T::default())
-            .map(|x| blocks.len() * 64 + x)
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    red.iter().position(|&v| v != T::default())
+    tail.iter()
+        .position(|&v| v != T::default())
+        .map(|x| blocks.len() * 64 + x)
 }
 
 fn red_candidate(
@@ -664,6 +598,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn mobile_accepts_a_dashed_invalid_cast_ring_only_with_its_center() {
+        let mut detector = Detector::new(&[0; 1080], &[0; 1080]).unwrap();
+        let mut frame = vec![0; W * H * 4];
+        // The center and the individual dashes don't touch, even on a
+        // sharp frame. Dilation must join the rim without filling the gap.
+        for i in 0..20 {
+            let angle = 2. * PI * i as f64 / 20.;
+            let x = 731 + (34. * angle.cos()).round() as i32;
+            let y = 304 + (23. * angle.sin()).round() as i32;
+            for row in y - 2..=y + 2 {
+                for col in x - 2..=x + 2 {
+                    frame[(row as usize * W + col as usize) * 4 + 2] = 255;
+                }
+            }
+        }
+        assert!(detector.candidates(&frame).is_empty());
+        for y in 302..=306 {
+            for x in 727..=735 {
+                frame[(y * W + x) * 4 + 2] = 255;
+            }
+        }
+        let rings = detector.candidates(&frame);
+        assert_eq!(rings.len(), 1);
+        assert_eq!(rings[0].state, State::Red);
+        assert!(rings[0].cx.abs_diff(731) <= 1 && rings[0].cy.abs_diff(304) <= 1);
     }
 
     #[test]
