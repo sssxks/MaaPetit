@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Literal, cast
 
 import numpy as np
 
-from maapetit._native import ReticleControl
+from maapetit._native import ReticleControl, ShadowSensitivity
 from maapetit.agent.adaptive_flick import AdaptiveProfile
 from maapetit.agent.img_types import Frame
 from maapetit.agent.pond_patrol import PondPatrol
@@ -20,7 +20,7 @@ from maapetit.agent.cast_aim_calibration import CAST_AIM_GAIN_MAX, AimGainCache,
 from maapetit.agent.cast_aim_prediction import MovingSpeedRange, MovingSpeedStore, SpeedBand
 from maapetit.agent.flick_calibration import FlickCalibration, FlickModel, FlickTrial, PondMotion
 
-from .models import FishShadow, ADAPTIVE_FISH_BRANCHES, AimResult
+from .models import ADAPTIVE_FISH_BRANCHES, AimResult
 from .cast_settings import (
     CAST_AIM_GUARDED_GAIN_TOLERANCE,
     CAST_AIM_GUARDED_MIN_SAMPLES,
@@ -50,14 +50,6 @@ class _ReticleGain:
 
     x: float
     y: float
-
-
-@dataclass(frozen=True)
-class _VerifyRejectStreak:
-    """Consecutive multi-angle verification rejections attributed to a single branch."""
-
-    source: str
-    count: int
 
 
 @dataclass
@@ -128,7 +120,7 @@ class _IndependentGainHistory:
         return round(current + max(-limit, min(limit, delta)), 4)
 
 
-class CoastalAdaptiveTracker:
+class CoastalAdaptiveTracker(ShadowSensitivity):
     """Session-scoped online adaptation complementing static coastal optical rules.
 
     Two strictly bounded closed-loop mechanisms:
@@ -153,20 +145,10 @@ class CoastalAdaptiveTracker:
     """
 
     MIN_CONFIRM_FRAMES = 3
-    MIN_SCALE = 0.78
-    GOLD_MIN_SCALE = 0.85
-    MAX_SCALE = 1.35
 
     def __init__(self, *, global_scale: float = 1.0) -> None:
         self._ocean = _OceanEmaState()
-        self._global_scale: float = float(max(self.MIN_SCALE, min(self.MAX_SCALE, global_scale)))
-        self._branch_bias: dict[str, float] = {b: 1.0 for b in ADAPTIVE_FISH_BRANCHES}
-        self._hit_count: int = 0
-        self._false_positive_count: int = 0
         self.px_per_deg: float | None = None
-        self._verify_reject: _VerifyRejectStreak | None = None
-        self._last_activity_at: float | None = None
-        self._last_relax_at: float | None = None
         self._calib_baseline: _CalibBaseline | None = None
         self._reticle_gain: _ReticleGain | None = None
         self._reticle_samples: tuple[int, int] = (0, 0)
@@ -827,24 +809,8 @@ class CoastalAdaptiveTracker:
         return self._ocean.last_ocean_mode
 
     @property
-    def global_scale(self) -> float:
-        return self._global_scale
-
-    @property
     def branch_bias(self) -> Mapping[str, float]:
-        return MappingProxyType(self._branch_bias)
-
-    @property
-    def hit_count(self) -> int:
-        return self._hit_count
-
-    @property
-    def false_positive_count(self) -> int:
-        return self._false_positive_count
-
-    @property
-    def verify_reject_streak(self) -> int:
-        return self._verify_reject.count if self._verify_reject is not None else 0
+        return MappingProxyType(dict.fromkeys(ADAPTIVE_FISH_BRANCHES, 1.0) | self._biases())
 
     @property
     def reticle_gain(self) -> tuple[float, float] | None:
@@ -894,9 +860,7 @@ class CoastalAdaptiveTracker:
             self._calib_baseline = _CalibBaseline(v=ocean.ema_v, rb=ocean.ema_rb)
             return
         if abs(ocean.ema_v - baseline.v) >= 18.0 or abs(ocean.ema_rb - baseline.rb) >= 24.0:
-            self._global_scale = round(1.0 + 0.5 * (self._global_scale - 1.0), 4)
-            for name in list(self._branch_bias):
-                self._branch_bias[name] = round(1.0 + 0.5 * (self._branch_bias[name] - 1.0), 4)
+            self._lighting_changed()
             self._calib_baseline = _CalibBaseline(v=ocean.ema_v, rb=ocean.ema_rb)
 
     def observe_static_ocean(
@@ -991,132 +955,13 @@ class CoastalAdaptiveTracker:
             ocean.confirmed_frames = 0
             ocean.fallback_streak = 0
 
-    def branch_scale(self, branch: str) -> float:
-        """Return effective contrast threshold multiplier for `branch`."""
-        raw = self._global_scale * self._branch_bias.get(branch, 1.0)
-        lo = self.GOLD_MIN_SCALE if branch == "gold" else self.MIN_SCALE
-        return float(max(lo, min(self.MAX_SCALE, raw)))
-
-    def record_patrol_tick(
-        self,
-        now: float,
-        *,
-        ocean_ratio: float,
-        had_candidates: bool,
-    ) -> str | None:
-        """Gently relax contrast thresholds after prolonged zero-fish patrol over open ocean."""
-        if self._last_activity_at is None:
-            self._last_activity_at = now
-        if had_candidates or ocean_ratio < 0.06:
-            self._last_activity_at = now
-            self._last_relax_at = None
-            return None
-        elapsed = now - self._last_activity_at
-        if elapsed < 22.0:
-            return None
-        if self._last_relax_at is not None and (now - self._last_relax_at) < 14.0:
-            return None
-        self._last_relax_at = now
-        prev = self._global_scale
-        changed = False
-        if self._global_scale > self.MIN_SCALE + 1e-6:
-            self._global_scale = max(self.MIN_SCALE, round(self._global_scale - 0.06, 4))
-            changed = True
-        for name, bias in list(self._branch_bias.items()):
-            if bias > 1.0 + 1e-6:
-                self._branch_bias[name] = max(1.0, round(bias - 0.03, 4))
-                changed = True
-        if changed:
-            return (
-                f"连续巡逻 {int(elapsed)}s 暂未发现鱼影（海面占比 {ocean_ratio * 100:.0f}%），"
-                f"在线自适应微调识鱼灵敏度系数（{prev:.2f} -> {self._global_scale:.2f}）。"
-            )
-        return None
-
-    def record_verify_result(
-        self,
-        *,
-        verified: bool,
-        candidate: FishShadow,
-        now: float,
-    ) -> str | None:
-        """Slightly tighten a branch if multi-angle verification rejects 3 candidates in a row."""
-        if verified:
-            self._verify_reject = None
-            self._last_activity_at = now
-            return None
-        src = candidate.source
-        streak = self._verify_reject
-        next_count = streak.count + 1 if streak is not None and streak.source == src else 1
-        if next_count < 3:
-            self._verify_reject = _VerifyRejectStreak(source=src, count=next_count)
-            return None
-        self._verify_reject = None
-        prev = self.branch_scale(src)
-        cur_bias = self._branch_bias.get(src, 1.0)
-        self._branch_bias[src] = min(1.30, round(cur_bias + 0.04, 4))
-        after = self.branch_scale(src)
-        if abs(after - prev) >= 0.01:
-            return (
-                f"连续 3 次换视角二次确认未命中（疑似水面反光），"
-                f"温和收紧 {src} 分支阈值系数（{prev:.2f} -> {after:.2f}）。"
-            )
-        return None
-
-    def record_aim_outcome(
-        self,
-        aim_res: AimResult,
-        *,
-        candidate: FishShadow | None = None,
-        now: float,
-    ) -> str | None:
-        """Update per-branch sensitivity from ground-truth reticle `hit_cast` / `on_target_miss`."""
-        notes: list[str] = []
-        for r_src in aim_res.rejected_sources:
-            self._false_positive_count += 1
-            prev_r = self.branch_scale(r_src)
-            self._branch_bias[r_src] = min(self.MAX_SCALE, round(self._branch_bias.get(r_src, 1.0) + 0.08, 4))
-            after_r = self.branch_scale(r_src)
-            if abs(after_r - prev_r) >= 0.01:
-                notes.append(f"{r_src}({prev_r:.2f}->{after_r:.2f})")
-
-        src = aim_res.target_source or (candidate.source if candidate is not None else "primary")
-        if aim_res.status == "hit_cast":
-            self._hit_count += 1
-            self._verify_reject = None
-            self._last_activity_at = now
-            self._last_relax_at = None
-            cur_bias = self._branch_bias.get(src, 1.0)
-            if cur_bias > 1.0:
-                self._branch_bias[src] = max(1.0, round(cur_bias - 0.04, 4))
-            if self._global_scale > 1.0:
-                self._global_scale = max(1.0, round(self._global_scale - 0.04, 4))
-            if notes:
-                return f"瞄准过程中剔除误检分支并自动收紧：{', '.join(notes)}。"
-            return None
-
-        if aim_res.status == "cancelled" and aim_res.cancel_reason == "on_target_miss":
-            self._false_positive_count += 1
-            prev = self.branch_scale(src)
-            cur_bias = self._branch_bias.get(src, 1.0)
-            self._branch_bias[src] = min(self.MAX_SCALE, round(cur_bias + 0.09, 4))
-            if self._global_scale < 1.0:
-                self._global_scale = min(1.0, round(self._global_scale + 0.05, 4))
-            after = self.branch_scale(src)
-            if abs(after - prev) >= 0.01:
-                return (
-                    f"浮标覆盖目标但未亮实心环（确认非真鱼），"
-                    f"在线收紧 {src} 分支阈值系数（{prev:.2f} -> {after:.2f}）。"
-                )
-        return None
-
     def diagnostic_tag(self) -> str:
         """Compact diagnostic suffix for patrol logs when online adaptation is active."""
         parts: list[str] = []
         if self._ocean.last_ocean_mode == "ema_tracked":
             parts.append(f"EMA海面追踪中(V≈{self._ocean.ema_v:.0f})")
-        if abs(self._global_scale - 1.0) >= 0.01:
-            parts.append(f"灵敏度系数 {self._global_scale:.2f}")
-        if self._hit_count > 0 or self._false_positive_count > 0:
-            parts.append(f"闭环命中/误检 {self._hit_count}/{self._false_positive_count}")
+        if abs(self.global_scale - 1.0) >= 0.01:
+            parts.append(f"灵敏度系数 {self.global_scale:.2f}")
+        if self.hit_count > 0 or self.false_positive_count > 0:
+            parts.append(f"闭环命中/误检 {self.hit_count}/{self.false_positive_count}")
         return "，".join(parts)

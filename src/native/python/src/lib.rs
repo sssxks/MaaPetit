@@ -12,6 +12,7 @@ mod placement;
 mod plan;
 mod pond;
 mod recast;
+mod shadow;
 mod species;
 mod vision;
 #[cfg(windows)]
@@ -93,6 +94,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<inference::CompiledModel>()?;
     m.add_class::<fishing::BiteWait>()?;
     m.add_class::<fishing::FishingReel>()?;
+    m.add_class::<shadow::ShadowSensitivity>()?;
     m.add_class::<fishing::TargetLock>()?;
     m.add_function(wrap_pyfunction!(select_flower, m)?)?;
     desktop_navigation::register(m)?;

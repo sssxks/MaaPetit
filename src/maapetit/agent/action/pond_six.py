@@ -1342,6 +1342,9 @@ class ReleaseMotion(PondMotion):
 class PoolTracker(lake.CoastalAdaptiveTracker):
     """One native flick learner per pool number; the A/B views are symmetric."""
 
+    def __new__(cls, number, event):
+        return super().__new__(cls)
+
     def __init__(self, number, event):
         super().__init__()
         self.number = number

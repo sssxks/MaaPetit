@@ -173,7 +173,6 @@ from .coastal.contour_planner import (
 from .coastal.adaptive_tracker import (
     _CalibBaseline as _CalibBaseline,
     _ReticleGain as _ReticleGain,
-    _VerifyRejectStreak as _VerifyRejectStreak,
     _OceanEmaState as _OceanEmaState,
     _IndependentGainTrial as _IndependentGainTrial,
     _IndependentGainHistory as _IndependentGainHistory,
