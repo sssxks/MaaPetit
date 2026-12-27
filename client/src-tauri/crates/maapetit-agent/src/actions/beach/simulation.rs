@@ -55,6 +55,7 @@ impl Screen for Frame {
 }
 struct Replay {
     coast: bool,
+    chase: Option<(Detection, bool)>,
     frame: Rc<Frame>,
     after: Option<Rc<Frame>>,
     clock: f64,
@@ -65,6 +66,9 @@ struct Replay {
 impl Host for Replay {
     type Image = Frame;
     fn detections(&self, f: &Frame) -> Option<Vec<Detection>> {
+        if let Some((t, visible)) = self.chase {
+            return Some(visible.then_some(t).into_iter().collect());
+        }
         self.after.as_ref().map(|_| {
             if !f.1.is_empty() {
                 vec![]
@@ -104,6 +108,9 @@ impl Host for Replay {
     fn capture(&mut self, _: &Cv) -> Result<Rc<Frame>> {
         self.events.push(json!(["capture"]));
         self.remaining = self.remaining.checked_sub(1).ok_or(Stop::Stopped)?;
+        if self.chase.is_some() {
+            return Ok(Rc::new(Frame(self.frame.0.clone(), "")));
+        }
         Ok(self.frame.clone())
     }
     fn turn(&mut self, x: i32, y: i32) -> Result {
@@ -156,13 +163,27 @@ fn replay_events() {
         .unwrap()
         .commit();
     let rows: Vec<(String, String, Vec<Value>, u32, u32, u32)> =
-        serde_json::from_slice(&fs::read(dir.join("events.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(dir.join("extended.json")).unwrap()).unwrap();
     let read = |s: &str| Rc::new(Frame(fs::read(dir.join(s)).unwrap(), ""));
     let blank = read("blank.frame");
     let yellow = read("yellow.frame");
     let mut errors = 0;
     for (name, code, events, attempts, frames, catches) in rows {
         let coast = name.starts_with("coast");
+        let chase = name
+            .strip_prefix("move")
+            .or_else(|| name.strip_prefix("lost"))
+            .map(|kind| {
+                (
+                    Detection {
+                        id: kind.parse().unwrap(),
+                        rect: [685., 210., 735., 250.],
+                        score: 0.93,
+                        warning: None,
+                    },
+                    name.starts_with("move"),
+                )
+            });
         let full = matches!(name.as_str(), "success" | "interrupt");
         let meal = matches!(
             name.as_str(),
@@ -170,7 +191,10 @@ fn replay_events() {
         );
         let io = Replay {
             coast,
-            frame: if coast {
+            chase,
+            frame: if chase.is_some() {
+                read("8.bgr")
+            } else if coast {
                 read(&format!("{name}.frame"))
             } else if full {
                 read("equipped.frame")
@@ -195,7 +219,9 @@ fn replay_events() {
             clock: 0.,
             events: vec![],
             cancel: if name == "cancel" { 5 } else { usize::MAX },
-            remaining: if coast && code == "stopped" {
+            remaining: if chase.is_some() {
+                6
+            } else if coast && code == "stopped" {
                 20
             } else if name == "interrupt" {
                 2
@@ -213,36 +239,40 @@ fn replay_events() {
             &crate::test_support::resources(),
         )
         .unwrap();
-        let result = match name.as_str() {
-            _ if meal => r.status(&r.io.frame.clone(), false, false),
-            _ if full || coast => r.execute(),
-            "survey" | "wide" => r.survey(1, None).map(drop),
-            "guard" | "cancel" => r
-                .guarded(
-                    Walk {
-                        forward: -1,
-                        side: 0,
+        let result = if let Some((target, _)) = chase {
+            r.pursue(target, r.io.frame.clone(), None, false, true, true)
+        } else {
+            match name.as_str() {
+                _ if meal => r.status(&r.io.frame.clone(), false, false),
+                _ if full || coast => r.execute(),
+                "survey" | "wide" => r.survey(1, None).map(drop),
+                "guard" | "cancel" => r
+                    .guarded(
+                        Walk {
+                            forward: -1,
+                            side: 0,
+                        },
+                        0.28,
+                        false,
+                    )
+                    .map(drop),
+                "equip" => r.equip(),
+                "ring" => r.sweep(5400, 1.6, false, None).map(drop),
+                "contour" => r.contour(),
+                _ => r.pursue(
+                    Detection {
+                        id: name.parse().unwrap(),
+                        rect: [615., 400., 665., 440.],
+                        score: 0.93,
+                        warning: None,
                     },
-                    0.28,
+                    yellow.clone(),
+                    None,
                     false,
-                )
-                .map(drop),
-            "equip" => r.equip(),
-            "ring" => r.sweep(5400, 1.6, false, None).map(drop),
-            "contour" => r.contour(),
-            _ => r.pursue(
-                Detection {
-                    id: name.parse().unwrap(),
-                    rect: [615., 400., 665., 440.],
-                    score: 0.93,
-                    warning: None,
-                },
-                yellow.clone(),
-                None,
-                false,
-                true,
-                true,
-            ),
+                    true,
+                    true,
+                ),
+            }
         };
         let actual = match result {
             Ok(()) => "ok",

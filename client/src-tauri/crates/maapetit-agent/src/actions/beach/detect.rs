@@ -81,6 +81,10 @@ impl<H: Host> Run<H> {
     // Only the immutable pixel slice crosses the thread boundary. The foreground
     // controller and the frame owner remain on this thread until the worker joins.
     fn watching(&mut self, f: &Image<H>, min: f64, until: f64) -> Result<Vec<Detection>> {
+        #[cfg(test)]
+        if let Some(hits) = self.io.detections(f) {
+            return Ok(hits);
+        }
         let detector = self.detector.clone();
         let pixels = f.pixels();
         std::thread::scope(|scope| {
