@@ -9,7 +9,7 @@ use super::{
     Detection, Point,
 };
 
-fn crop(p: &[u8], l: i32, t: i32, w: i32, h: i32) -> Vec<u8> {
+pub(super) fn crop(p: &[u8], l: i32, t: i32, w: i32, h: i32) -> Vec<u8> {
     let mut out = Vec::with_capacity((3 * w * h) as usize);
     for j in t..t + h {
         out.extend_from_slice(&p[((1280 * j + l) * 3) as usize..][..(3 * w) as usize]);

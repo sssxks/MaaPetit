@@ -163,6 +163,28 @@ fn replay_shore() {
     for (i, (expected, _checks)) in rows.iter().enumerate() {
         let read = |suffix: &str| fs::read(dir.join(format!("{i}.{suffix}"))).unwrap();
         let (f, o, p) = (read("bgr"), read("ocean"), read("pier"));
+        let m = read("mask");
+        let view = super::horizon::View {
+            cv: &cv,
+            frame: &f,
+            ocean: &o,
+            pier: &p,
+            ground: &m,
+        };
+        assert_eq!(
+            [
+                super::horizon::sand(&m),
+                view.level(),
+                view.from_sand(),
+                view.exit(1),
+                view.distant(),
+                view.sunset(),
+                super::horizon::safe(&m, false),
+                super::horizon::safe(&m, true)
+            ],
+            *_checks,
+            "shore {i}"
+        );
         let t = Instant::now();
         let water = shore::surf(&cv, &f, &o, &p).unwrap();
         surf += t.elapsed().as_secs_f64();

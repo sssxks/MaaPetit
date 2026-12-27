@@ -29,6 +29,7 @@ mod detect;
 mod equip;
 mod frame;
 mod guard;
+mod horizon;
 mod lane;
 mod motion;
 mod options;

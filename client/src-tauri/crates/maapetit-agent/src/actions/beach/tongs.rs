@@ -9,7 +9,7 @@ use petit_hud::bgr_to_hsv;
 use std::path::Path;
 
 type Roi = [usize; 4];
-fn hsv(bgr: &[u8], x: usize, y: usize) -> [u8; 3] {
+pub(super) fn hsv(bgr: &[u8], x: usize, y: usize) -> [u8; 3] {
     let i = (1280 * y + x) * 3;
     bgr_to_hsv([bgr[i], bgr[i + 1], bgr[i + 2]])
 }
