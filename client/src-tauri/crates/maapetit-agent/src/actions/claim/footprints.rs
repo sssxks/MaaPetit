@@ -1,3 +1,8 @@
+#[cfg(windows)]
+mod fishing;
+#[cfg(windows)]
+pub(in crate::actions) use fishing::{check, Visit};
+
 use super::{
     changed, colors, finish, markers::badges, open_phone, Command, Page, Point, Result, Roi,
     Screen, Ui, APPS,
@@ -25,15 +30,27 @@ pub(super) fn orbit_target((x, y): Point) -> Point {
 
 pub(super) fn claim(ui: &impl Ui) -> Result {
     open(ui)?;
+    collect(ui)?;
+    finish(ui)
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(in crate::actions) struct Collected {
+    pub permanent: u32,
+    pub daily: u32,
+}
+
+fn collect(ui: &impl Ui) -> Result<Collected> {
     let frame = ui.capture()?;
     if frame.contains([20, 175, 920, 115], &["每日足迹行为", "今日已走过星球"])? {
         if let Some(tab) = frame.find(TABS, &["常驻", "常設", "恒常"])? {
             ui.click(tab, 700)?;
         }
     }
-    permanent(ui)?;
-    daily(ui)?;
-    finish(ui)
+    Ok(Collected {
+        permanent: permanent(ui)?,
+        daily: daily(ui)?,
+    })
 }
 
 fn open(ui: &impl Ui) -> Result {
@@ -76,7 +93,8 @@ fn jump(frame: &impl Screen, roi: Roi) -> bool {
         == 220
 }
 
-fn permanent(ui: &impl Ui) -> Result {
+fn permanent(ui: &impl Ui) -> Result<u32> {
+    let mut count = 0;
     let mut tried = Vec::<Point>::new();
     let mut jumps = 0;
     let mut scrolls = 0;
@@ -90,6 +108,7 @@ fn permanent(ui: &impl Ui) -> Result {
         if let Some(reward) = page.find(CARDS, CARD_LABELS)? {
             ui.click(reward, 750)?;
             BOOK.dismiss(ui)?;
+            count += 1;
             tried.clear();
         } else {
             let up = jump(&page, [1135, 145, 115, 105]);
@@ -111,7 +130,7 @@ fn permanent(ui: &impl Ui) -> Result {
             }
             let mut side = badges(&page, [40, 68, 105, 632], 0.78);
             if side.is_empty() && !up && !down {
-                return Ok(());
+                return Ok(count);
             }
             if scrolls < 5 && (!scrolled || moved) {
                 ui.perform(Command::Swipe((640, 540), (640, 240)), 500)?;
@@ -126,7 +145,7 @@ fn permanent(ui: &impl Ui) -> Result {
                     .iter()
                     .all(|&(a, b)| (a - x).abs() > 16 || (b - y).abs() > 16)
             }) else {
-                return Ok(());
+                return Ok(count);
             };
             tried.push((x, y));
             ui.click(((x - 32).max(30), (y + 20).min(690)), 750)?;
@@ -139,10 +158,11 @@ fn permanent(ui: &impl Ui) -> Result {
     Err("足迹卡片未能处理完，请检查画面")
 }
 
-fn daily(ui: &impl Ui) -> Result {
+fn daily(ui: &impl Ui) -> Result<u32> {
+    let mut count = 0;
     let page = ui.capture()?;
     let Some(tab) = page.find(TABS, &["每日", "デイリー", "毎日"])? else {
-        return Ok(());
+        return Ok(count);
     };
     if !page.contains([20, 175, 920, 115], &["每日足迹行为", "今日已走过星球"])? {
         ui.click(tab, 750)?;
@@ -164,6 +184,7 @@ fn daily(ui: &impl Ui) -> Result {
                 BOOK.dismiss(ui)?;
                 let after = ui.capture()?;
                 if changed(&frame, &after, DAILY_REWARD) {
+                    count += 1;
                     stalled = 0;
                 } else {
                     stalled += 1;
@@ -182,7 +203,7 @@ fn daily(ui: &impl Ui) -> Result {
             {
                 quiet += 1;
                 if quiet >= 2 {
-                    return Ok(());
+                    return Ok(count);
                 }
             } else {
                 quiet = 0;
@@ -194,5 +215,5 @@ fn daily(ui: &impl Ui) -> Result {
             break;
         }
     }
-    Ok(())
+    Ok(count)
 }

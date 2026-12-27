@@ -277,6 +277,16 @@ fn footprints_visits_permanent_before_daily_orbit() {
     );
     super::footprints::claim(&replay).unwrap();
     replay.complete();
+    #[cfg(windows)]
+    {
+        let second = Replay::new(&replay.steps, HUD);
+        let result = super::check_footprints(&second, &HUD, true).unwrap();
+        let super::FootprintVisit::Returned(counts) = result else {
+            panic!("missed daily check")
+        };
+        assert_eq!((counts.permanent, counts.daily), (2, 1));
+        second.complete();
+    }
 }
 
 #[test]
@@ -421,5 +431,49 @@ fn wrong_portrait_does_not_start_tracking() {
         HUD,
     );
     assert!(super::bazaar::claim(&replay).is_err());
+    replay.complete();
+}
+
+#[cfg(windows)]
+#[test]
+fn require_the_footprint_label_under_the_gift_and_a_positive_close_target() {
+    use super::{check_footprints, FootprintVisit};
+    static GIFT: LazyLock<Vec<u8>> = LazyLock::new(|| gifts(&[((1000, 6), 20)]));
+    let other = Snapshot(&[("活动中心足迹", 990, 55)], Some(&GIFT));
+    let reward = Snapshot(&[("络米足迹", 990, 55)], Some(&GIFT));
+    let book = Snapshot::text(&[("足迹手册", 95, 40)]);
+    let unknown = Snapshot::text(&[]);
+    let replay = Replay::new(
+        &[
+            (reward, Key(b'L')),
+            (book, Key(27)),
+            (book, Wait),
+            (unknown, Wait),
+            (book, Wait),
+            (book, Click((1222, 40))),
+        ],
+        HUD,
+    );
+    for missing in [HUD, other] {
+        assert_eq!(
+            check_footprints(&replay, &missing, false),
+            Ok(FootprintVisit::NoBadge)
+        );
+    }
+    assert!(matches!(
+        check_footprints(&replay, &reward, false),
+        Ok(FootprintVisit::Returned(_))
+    ));
+    replay.complete();
+}
+
+#[cfg(windows)]
+#[test]
+fn missing_book_never_sends_escape_or_confirms_an_unknown_screen() {
+    let blank = Snapshot::text(&[]);
+    let mut steps = vec![(HUD, Key(b'L'))];
+    steps.extend([(blank, Wait); 17]);
+    let replay = Replay::new(&steps, blank);
+    assert!(super::check_footprints(&replay, &HUD, true).is_err());
     replay.complete();
 }

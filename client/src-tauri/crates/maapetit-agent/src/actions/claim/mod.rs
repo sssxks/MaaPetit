@@ -4,6 +4,8 @@ mod encyclopedia;
 mod events;
 mod footprints;
 #[cfg(windows)]
+pub(super) use footprints::{check as check_footprints, Visit as FootprintVisit};
+#[cfg(windows)]
 pub(super) mod local_ocr;
 mod mail;
 mod markers;
