@@ -35,6 +35,7 @@ mod horizon;
 mod landmarks;
 mod lane;
 mod motion;
+mod oblique;
 mod options;
 mod orbit;
 mod overlay;
