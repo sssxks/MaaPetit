@@ -2,6 +2,7 @@
 use super::{Operation, Plan};
 use crate::{
     Model,
+    model::Calibration,
     op::{Binary, Conv, Op, Quant},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -19,6 +20,12 @@ fn scales(model: &Model) -> Result<Vec<Option<Quant>>> {
             );
             Ok(())
         };
+        if let Some(&unit) = model.calibration.get(id) {
+            match unit {
+                Calibration::Implicit => {}
+                Calibration::Output(q) | Calibration::Silu { output: q, .. } => require(id, q)?,
+            }
+        }
         match step.op {
             Op::QuantAdd([x, y, z]) => {
                 require(step.inputs[0], x)?;
@@ -128,16 +135,32 @@ impl Plan {
         output
     }
 
-    pub(super) fn from_int8(model: Model) -> Result<Self> {
+    pub(super) fn from_int8(model: &Model) -> Result<Self> {
         ensure!(
             model.input_shape() == model.output_shape(),
             "expected same-size image logits"
         );
-        let known = scales(&model)?;
+        let (mut plan, ids) = Self::lower(model, |_| true)?;
+        let perm = plan.permutation([0, 3, 1, 2]);
+        plan.emit(
+            37,
+            vec![*ids.last().context("empty graph")?, perm],
+            model.output_shape(),
+        );
+        Ok(plan)
+    }
+
+    pub(super) fn lower(
+        model: &Model,
+        enabled: impl Fn(usize) -> bool,
+    ) -> Result<(Self, Vec<u32>)> {
+        let known = scales(model)?;
         let mut plan = Plan::default();
-        let mut ids = Vec::<u32>::new();
-        let output = model.output_shape().to_vec();
-        for (index, (step, shape)) in model.steps.into_iter().zip(model.shapes).enumerate() {
+        let mut ids = vec![0u32; model.steps()];
+        for (index, (step, shape)) in model.steps.iter().zip(&model.shapes).enumerate() {
+            if !enabled(index) {
+                continue;
+            }
             let mut args = step.inputs.iter().map(|&i| ids[i]).collect::<Vec<_>>();
             let dims = &shape.dims;
             let to_nhwc = || -> Result<[usize; 4]> {
@@ -146,7 +169,7 @@ impl Plan {
                 };
                 Ok([n, h, w, c])
             };
-            let id = match step.op {
+            let id = match &step.op {
                 Op::Input(_) => {
                     let input = plan.tensor(dims, &[]);
                     let perm = plan.permutation([0, 2, 3, 1]);
@@ -155,7 +178,7 @@ impl Plan {
                 Op::Constant { data, .. } => {
                     let shape = to_nhwc()?;
                     ensure!(shape[1..3] == [1, 1]);
-                    plan.tensor(&shape, &data)
+                    plan.tensor(&shape, data)
                 }
                 Op::Binary(op) => {
                     let code = match op {
@@ -166,11 +189,11 @@ impl Plan {
                     args.push(plan.int(0));
                     plan.emit(code, args, &to_nhwc()?)
                 }
-                Op::Quantize(q) => plan.quantized(72, args, &to_nhwc()?, q),
-                Op::Transpose(perm) if perm == [0, 2, 3, 1] || perm == [0, 3, 1, 2] => {
+                Op::Quantize(q) => plan.quantized(72, args, &to_nhwc()?, *q),
+                Op::Transpose(perm) if matches!(perm.as_slice(), [0, 2, 3, 1] | [0, 3, 1, 2]) => {
                     // The input is already NHWC. Delay the final NCHW conversion
                     // until after the floating point resize.
-                    let expected = if perm == [0, 2, 3, 1] {
+                    let expected = if perm.as_slice() == [0, 2, 3, 1] {
                         dims.as_slice().try_into()?
                     } else {
                         to_nhwc()?
@@ -183,9 +206,13 @@ impl Plan {
                     args[0]
                 }
                 Op::Conv(c) => {
-                    ensure!(c.activation.is_empty(), "unsupported fused lookup");
-                    let (weights, bias) = unpack(&c)?;
-                    plan.convolution(
+                    let linear = match model.calibration.get(index) {
+                        Some(Calibration::Silu { linear, .. }) => Some(*linear),
+                        _ if c.activation.is_empty() => known[index],
+                        _ => bail!("unsupported fused lookup"),
+                    };
+                    let (weights, bias) = unpack(c)?;
+                    let v = plan.convolution(
                         args[0],
                         dims,
                         Filter {
@@ -198,8 +225,29 @@ impl Plan {
                             input_zero: c.pad_value,
                             zero: c.zero,
                         },
-                        known[index],
-                    )?
+                        linear,
+                    )?;
+                    if c.activation.is_empty() {
+                        v
+                    } else {
+                        // NNAPI has no SiLU. LOGISTIC requires this exact output scale.
+                        let gate = plan.quantized(
+                            14,
+                            vec![v],
+                            dims,
+                            Quant {
+                                scale: 1. / 256.,
+                                zero: 0,
+                            },
+                        );
+                        let none = plan.int(0);
+                        plan.quantized(
+                            18,
+                            vec![v, gate, none],
+                            dims,
+                            known[index].context("missing SiLU scale")?,
+                        )
+                    }
                 }
                 Op::Depthwise(c) => plan.convolution(
                     args[0],
@@ -208,8 +256,8 @@ impl Plan {
                         dims: [1, 3, 3, c.bias.len()],
                         depthwise: true,
                         stride: c.stride,
-                        weights: c.weights,
-                        bias: c.bias,
+                        weights: c.weights.clone(),
+                        bias: c.bias.clone(),
                         multipliers: &c.scale,
                         input_zero: c.input_zero,
                         zero: c.zero,
@@ -218,7 +266,37 @@ impl Plan {
                 )?,
                 Op::QuantAdd([_, _, q]) => {
                     args.push(plan.int(0));
-                    plan.quantized(0, args, dims, q)
+                    plan.quantized(0, args, dims, *q)
+                }
+                Op::Concat { axis: 3, .. } if dims.len() == 4 => {
+                    args.push(plan.int(3));
+                    plan.quantized(2, args, dims, known[index].context("missing concat scale")?)
+                }
+                Op::Slice { start, .. } if dims.len() == 4 => {
+                    let q = plan.input_unit(args[0])?;
+                    for v in [start, dims] {
+                        args.push(plan.permutation(std::array::from_fn(|k| v[k] as i32)));
+                    }
+                    plan.quantized(86, args, dims, q)
+                }
+                Op::MaxPool { size } if dims.len() == 4 => {
+                    let q = plan.input_unit(args[0])?;
+                    let pad = size / 2;
+                    args.extend([pad, pad, pad, pad, 1, 1, *size, *size, 0].map(|n| plan.int(n)));
+                    plan.quantized(17, args, dims, q)
+                }
+                // A flattened NHWC view feeding a nearest-neighbor gather.
+                // Keep the actual image operand and verify the full sampling grid.
+                Op::Reshape(_) if dims.len() == 2 => {
+                    let src = &plan.operands[args[0] as usize];
+                    ensure!(
+                        src.dims.len() == 4 && src.dims[3] as usize == dims[1],
+                        "unexpected row view"
+                    );
+                    args[0]
+                }
+                Op::GatherRows { indices, .. } if dims.len() == 4 => {
+                    plan.nearest(args[0], dims, indices)?
                 }
                 Op::Dequantize(_) => plan.emit(6, args, &to_nhwc()?),
                 Op::Resize { .. } | Op::Upsample2x => {
@@ -236,11 +314,36 @@ impl Plan {
                 }
                 _ => bail!("unsupported NNAPI layer {}", step.name),
             };
-            ids.push(id);
+            ids[index] = id;
         }
-        let perm = plan.permutation([0, 3, 1, 2]);
-        plan.emit(37, vec![*ids.last().context("empty graph")?, perm], &output);
-        Ok(plan)
+        Ok((plan, ids))
+    }
+
+    fn input_unit(&self, input: u32) -> Result<Quant> {
+        self.operands[input as usize]
+            .quant
+            .context("expected quantized image")
+    }
+
+    fn nearest(&mut self, src: u32, dims: &[usize], indices: &[usize]) -> Result<u32> {
+        let [1, h, w, c] = dims[..] else {
+            bail!("expected a single image")
+        };
+        let input = &self.operands[src as usize];
+        ensure!(
+            h % 2 == 0
+                && w % 2 == 0
+                && input.dims == [1, (h / 2) as u32, (w / 2) as u32, c as u32]
+                && indices.len() == h * w
+                && indices
+                    .iter()
+                    .enumerate()
+                    .all(|(i, &j)| j == (i / w / 2) * (w / 2) + (i % w) / 2),
+            "gather is not a nearest 2x resize"
+        );
+        let q = self.input_unit(src)?;
+        let args = vec![src, self.int(w), self.int(h), self.operand(6, &[], vec![0])];
+        Ok(self.quantized(94, args, dims, q))
     }
 }
 
@@ -299,7 +402,7 @@ mod tests {
             step(vec![6], Op::Transpose(vec![0, 3, 1, 2])),
             step(vec![7], Op::Dequantize(x)),
         ])?;
-        let plan = Plan::from_int8(model)?;
+        let plan = Plan::from_int8(&model)?;
         let operand = |i: u32| &plan.operands[i as usize];
         let conv = plan.operations.iter().find(|op| op.code == 3).unwrap();
         let depth = plan.operations.iter().find(|op| op.code == 4).unwrap();
@@ -317,5 +420,15 @@ mod tests {
         assert_eq!(*axis, 3);
         assert_eq!(unit * scales[1] / y.scale, 0.25);
         Ok(())
+    }
+
+    #[test]
+    fn arbitrary_gather_is_not_a_nearest_resize() {
+        let mut plan = Plan::default();
+        let src = plan.operand(5, &[1, 1, 2, 1], vec![]);
+        plan.operands[src as usize].quant = Some(Quant { scale: 1., zero: 0 });
+        let dims = [1, 2, 4, 1];
+        assert!(plan.nearest(src, &dims, &[0, 0, 1, 1, 0, 0, 1, 1]).is_ok());
+        assert!(plan.nearest(src, &dims, &[0, 0, 1, 1, 0, 1, 1, 1]).is_err());
     }
 }

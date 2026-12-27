@@ -190,7 +190,7 @@ impl Accelerator {
             );
             plan
         } else {
-            Plan::from_int8(crate::Model::load(bytes)?)?
+            Plan::from_int8(&crate::Model::load(bytes)?)?
         };
         for operand in [plan.operands.first(), plan.operands.last()]
             .into_iter()

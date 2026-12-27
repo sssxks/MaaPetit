@@ -84,19 +84,38 @@ impl Session {
         &mut self.arena[..self.model.shapes[0].len()]
     }
     pub fn run(&mut self) -> &[f32] {
-        self.execute::<false>(|_| {})
+        self.execute::<false>((1..self.model.steps()).map(|i| (i, None)), |_| {})
     }
     pub fn trace(&mut self, observer: impl FnMut(Observation<'_>)) -> &[f32] {
-        self.execute::<true>(observer)
+        self.execute::<true>((1..self.model.steps()).map(|i| (i, None)), observer)
     }
 
-    fn execute<const TRACE: bool>(&mut self, mut observer: impl FnMut(Observation<'_>)) -> &[f32] {
+    #[cfg(any(target_os = "android", all(feature = "compiler", test)))]
+    pub(crate) fn resume<'a>(
+        &mut self,
+        schedule: impl Iterator<Item = (usize, Option<&'a [u8]>)>,
+    ) -> &[f32] {
+        self.execute::<false>(schedule, |_| {})
+    }
+
+    fn execute<'a, const TRACE: bool>(
+        &mut self,
+        schedule: impl Iterator<Item = (usize, Option<&'a [u8]>)>,
+        mut observer: impl FnMut(Observation<'_>),
+    ) -> &[f32] {
         let mut frame = self.team.frame();
         let model = &self.model;
-        for (i, step) in model.steps.iter().enumerate().skip(1) {
+        for (i, imported) in schedule {
+            let step = &model.steps[i];
             let offset = model.offsets[i];
             let shape = &model.shapes[i];
             let words = shape.words();
+            if let Some(data) = imported {
+                let dst: &mut [u8] =
+                    bytemuck::cast_slice_mut(&mut self.arena[offset..offset + words]);
+                dst[..shape.len()].copy_from_slice(data);
+                continue;
+            }
             let start = TRACE.then(Instant::now);
             if !matches!(step.op, Op::Reshape(_)) {
                 // The memory planner has proved every live input disjoint from this output.

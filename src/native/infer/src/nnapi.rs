@@ -117,6 +117,8 @@ pub(crate) fn encode(model: crate::Model) -> anyhow::Result<Vec<u8>> {
 
 #[cfg(any(target_os = "android", test))]
 mod int8;
+#[cfg(any(target_os = "android", test))]
+mod partition;
 
 impl Plan {
     fn conv_params(
