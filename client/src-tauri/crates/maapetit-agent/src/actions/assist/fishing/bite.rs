@@ -1,9 +1,7 @@
 //! The desktop hook icon is multi-scale. Keep the templates for the run and
 //! reuse the same downsample for both candidate selection and coarse matching.
 use crate::actions::cv::{Cv, AREA};
-use petit_hud::{
-    BiteSearch, BiteWindows, BITE_CC_THRESHOLD, BITE_SCALES, BITE_SEARCH_ROI, BITE_SQ_THRESHOLD,
-};
+use petit_hud::{BiteHit, BiteIcons, BITE_SCALES, BITE_SEARCH_ROI};
 use std::path::Path;
 
 type Region = [usize; 4];
@@ -31,46 +29,11 @@ impl Image {
         let bgr = cv.resize(&self.bgr, self.width, 3, (width, height), method);
         Self { bgr, width, height }
     }
-
-    fn peak(&self, cv: &Cv, icon: &Self) -> Option<(f64, usize, usize)> {
-        (self.width >= icon.width && self.height >= icon.height)
-            .then(|| cv.best(&self.bgr, self.width, &icon.bgr, icon.width, 3))
-    }
-
-    /// 1 - TM_SQDIFF_NORMED on a single patch. Avoid a second full score map.
-    fn similarity(&self, x: usize, y: usize, icon: &Self) -> f64 {
-        let (mut err, mut a, mut b) = (0u64, 0u64, 0u64);
-        let rows = self.bgr.chunks_exact(3 * self.width).skip(y);
-        for (row, tpl) in rows.zip(icon.bgr.chunks_exact(3 * icon.width)) {
-            for (&u, &v) in row[3 * x..].iter().zip(tpl) {
-                let (u, v) = (u64::from(u), u64::from(v));
-                err += u.abs_diff(v).pow(2);
-                a += u * u;
-                b += v * v;
-            }
-        }
-        if a == 0 || b == 0 {
-            return 0.;
-        }
-        1. - err as f64 / (a as f64 * b as f64).sqrt()
-    }
-}
-
-struct Icon {
-    full: Image,
-    half: Image,
 }
 
 pub(in crate::actions) struct BiteDetector {
     cv: Cv,
-    icons: Vec<Icon>,
-    extent: usize,
-}
-
-#[derive(Debug)]
-struct Hit {
-    score: f64,
-    bounds: Region,
+    icons: BiteIcons,
 }
 
 impl BiteDetector {
@@ -96,12 +59,10 @@ impl BiteDetector {
         for pixel in raw.bgr.chunks_exact_mut(3) {
             pixel.swap(0, 2);
         }
-        let mut extent = 0;
-        let mut icons = Vec::with_capacity(BITE_SCALES.len());
+        let mut icons = BiteIcons::default();
         for scale in BITE_SCALES {
             let width = ((w as f64 * scale * horizontal).round_ties_even() as usize).max(8);
             let height = ((h as f64 * scale).round_ties_even() as usize).max(8);
-            extent = extent.max(width).max(height);
             let method = if scale < 1. || horizontal < 1. {
                 AREA
             } else {
@@ -110,42 +71,25 @@ impl BiteDetector {
             let full = raw.resize(&cv, width, height, method);
             let half_size = |v: usize| ((v as f64 * 0.5).round_ties_even() as usize).max(5);
             let half = full.resize(&cv, half_size(width), half_size(height), AREA);
-            icons.push(Icon { full, half });
+            icons.add(&full.bgr, full.width, &half.bgr, half.width)?;
         }
-        Some(Self { cv, icons, extent })
+        Some(Self { cv, icons })
     }
 
-    fn detect(&self, pixels: &[u8], [left, top, w, h]: Region) -> Option<Hit> {
+    fn detect(&self, pixels: &[u8], [left, top, w, h]: Region) -> Option<BiteHit> {
         if pixels.len() != 1280 * 720 * 3 || left + w > 1280 || top + h > 720 {
             return None;
         }
-        let search = BiteSearch::new(w, h, self.extent)?;
         let crop = Image::crop(pixels, 1280, [left, top, w, h]);
         let half = crop.resize(&self.cv, w / 2, h / 2, AREA);
-        let windows = match search.windows(&half.bgr)? {
-            BiteWindows::Direct(boxes) => boxes,
-            BiteWindows::Pyramid => search.refine(
-                self.icons
-                    .iter()
-                    .filter_map(|icon| half.peak(&self.cv, &icon.half))
-                    .collect(),
-            ),
-        };
-        let mut best = None::<Hit>;
-        for [x, y, r, b] in windows {
+        let mut best = None::<BiteHit>;
+        for [x, y, r, b] in self.icons.windows(half.bgr, w, h)? {
             let patch = Image::crop(&crop.bgr, w, [x, y, r - x, b - y]);
-            for Icon { full, .. } in &self.icons {
-                let Some((score, u, v)) = patch.peak(&self.cv, full) else {
-                    continue;
-                };
-                if score >= BITE_CC_THRESHOLD
-                    && best.as_ref().is_none_or(|h| score > h.score)
-                    && patch.similarity(u, v, full) >= BITE_SQ_THRESHOLD
-                {
-                    best = Some(Hit {
-                        score,
-                        bounds: [left + x + u, top + y + v, full.width, full.height],
-                    });
+            if let Some(mut hit) = self.icons.best(patch.bgr, patch.width) {
+                if best.as_ref().is_none_or(|old| hit.cc_score > old.cc_score) {
+                    hit.bounds[0] += left + x;
+                    hit.bounds[1] += top + y;
+                    best = Some(hit);
                 }
             }
         }
@@ -173,7 +117,28 @@ mod tests {
     #[ignore = "requires MAAFW_BINARY_PATH containing the packaged OpenCV runtime"]
     fn compact_hook_above_the_float_on_a_wide_display() {
         let detector = detector(0.75);
-        let small = &detector.icons[0].full;
+        let img = image::open(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../../resource/image/fishing/bite_icon.png"),
+        )
+        .unwrap()
+        .into_rgb8();
+        let (w, h) = img.dimensions();
+        let mut bytes = img.into_raw();
+        for pixel in bytes.chunks_exact_mut(3) {
+            pixel.swap(0, 2);
+        }
+        let small = Image {
+            bgr: bytes,
+            width: w as usize,
+            height: h as usize,
+        }
+        .resize(
+            &detector.cv,
+            (w as f64 * 0.72 * 0.75).round_ties_even() as usize,
+            (h as f64 * 0.72).round_ties_even() as usize,
+            AREA,
+        );
         let mut frame = vec![0; 1280 * 720 * 3];
         assert!(detector.find(&frame).is_none());
         for (i, row) in small.bgr.chunks_exact(small.width * 3).enumerate() {
