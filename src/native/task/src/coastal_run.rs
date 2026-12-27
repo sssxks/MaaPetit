@@ -68,9 +68,15 @@ pub struct Scan {
     pub stalled: bool,
 }
 
+enum Dialogue {
+    Inactive,
+    Waiting,
+    Seen(u64),
+}
+
 enum Phase {
     Searching,
-    AfterLanding { until: u64 },
+    AfterLanding { until: u64, dialogue: Dialogue },
     Reacquire { lock: TargetLock, remaining: u8 },
     Fishing(Cast),
     Landing,
@@ -225,6 +231,7 @@ impl Run {
             return false;
         }
         self.phase = Phase::AfterLanding {
+            dialogue: Dialogue::Inactive,
             until: now.saturating_add(3000),
         };
         true
@@ -349,6 +356,31 @@ impl Run {
         matches!(self.phase, Phase::AfterLanding { .. })
     }
 
+    /// Only acknowledge a presentation after positive catch evidence.
+    /// Two fresh consecutive observations permit one advance. A failed
+    /// tap cannot turn into repeated input or extend the return deadline.
+    pub fn confirm_catch_dialogue(&mut self, now: u64, visible: bool) -> bool {
+        let Phase::AfterLanding { until, dialogue } = &mut self.phase else {
+            return false;
+        };
+        if now >= *until || matches!(dialogue, Dialogue::Inactive) {
+            return false;
+        }
+        if !visible {
+            *dialogue = Dialogue::Waiting;
+        } else if let Dialogue::Seen(first) = dialogue
+            && now.saturating_sub(*first) <= 700
+        {
+            if now.saturating_sub(*first) >= 60 {
+                *dialogue = Dialogue::Inactive;
+                return true;
+            }
+        } else {
+            *dialogue = Dialogue::Seen(now);
+        }
+        false
+    }
+
     pub fn confirming_target(&self) -> bool {
         self.sightings().is_some_and(TargetLock::pending)
     }
@@ -389,7 +421,7 @@ impl Run {
         }
         // The toast can be readable while the landing animation still hides
         // the rod. Wait in place and ignore sightings until the selector returns.
-        if let Phase::AfterLanding { until } = self.phase {
+        if let Phase::AfterLanding { until, .. } = self.phase {
             if gear == Gear::Unavailable && now < until {
                 return Some(Command::Settle);
             }
@@ -592,11 +624,15 @@ impl Run {
         };
         let command = self.finish_target(now, outcome)?;
         if matches!(self.phase, Phase::Searching) {
-            // An escape can leave the line, then the escape bubble on
-            // screen for longer than a normal catch. Resume as soon as
-            // the selector returns, never tap through a missing HUD.
-            let grace = if name.is_some() { 3000 } else { 6000 };
+            // A radiant fish can still be in flight 3 s after the toast.
+            // Resume immediately on a visible rod, even for normal catches.
+            let (grace, dialogue) = if name.is_some() {
+                (8000, Dialogue::Waiting)
+            } else {
+                (6000, Dialogue::Inactive)
+            };
             self.phase = Phase::AfterLanding {
+                dialogue,
                 until: now.saturating_add(grace),
             };
         }
@@ -1074,7 +1110,10 @@ mod tests {
             let mut run = Run::island();
             face(&mut run, 0);
             hook(&mut run, 1000);
+            let caught = name.is_some();
             assert_eq!(run.landed(8000, name), Some(Command::Settle));
+            assert!(!run.confirm_catch_dialogue(8100, true));
+            assert_eq!(run.confirm_catch_dialogue(8400, true), caught);
             assert_eq!(hidden(&mut run, 8412), Some(Command::Settle));
             assert_eq!(hidden(&mut run, 9100), Some(Command::Settle));
             assert!(matches!(scan(&mut run, 9500), Command::Walk(..)));
@@ -1088,8 +1127,17 @@ mod tests {
             run.landed(8000, Some("黄脚立".into())),
             Some(Command::Settle)
         );
-        assert_eq!(hidden(&mut run, 10999), Some(Command::Settle));
-        assert_eq!(hidden(&mut run, 11000), Some(Command::Stop));
+        assert_eq!(hidden(&mut run, 11000), Some(Command::Settle));
+        assert!(!run.confirm_catch_dialogue(11100, true));
+        assert!(!run.confirm_catch_dialogue(11120, true));
+        assert!(!run.confirm_catch_dialogue(11200, false));
+        assert!(!run.confirm_catch_dialogue(11300, true));
+        assert!(!run.confirm_catch_dialogue(12110, true));
+        assert!(run.confirm_catch_dialogue(12250, true));
+        assert!(!run.confirm_catch_dialogue(12500, true));
+        assert!(!run.confirm_catch_dialogue(12800, true));
+        assert_eq!(hidden(&mut run, 15999), Some(Command::Settle));
+        assert_eq!(hidden(&mut run, 16000), Some(Command::Stop));
         let (end, report) = run.summary().unwrap();
         assert_eq!(end, End::Rod(Action::NotReady));
         assert_eq!(report.catches, ["黄脚立"]);
