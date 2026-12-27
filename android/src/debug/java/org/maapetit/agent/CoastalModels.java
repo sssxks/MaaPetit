@@ -267,8 +267,11 @@ public final class CoastalModels implements AutoCloseable {
     }
 
     // Segmentation and fish detection consume the exact same viewport.
-    record Scan(byte[] mask, Detection detection, long viewAtNs, long submittedAtNs,
-                long segmentedAtNs, long detectNs, boolean fast) {}
+    record Scan(CoastMask.Result shore, Detection detection, long viewAtNs, long submittedAtNs,
+                long detectNs, boolean fast) {
+        byte[] mask() { return shore.mask(); }
+        long segmentedAtNs() { return shore.completedNs(); }
+    }
 
     synchronized Scan scan(CoastalCore core, CoastMask mask, boolean moving) throws Exception {
         if (closed) throw new IllegalStateException("CoastalModels closed");
@@ -298,7 +301,7 @@ public final class CoastalModels implements AutoCloseable {
                 previousFullNs = lastFullNs;
                 lastFullNs = detectNs;
             }
-            return new Scan(result.mask(), detection, view, start, result.completedNs(), detectNs, fast);
+            return new Scan(result, detection, view, start, detectNs, fast);
         } finally {
             android.os.Trace.endSection();
         }
