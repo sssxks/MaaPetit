@@ -22,6 +22,7 @@ impl Detection {
 }
 
 mod associate;
+mod clamp;
 mod desktop;
 mod detect;
 mod equip;
