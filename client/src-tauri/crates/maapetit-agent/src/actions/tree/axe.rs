@@ -10,9 +10,45 @@ use image::{
 };
 use std::path::Path;
 
+struct Icon {
+    bits: Binary,
+    w: usize,
+    h: usize,
+    on: f64,
+}
+
+impl Icon {
+    fn new(g: &GrayImage) -> Self {
+        let (w, h) = (g.width() as usize, g.height() as usize);
+        let mut on = 0.;
+        let bits = Binary::new(w, h, |x, y| {
+            let lit = g.as_raw()[y * w + x] >= 128;
+            if lit {
+                on += 1.;
+            }
+            lit
+        });
+        Self { bits, w, h, on }
+    }
+    fn found(&self, mask: &Binary, sums: &[u16], stride: usize, cc: f64) -> bool {
+        // Even a perfect overlap cannot meet cc outside this range of lit pixels.
+        // Solve NCC with shared = min(lit, on) on either side of lit = on.
+        let area = (self.w * self.h) as f64;
+        let off = area - self.on;
+        let min = (area * self.on * cc * cc / (off + self.on * cc * cc)).floor() as u16;
+        let max = (area * self.on / (self.on + off * cc * cc)).ceil() as u16;
+        mask.find(&self.bits, cc, |x, y| {
+            let a = (y - self.h / 2) * stride + x - self.w / 2;
+            let b = a + self.h * stride;
+            (min..=max).contains(&(sums[b + self.w] + sums[a] - sums[a + self.w] - sums[b]))
+        })
+        .is_some()
+    }
+}
+
 pub(super) struct Axe {
     tab: Template,
-    action: Vec<Binary>,
+    action: Vec<Icon>,
     wheel: Vec<GrayImage>,
 }
 
@@ -45,14 +81,7 @@ impl Axe {
         )?;
         Some(Self {
             tab: Template::load(&root.join("fishing/tool_tab.png"))?,
-            action: actions
-                .iter()
-                .map(|g| {
-                    Binary::new(g.width() as usize, g.height() as usize, |x, y| {
-                        g[(x as u32, y as u32)][0] >= 128
-                    })
-                })
-                .collect(),
+            action: actions.iter().map(Icon::new).collect(),
             wheel: scales(
                 &root.join("exploration/wheel_axe_icon.png"),
                 &[1.05, 1., 0.95, 0.90, 0.85],
@@ -80,35 +109,44 @@ impl Axe {
         let mut values = [0; W * H];
         let mut sat = [0; W * H];
         let mut count = 0;
-        let initial = Binary::new(W, H, |x, y| {
-            let [b, g, r] = p[(598 + y) * 1280 + 1104 + x].map(i32::from);
-            let [_, s, v] = hsv(r, g, b);
-            sat[y * W + x] = s;
-            values[y * W + x] = v;
-            let on = v >= floor && s <= 60;
-            count += usize::from(on);
-            on
-        });
-        let hit = |mask: &Binary| self.action.iter().any(|icon| mask.contains(icon, cc));
+        for y in 0..H {
+            for x in 0..W {
+                let [b, g, r] = p[(598 + y) * 1280 + 1104 + x].map(i32::from);
+                let [_, s, v] = hsv(r, g, b);
+                sat[y * W + x] = s;
+                values[y * W + x] = v;
+                count += usize::from(v >= floor && s <= 60);
+            }
+        }
+        let hit = |floor: u8, ceiling: u8, base: Option<&[u8]>| {
+            let mut sums = [0u16; (W + 1) * (H + 1)];
+            let mask = Binary::new(W, H, |x, y| {
+                let i = y * W + x;
+                let lit = values[i] >= floor
+                    && sat[i] <= ceiling
+                    && base.is_none_or(|bg| values[i].saturating_sub(bg[i]) >= 12);
+                let j = y * (W + 1) + x;
+                sums[j + W + 2] = sums[j + 1] + sums[j + W + 1] - sums[j] + u16::from(lit);
+                lit
+            });
+            self.action
+                .iter()
+                .any(|icon| icon.found(&mask, &sums, W + 1, cc))
+        };
         if count == W * H && values.iter().all(|&v| v == values[0]) {
             return false;
         }
-        if count >= 80 && hit(&initial) {
+        if count >= 80 && hit(floor, 60, None) {
             return true;
         }
         if count * 100 < 14 * W * H {
             return false;
         }
-        if hit(&Binary::new(W, H, |x, y| {
-            values[y * W + x] >= 225 && sat[y * W + x] <= 55
-        })) {
+        if hit(225, 55, None) {
             return true;
         }
         let base = ellipse(&ellipse(&values, W, 4, false), W, 4, true);
-        hit(&Binary::new(W, H, |x, y| {
-            let i = y * W + x;
-            values[i] >= floor && sat[i] <= 65 && values[i].saturating_sub(base[i]) >= 12
-        }))
+        hit(floor, 65, Some(&base))
     }
     pub(super) fn slot(&self, bgr: &[u8]) -> Option<(i32, i32)> {
         const W: usize = 500;
