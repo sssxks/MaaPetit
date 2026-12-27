@@ -149,3 +149,86 @@ fn survey_counts_motion_once_and_caps_slow_inference() {
     }
     assert_eq!(c.elapsed, 0.9)
 }
+
+use super::{
+    super::claim::Screen,
+    desktop::Host,
+    landmarks::Landmarks,
+    runtime::{Image, Run},
+};
+pub(super) struct Progress<H: Host> {
+    frame: Option<(Image<H>, f64)>,
+    features: Option<(Landmarks, f64)>,
+    still: u32,
+    pinned: u32,
+    free: u32,
+    pub attempts: u32,
+}
+impl<H: Host> Progress<H> {
+    pub fn new() -> Self {
+        Self {
+            frame: None,
+            features: None,
+            still: 0,
+            pinned: 0,
+            free: 0,
+            attempts: 0,
+        }
+    }
+    pub fn reset(&mut self) {
+        self.frame = None;
+        self.features = None;
+        self.still = 0;
+        self.pinned = 0
+    }
+    pub fn stalled(
+        &mut self,
+        run: &Run<H>,
+        f: &Image<H>,
+        sea: &[u8],
+        now: f64,
+        water: Option<&[u8]>,
+    ) -> bool {
+        if let Some((prev, t)) = &self.frame {
+            if now - t < 0.40 {
+                return false;
+            }
+            let score = scenery(prev.pixels(), f.pixels(), water).min(motion(
+                &run.cv,
+                prev.pixels(),
+                f.pixels(),
+                run.sea(),
+                sea,
+            ));
+            if score < 2. {
+                self.still += 1;
+                self.free = 0
+            } else {
+                self.still = 0;
+                if score >= 4.2 {
+                    self.free += 1;
+                    if self.free >= 8 {
+                        self.attempts = 0
+                    }
+                }
+            }
+        }
+        self.frame = Some((f.clone(), now));
+        if self.features.as_ref().is_none_or(|(_, t)| now - t >= 1.8) {
+            let current = Landmarks::extract(&run.cv, f.pixels(), sea);
+            if let Some((last, _)) = &self.features {
+                let matched = last.displacement(&current);
+                if matched.is_some_and(|(_, dy)| dy >= 14.) {
+                    self.still = 0
+                }
+                self.pinned = if matched.is_some_and(|(n, dy)| n >= 16 && dy < 14.) {
+                    self.pinned + 1
+                } else {
+                    0
+                }
+            }
+            self.features = Some((current, now));
+        }
+        self.pinned >= 2 || self.still >= 4
+    }
+}
