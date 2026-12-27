@@ -130,8 +130,16 @@ fn monitor(
         .then(|| pickup::Pickup::new(context).ok_or("拾取图标或过滤设置未能加载。"))
         .transpose()?;
     let tackle = if fishing {
+        #[derive(Deserialize)]
+        struct Display {
+            profile: String,
+        }
+        let fullscreen = key::settings::<Display>(context, "MaaPetit_DisplayProfile")
+            .is_some_and(|d| d.profile == "Fullscreen16x10");
         Some((
-            fishing::Rod::load().ok_or("无法读取鱼竿模板。")?,
+            fullscreen,
+            fishing::Tackle::load(super::viewport::REFERENCE)
+                .ok_or("无法读取鱼竿和工具栏模板。")?,
             fishing::BiteDetector::load(1.).ok_or("无法读取鱼钩模板。")?,
         ))
     } else {
@@ -194,9 +202,9 @@ fn monitor(
             }
             continue;
         }
-        if let Some((rod, detector)) = &tackle {
-            if rod.hooked(&frame, detector) {
-                fishing::reel(session, &window, rod, journal.as_deref_mut())?;
+        if let Some((fullscreen, tools, detector)) = &tackle {
+            if tools.hooked(frame.bgr(), detector, *fullscreen) {
+                fishing::reel(session, &window, tools, journal.as_deref_mut())?;
                 walk = Walk::default();
                 latch.observe(None);
                 if !session.wait(Duration::from_millis(700)) {

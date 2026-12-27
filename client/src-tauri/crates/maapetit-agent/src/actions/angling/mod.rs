@@ -18,7 +18,7 @@ mod walk;
 use super::{
     assist::{
         self,
-        fishing::{tab, BiteDetector, Rod},
+        fishing::{BiteDetector, Tackle},
         LandingDialogue,
     },
     input::{self, GameWindow, HeldMouse, Session},
@@ -86,12 +86,12 @@ fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, Str
     let (_, window) = session.foreground().ok_or(INTERRUPTED)?;
     let mut models = vision::Vision::load()?;
     models.set_line_model(&options.line_model);
-    let rod = Rod::load().ok_or("鱼竿模板加载失败。")?;
+    let tools = Tackle::load(super::viewport::REFERENCE).ok_or("鱼竿和工具栏模板加载失败。")?;
     let detector = if options.patrol_only {
         None
     } else {
         let detector = BiteDetector::load(1.).ok_or("鱼钩模板加载失败。")?;
-        equip::ensure(session, &rod)?;
+        equip::ensure(session, &tools)?;
         Some(detector)
     };
     let mut monitor = options
@@ -177,7 +177,7 @@ fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, Str
                         verifying = None;
                         aim = aim::Aim::new(options.direct_first_move);
                         models.relocated();
-                        equip::ensure(session, &rod)?;
+                        equip::ensure(session, &tools)?;
                         pitch(session, progress.deadline())?;
                         continue;
                     }
@@ -204,7 +204,7 @@ fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, Str
                 next_alert = Instant::now() + Duration::from_millis(1200);
             }
             let now = || start.elapsed().as_millis() as u64;
-            let ready = || tab(&frame) && rod.matches(pixels, 1104, 108);
+            let ready = || tools.ready(pixels);
             let mut movement = [0, 0];
             let mut release_time = None;
             let mut gold = false;
@@ -359,9 +359,9 @@ fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, Str
                 }
                 Request::Bite => {
                     journal.between_casts(&frame);
-                    let idle = tab(&frame);
-                    sample.ready = idle && rod.matches(pixels, 1104, 108);
-                    sample.line_out = !idle && rod.matches(pixels, 1176, 90);
+                    let idle = tools.tab(pixels);
+                    sample.ready = idle && tools.equipped(pixels);
+                    sample.line_out = !idle && tools.shifted(pixels);
                     sample.bite = sample.line_out
                         && bite.observe(observed_at, pixels, detector.as_ref().ok_or(INVALID)?);
                     if sample.line_out && !sample.bite {
@@ -381,7 +381,7 @@ fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, Str
                 }
                 Request::Reel => {
                     let elapsed = hook.elapsed().as_millis();
-                    sample.reel = elapsed < 800 || !(tab(&frame) || rod.matches(pixels, 1104, 108));
+                    sample.reel = elapsed < 800 || !tools.resting(pixels);
                     sample.red = elapsed >= 1100
                         && sample.reel
                         && DesktopFishing::new(pixels).ok_or(INVALID)?.red_line();

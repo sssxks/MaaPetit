@@ -1,9 +1,11 @@
 mod bite;
+mod tackle;
+pub(super) use tackle::Rod;
+pub(in crate::actions) use tackle::Tackle;
 
 pub(in crate::actions) use bite::BiteDetector;
 use std::time::{Duration, Instant};
 
-use image::imageops::{resize, FilterType};
 use maapetit_account::FishingEvent;
 use petit_hud::DesktopFishing;
 use petit_task::{Pull, Reel, PULSE_MS, RELEASE_MS};
@@ -12,65 +14,7 @@ use super::super::{
     input::{GameWindow, HeldMouse, Session},
     journal::Journal,
     key::Button,
-    template::Binary,
-    vision::Frame,
 };
-
-pub(in crate::actions) struct Rod(Vec<Binary>);
-
-impl Rod {
-    pub(in crate::actions) fn load() -> Option<Self> {
-        let image = image::open("resource/image/fishing/rod_action_icon.png")
-            .ok()?
-            .into_luma8();
-        Some(Self::new(&image))
-    }
-
-    pub(super) fn new(image: &image::GrayImage) -> Self {
-        Self(
-            [1., 0.95, 0.90, 0.85]
-                .into_iter()
-                .map(|scale| {
-                    let w = (image.width() as f64 * scale).round() as u32;
-                    let h = (image.height() as f64 * scale).round() as u32;
-                    let glyph = resize(image, w, h, FilterType::Triangle);
-                    Binary::new(w as usize, h as usize, |x, y| {
-                        glyph[(x as u32, y as u32)][0] >= 128
-                    })
-                })
-                .collect(),
-        )
-    }
-
-    pub(in crate::actions) fn matches(&self, bgr: &[u8], x0: usize, width: usize) -> bool {
-        if bgr.len() != 1280 * 720 * 3 || width == 0 || x0.saturating_add(width) > 1280 {
-            return false;
-        }
-        for floor in [195, 225] {
-            let patch = Binary::new(width, 114, |x, y| {
-                let offset = ((598 + y) * 1280 + x0 + x) * 3;
-                let [b, g, r] = [bgr[offset], bgr[offset + 1], bgr[offset + 2]];
-                let high = b.max(g).max(r);
-                high >= floor && u16::from(high - b.min(g).min(r)) * 255 <= u16::from(high) * 60
-            });
-            if self.0.iter().any(|glyph| patch.contains(glyph, 0.62)) {
-                return true;
-            }
-        }
-        false
-    }
-
-    pub(super) fn hooked(&self, frame: &Frame<'_>, detector: &BiteDetector) -> bool {
-        let pixels = frame.bgr();
-        self.matches(pixels, 1176, 90) && !tab(frame) && detector.find(pixels).is_some()
-    }
-}
-
-pub(in crate::actions) fn tab(frame: &Frame<'_>) -> bool {
-    frame
-        .find_template("fishing/tool_tab.png", [1160, 535, 110, 95], 0.75)
-        .is_some()
-}
 
 #[derive(Debug, PartialEq)]
 enum Step {
@@ -137,7 +81,7 @@ fn press(window: &GameWindow) -> Result<HeldMouse, &'static str> {
 pub(super) fn reel(
     session: &Session<'_>,
     window: &GameWindow,
-    rod: &Rod,
+    tackle: &Tackle,
     mut journal: Option<&mut Journal>,
 ) -> Result<(), &'static str> {
     if session.stopping() {
@@ -152,8 +96,7 @@ pub(super) fn reel(
         let frame = session.capture().ok_or("收线截图失败")?;
         let hud = DesktopFishing::new(frame.bgr()).ok_or("收线时画面尺寸变化")?;
         let elapsed = start.elapsed();
-        let idle = elapsed >= Duration::from_millis(800)
-            && (tab(&frame) || rod.matches(frame.bgr(), 1104, 108));
+        let idle = elapsed >= Duration::from_millis(800) && tackle.resting(frame.bgr());
         let red = elapsed >= Duration::from_millis(1100) && !idle && hud.red_line();
         if session.stopping() || !window.active() {
             break;
@@ -203,6 +146,7 @@ pub(super) fn reel(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::imageops::{resize, FilterType};
     use std::path::Path;
 
     #[test]
@@ -212,7 +156,7 @@ mod tests {
         let rod_image = image::open(root.join("rod_action_icon.png"))
             .unwrap()
             .into_luma8();
-        let rod = Rod::new(&rod_image);
+        let rod = Rod::reference(&rod_image);
         let mut frame = vec![0; 1280 * 720 * 3];
         for (x, y, p) in icon.enumerate_pixels() {
             let at = ((y + 550) * 1280 + x + 500) as usize * 3;
@@ -238,13 +182,13 @@ mod tests {
             .collect();
         let hit = icons.best(patch, 120).unwrap();
         assert_eq!(hit.bounds[..2], [50, 30]);
-        assert!(!rod.matches(&frame, 1176, 90));
+        assert!(!rod.shifted(&frame));
         for (x, y, p) in rod_image.enumerate_pixels() {
             let at = ((y + 620) * 1280 + x + 1190) as usize * 3;
             frame[at..at + 3].fill(p[0]);
         }
-        assert!(rod.matches(&frame, 1176, 90));
-        assert!(!rod.matches(&frame, 1104, 108));
+        assert!(rod.shifted(&frame));
+        assert!(!rod.idle(&frame));
         for y in 480..580 {
             let at = (y * 1280 + 320 + y / 2) * 3;
             frame[at..at + 3].copy_from_slice(&[45, 45, 255]);

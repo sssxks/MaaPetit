@@ -1,9 +1,6 @@
 //! Equip from the PC tool wheel. No menu dismissal or blind slot selection.
 use super::super::{
-    assist::{
-        clear_hud,
-        fishing::{tab, Rod},
-    },
+    assist::{clear_hud, fishing::Tackle},
     input::{HeldKeys, Session},
     key::{self, Binding},
     template::{hsv, Binary},
@@ -40,16 +37,16 @@ fn capture<'a>(session: &'a Session<'a>) -> Result<Frame<'a>> {
         .ok_or(HUD)
 }
 
-pub(super) fn ensure(session: &Session<'_>, rod: &Rod) -> Result {
-    let ready = |frame: &Frame<'_>| tab(frame) && rod.matches(frame.bgr(), 1104, 108);
+pub(super) fn ensure(session: &Session<'_>, tools: &Tackle) -> Result {
+    let ready = |frame: &Frame<'_>| tools.ready(frame.bgr());
     let frame = capture(session)?;
     hands_free(false)?;
     if ready(&frame) {
         return Ok(());
     }
     // Never release a user's cast, guess a remapped key, or close a modal.
-    if !tab(&frame)
-        || rod.matches(frame.bgr(), 1176, 90)
+    if !tools.tab(frame.bgr())
+        || tools.shifted(frame.bgr())
         || key::resolve(session.context, "tool_ring") != Some(Binding::Key(TAB))
         || !clear_hud(&frame.masked_uid().ok_or(HUD)?)
     {
@@ -63,10 +60,10 @@ pub(super) fn ensure(session: &Session<'_>, rod: &Rod) -> Result {
     // before taking ownership of it, and skip the wheel if the rod is ready.
     let before = capture(session)?;
     hands_free(false)?;
-    if !tab(&before) || rod.matches(before.bgr(), 1176, 90) {
+    if !tools.tab(before.bgr()) || tools.shifted(before.bgr()) {
         return Err(HUD);
     }
-    if rod.matches(before.bgr(), 1104, 108) {
+    if tools.equipped(before.bgr()) {
         return Ok(());
     }
 

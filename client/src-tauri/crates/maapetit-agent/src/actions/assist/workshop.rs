@@ -232,7 +232,14 @@ impl Workshop {
             return Ok(self.sequence.is_some());
         }
         self.next = now + Duration::from_millis(200);
-        if super::fishing::tab(frame) {
+        if frame
+            .find_template(
+                "fishing/tool_tab.png",
+                petit_hud::TOOL_TAB_ROI.map(|v| v as i32),
+                petit_hud::TOOL_TAB_CC_THRESHOLD,
+            )
+            .is_some()
+        {
             self.reset();
             return Ok(false);
         }

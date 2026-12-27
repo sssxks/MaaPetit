@@ -55,7 +55,7 @@ fn requires_visible_food_tab_and_tool_idle() {
     let rod = image::open(root().join("fishing/rod_action_icon.png"))
         .unwrap()
         .into_luma8();
-    let hud = Hud::load(&root(), Rod::new(&rod)).unwrap();
+    let hud = Hud::load(&root(), Rod::reference(&rod)).unwrap();
     let mut bgr = view();
     for y in 558..588 {
         for x in 1075..1107 {

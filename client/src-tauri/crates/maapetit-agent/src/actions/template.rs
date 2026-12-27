@@ -176,11 +176,6 @@ impl Binary {
         }
     }
 
-    /// Threshold a zero-mean normalized correlation, including dark background pixels.
-    pub(super) fn contains(&self, needle: &Self, threshold: f64) -> bool {
-        self.find(needle, threshold, |_, _| true).is_some()
-    }
-
     /// Select a matching center in a non-rectangular search area.
     pub(super) fn find(
         &self,

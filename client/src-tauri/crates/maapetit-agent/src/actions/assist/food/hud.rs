@@ -82,7 +82,7 @@ impl Hud {
             .tab
             .center(pixels, [1160, 535, 110, 95], 0.75, 0.75)
             .is_none()
-            || self.rod.matches(bgr, 1176, 90)
+            || self.rod.shifted(bgr)
             || incoming_call(pixels)
         {
             return None;
