@@ -8,6 +8,8 @@ mod close_game;
 #[cfg(windows)]
 mod color_template;
 #[cfg(windows)]
+mod cv;
+#[cfg(windows)]
 mod flower;
 #[cfg(windows)]
 mod glen;
@@ -29,6 +31,8 @@ pub(crate) mod start_game;
 mod template;
 #[cfg(windows)]
 mod tree;
+#[cfg(windows)]
+mod viewport;
 mod vision;
 mod zh;
 

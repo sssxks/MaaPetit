@@ -1,4 +1,3 @@
-mod cv;
 mod desktop;
 mod flow;
 mod icons;
@@ -8,7 +7,8 @@ mod policy;
 mod preview;
 mod reward;
 mod runtime;
-mod viewport;
+
+use crate::actions::{cv, viewport};
 
 pub(in crate::actions) use desktop::run;
 

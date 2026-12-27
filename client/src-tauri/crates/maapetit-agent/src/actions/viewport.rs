@@ -1,10 +1,14 @@
-//! Convert the most recent controller image to the 1280×720 shopping reference.
+//! Convert the most recent controller image to the 1280×720 action reference.
 //! Recognition boxes are in reference space. Only the desktop input boundary
 //! maps them back to the measured content rectangle.
-use super::{
-    cv::{Cv, AREA, LINEAR},
-    round, Point, Roi,
-};
+use super::cv::{Cv, AREA, LINEAR};
+
+type Point = (i32, i32);
+type Roi = [i32; 4];
+
+fn round(x: f64) -> i32 {
+    x.round_ties_even() as i32
+}
 
 const ASPECT: f64 = 1280. / 720.;
 const FULL: f64 = 1.6 / ASPECT;
