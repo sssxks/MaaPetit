@@ -1,12 +1,8 @@
 package org.maapetit.agent;
 
-import ai.onnxruntime.OrtException;
-import ai.onnxruntime.OrtSession;
-import ai.onnxruntime.providers.NNAPIFlags;
 import android.os.Bundle;
-import java.util.EnumSet;
 
-/** Device-specific ORT settings. The task sees only the resulting observations. */
+/** Device-specific inference settings. The task sees only the resulting observations. */
 record ScanOptions(int fishThreads, int shoreThreads, boolean spin, Shore shore, boolean parallel) {
     enum Shore { AUTO, CPU, NNAPI, NNAPI_FP16 }
 
@@ -34,18 +30,5 @@ record ScanOptions(int fishThreads, int shoreThreads, boolean spin, Shore shore,
         int n = Integer.parseInt(args.getString(key, Integer.toString(fallback)));
         if (n < 0 || n > 8) throw new IllegalArgumentException("Expected 0 to 8 threads");
         return n;
-    }
-
-    void configureCpu(OrtSession.SessionOptions options, int threads) throws OrtException {
-        if (!spin) options.addConfigEntry("session.intra_op.allow_spinning", "0");
-        if (threads > 0) options.setIntraOpNumThreads(threads);
-    }
-
-    void configureShore(OrtSession.SessionOptions options) throws OrtException {
-        configureCpu(options, shoreThreads);
-        if (shore == Shore.CPU) return;
-        var flags = EnumSet.of(NNAPIFlags.CPU_DISABLED);
-        if (shore == Shore.NNAPI_FP16) flags.add(NNAPIFlags.USE_FP16);
-        options.addNnapi(flags);
     }
 }

@@ -226,6 +226,29 @@ gradle -p android assembleDebug "-PpetitModels=$models/fish" "-PcoastModel=$mode
 - 同一张图里，海岸与鱼影的推理可能并发。`scanUs` 从读位图开始到两路结果齐备，`shoreUs` 从 HUD 完成量到分割结束，包括视口变换和提交。`viewUs`、`submitUs` 单列这两段。各项存在重叠，不能相加得到总耗时。
 - 用无线调试长测时，让 `am instrument` 在手机端把标准输出重定向到自己的测试日志，结束后再取回。逐帧把日志送回电脑可能在网络不稳时阻塞巡逻。
 
+### 不含 ONNX Runtime 的 Android 构建
+
+同时指定编译好的鱼影、海岸、准星和文字模型后，Gradle 会移除 ORT 依赖及对应 Java 实现。海岸有两个执行计划。CPU 使用校准后的 INT8 模型，NNAPI 使用同一版浮点模型生成的独立计划。请确保两者来自同一份权重。先按上面的说明准备各个 `.petit` 文件，再从仓库根目录运行以下命令。
+
+```powershell
+$models = (Resolve-Path .build/int8).Path
+$plan = "$models/coastal/coastal_seg.nn"
+cargo run --locked -p petit-infer --features compiler --bin petitc -- nnapi resource/model/coastal/coastal_seg.onnx $plan
+gradle -p android assembleDebug "-PpetitModels=$models/fish" "-PcoastModel=$models/coastal/coastal_seg.petit" `
+    "-PnnapiModel=$plan" "-PreticleModel=$models/coastal/reticle_cls.petit" "-PrecModel=$models/ocr/rec.petit"
+```
+
+巡逻默认使用 `auto`。Android 11 及以上先尝试系统 NNAPI，允许 FP16，排除 NNAPI 的 CPU 设备。启动时用一帧空输入验证驱动。没有计划、系统版本过低或初始化失败时，改用 Rust CPU 串行扫描。运行中出错会结束这次任务，避免在触控过程中更换模型。显式指定 `-e shoreProvider nnapi16` 可以让错误直接暴露。用 `cpu` 强制测试 CPU 路径。
+
+```powershell
+$runner = 'org.maapetit.flower.preview/org.maapetit.agent.CoastalRun'
+adb shell am instrument -w -e mode replay -e scan yes -e threads 3 -e shoreProvider auto -e masks yes -e operators yes $runner
+adb shell run-as org.maapetit.flower.preview sha256sum cache/coast-masks.bin
+adb shell run-as org.maapetit.flower.preview cat cache/shore-petit.json
+```
+
+成功使用加速器时，profile 记录整个 NNAPI 分区，包含启动探测。对比耗时请另跑一轮，去掉 `masks` 和 `operators`。切换依赖后，增量 APK 可能保留未使用的 ZIP 空间，比较体积时需重新生成 APK。
+
 ### 试验性 INT8 模型
 
 默认构建保留原权重。鱼影和海岸模型均接受相同的 FP32 张量。准备互不重叠的校准和验证游戏截图，使用默认布局的横屏完整画面。下面从仓库根目录运行，$cal 和 $val 为两个 PowerShell 路径数组。鱼影验证使用桌面动态库，其他系统用 --dll 指定对应路径。

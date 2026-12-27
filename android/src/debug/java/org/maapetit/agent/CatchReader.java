@@ -1,9 +1,5 @@
 package org.maapetit.agent;
 
-import ai.onnxruntime.OnnxTensor;
-import ai.onnxruntime.OrtEnvironment;
-import ai.onnxruntime.OrtException;
-import ai.onnxruntime.OrtSession;
 import android.content.res.AssetManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -19,7 +15,6 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.nio.charset.StandardCharsets;
-import java.util.Collections;
 
 /** Reads a vertical stack of left-hand catch notifications from one catch. */
 public final class CatchReader implements AutoCloseable {
@@ -27,8 +22,7 @@ public final class CatchReader implements AutoCloseable {
     private static final int ROW = 90;
     private static final int OCR_HEIGHT = 48, MAX_WIDTH = WIDTH * 2;
     private final NativeModel compiled;
-    private final OrtSession session;
-    private final String inputName;
+    private final OnnxModel session;
     interface Agent extends Library {
         Pointer maapetit_catch_builtin_v1(byte[] keys, int keysLen);
         int maapetit_catch_bounds_v1(int[] band, int count, int[] bounds);
@@ -52,30 +46,26 @@ public final class CatchReader implements AutoCloseable {
     private final FloatBuffer input;
     private boolean closed;
 
-    public CatchReader(AssetManager assets) throws IOException, OrtException {
+    public CatchReader(AssetManager assets) throws IOException {
         this(assets, null);
     }
 
-    CatchReader(AssetManager assets, String profile) throws IOException, OrtException {
+    CatchReader(AssetManager assets, String profile) throws IOException {
         byte[] keys = asset(assets, "keys.txt");
         reader = API.maapetit_catch_builtin_v1(keys, keys.length);
         if (reader == null) throw new IOException("Invalid catch OCR assets");
         try {
             if (BuildConfig.PETIT_REC) {
                 session = null;
-                inputName = null;
                 input = null;
                 compiled = new NativeModel(asset(assets, "rec.petit"), NativeModel.TEXT_LINE, 3, profile);
             } else {
                 compiled = null;
                 input = ByteBuffer.allocateDirect(3 * pixels.length * Float.BYTES)
                         .order(ByteOrder.nativeOrder()).asFloatBuffer();
-                try (OrtSession.SessionOptions options = new OrtSession.SessionOptions()) {
-                    session = OrtEnvironment.getEnvironment().createSession(asset(assets, "rec.onnx"), options);
-                    inputName = session.getInputNames().iterator().next();
-                }
+                session = BuildConfig.ONNX.open(asset(assets, "rec.onnx"), null, false, null);
             }
-        } catch (IOException | OrtException | RuntimeException | Error failure) {
+        } catch (IOException | RuntimeException | Error failure) {
             API.maapetit_catch_free_v1(reader);
             throw failure;
         }
@@ -91,12 +81,12 @@ public final class CatchReader implements AutoCloseable {
     }
 
     /** Each row votes at most once. Reject conflicting confirmations and isolated hits. */
-    public String read(Bitmap sheet) throws OrtException {
+    public String read(Bitmap sheet) {
         return read(sheet, 0, sheet.getHeight() / ROW, true);
     }
 
     /** Submit each row once. A partial sheet needs the stronger live verdict. */
-    synchronized String read(Bitmap sheet, int first, int end, boolean complete) throws OrtException {
+    synchronized String read(Bitmap sheet, int first, int end, boolean complete) {
         if (closed) throw new IllegalStateException("CatchReader closed");
         int width = sheet.getWidth();
         if ((width != WIDTH && width != 240) || sheet.getHeight() % ROW != 0)
@@ -116,7 +106,7 @@ public final class CatchReader implements AutoCloseable {
     }
 
     /** Returns true when conflicting confirmations end the read early. */
-    private boolean vote(Bitmap sheet) throws OrtException {
+    private boolean vote(Bitmap sheet) {
         if (compiled != null) {
             sheet.getPixels(pixels, 0, source.width(), source.left, source.top, source.width(), source.height());
             return conflict(API.maapetit_catch_recognize_v1(compiled.handle(), reader,
@@ -134,13 +124,10 @@ public final class CatchReader implements AutoCloseable {
         }
         input.flip();
         long[] shape = {1, 3, OCR_HEIGHT, width};
-        try (OnnxTensor tensor = OnnxTensor.createTensor(OrtEnvironment.getEnvironment(), input, shape);
-             OrtSession.Result result = session.run(Collections.singletonMap(inputName, tensor))) {
-            OnnxTensor output = (OnnxTensor) result.get(0);
-            FloatBuffer scores = directScores(output.getFloatBuffer());
-            return conflict(API.maapetit_catch_vote_v1(reader, scores, scores.remaining(),
-                    Math.toIntExact(output.getInfo().getShape()[2]), source.width()));
-        }
+        var output = session.run(input, shape);
+        FloatBuffer scores = directScores(output.scores());
+        return conflict(API.maapetit_catch_vote_v1(reader, scores, scores.remaining(),
+                Math.toIntExact(output.shape()[2]), source.width()));
     }
 
     private static boolean conflict(int status) {
@@ -168,7 +155,7 @@ public final class CatchReader implements AutoCloseable {
         return scoreCopy;
     }
 
-    @Override public synchronized void close() throws OrtException {
+    @Override public synchronized void close() {
         if (closed) return;
         closed = true;
         API.maapetit_catch_free_v1(reader);

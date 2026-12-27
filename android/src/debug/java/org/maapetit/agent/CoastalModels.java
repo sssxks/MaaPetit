@@ -1,9 +1,5 @@
 package org.maapetit.agent;
 
-import ai.onnxruntime.OnnxTensor;
-import ai.onnxruntime.OrtEnvironment;
-import ai.onnxruntime.OrtException;
-import ai.onnxruntime.OrtSession;
 import android.content.res.AssetManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -52,9 +48,9 @@ public final class CoastalModels implements AutoCloseable {
     private boolean closed;
 
     interface Fish extends AutoCloseable {
-        int detect(int[] pixels, float[] boxes) throws OrtException;
-        String finishProfile() throws IOException, OrtException;
-        @Override void close() throws OrtException;
+        int detect(int[] pixels, float[] boxes);
+        String finishProfile() throws IOException;
+        @Override void close();
     }
 
     static byte[] asset(AssetManager assets, String path) throws IOException {
@@ -67,61 +63,36 @@ public final class CoastalModels implements AutoCloseable {
     }
 
     private static class Model implements AutoCloseable {
-        final OrtSession session;
-        // Closing SessionOptions unloads custom libraries. Keep the callbacks
-        // alive through the last inference and session destruction.
-        final OrtSession.SessionOptions options;
-        final String name;
+        final OnnxModel session;
         final FloatBuffer input;
         final long[] shape;
 
-        Model(AssetManager assets, String path, int width, int height, ScanOptions tuning, String profile) throws IOException, OrtException {
+        Model(AssetManager assets, String path, int width, int height, ScanOptions tuning, String profile) throws IOException {
             shape = new long[]{1, 3, height, width};
             input = ByteBuffer.allocateDirect(3 * width * height * Float.BYTES)
                     .order(ByteOrder.nativeOrder()).asFloatBuffer();
-            options = new OrtSession.SessionOptions();
-            try {
-                if (BuildConfig.FISH_LOOKUP && path.startsWith("fish_"))
-                    options.registerCustomOpLibrary("libpetit_lookup.so");
-                if (profile != null) options.enableProfiling(profile);
-                tuning.configureCpu(options, tuning.fishThreads());
-                session = OrtEnvironment.getEnvironment().createSession(asset(assets, path), options);
-            } catch (IOException | OrtException | RuntimeException | Error error) {
-                options.close();
-                throw error;
-            }
-            name = session.getInputNames().iterator().next();
+            session = BuildConfig.ONNX.open(asset(assets, path), tuning, false, profile);
         }
 
-        FloatBuffer run() throws OrtException {
+        FloatBuffer run() {
             input.rewind();
-            try (OnnxTensor tensor = OnnxTensor.createTensor(OrtEnvironment.getEnvironment(), input, shape);
-                 OrtSession.Result result = session.run(Collections.singletonMap(name, tensor))) {
-                // getFloatBuffer copies the result before its native storage is released.
-                return ((OnnxTensor) result.get(0)).getFloatBuffer();
-            }
+            return session.run(input, shape).scores();
         }
 
-        @Override public void close() throws OrtException {
-            try {
-                session.close();
-            } finally {
-                options.close();
-            }
-        }
+        @Override public void close() { session.close(); }
     }
 
     private interface ReticleClassifier extends AutoCloseable {
-        FloatBuffer classify(int[] pixels, int cx, int cy) throws OrtException;
-        @Override void close() throws OrtException;
+        FloatBuffer classify(int[] pixels, int cx, int cy);
+        @Override void close();
     }
 
     private static final class OrtReticle extends Model implements ReticleClassifier {
-        OrtReticle(AssetManager assets, ScanOptions tuning) throws IOException, OrtException {
+        OrtReticle(AssetManager assets, ScanOptions tuning) throws IOException {
             super(assets, "reticle_cls.onnx", 96, 96, tuning, null);
         }
 
-        @Override public FloatBuffer classify(int[] pixels, int cx, int cy) throws OrtException {
+        @Override public FloatBuffer classify(int[] pixels, int cx, int cy) {
             CoastalCore.fillTensor(pixels, cx, cy, input);
             return run();
         }
@@ -145,11 +116,11 @@ public final class CoastalModels implements AutoCloseable {
     private static final class OrtFish extends Model implements Fish {
         private final float[] raw = new float[6 * 5040];
 
-        OrtFish(AssetManager assets, String name, ScanOptions tuning, String profile) throws IOException, OrtException {
+        OrtFish(AssetManager assets, String name, ScanOptions tuning, String profile) throws IOException {
             super(assets, name + ".onnx", 640, 384, tuning, profile);
         }
 
-        @Override public int detect(int[] pixels, float[] boxes) throws OrtException {
+        @Override public int detect(int[] pixels, float[] boxes) {
             CoastalCore.fillTensor(pixels, -1, -1, input);
             FloatBuffer output = run();
             if (output.remaining() != raw.length) throw new IllegalStateException("Unexpected fish output");
@@ -157,17 +128,17 @@ public final class CoastalModels implements AutoCloseable {
             return API.maapetit_fish_boxes_v1(raw, raw.length, boxes, boxes.length / BOX_FIELDS);
         }
 
-        @Override public String finishProfile() throws OrtException { return session.endProfiling(); }
+        @Override public String finishProfile() throws IOException { return session.endProfiling(); }
     }
 
     private static Fish openFish(AssetManager assets, String name, ScanOptions tuning, String profile)
-            throws IOException, OrtException {
+            throws IOException {
         return BuildConfig.PETIT_FISH
                 ? new NativeFish(asset(assets, name + ".petit"), tuning.fishThreads(), profile)
                 : new OrtFish(assets, name, tuning, profile);
     }
 
-    CoastalModels(AssetManager assets, ScanOptions tuning, String profile, Search policy) throws IOException, OrtException {
+    CoastalModels(AssetManager assets, ScanOptions tuning, String profile, Search policy) throws IOException {
         this.policy = policy;
         aimWorker = tuning.parallel() ? Executors.newSingleThreadExecutor(r -> new Thread(r, "CoastalAim")) : null;
         aimPixels = aimWorker == null ? null : new int[pixels.length];
@@ -186,17 +157,17 @@ public final class CoastalModels implements AutoCloseable {
                     if (search != null) search.close();
                     throw error;
                 }
-            } catch (IOException | OrtException | RuntimeException | LinkageError error) {
+            } catch (IOException | RuntimeException | LinkageError error) {
                 reticle.close();
                 throw error;
             }
-        } catch (IOException | OrtException | RuntimeException | LinkageError error) {
+        } catch (IOException | RuntimeException | LinkageError error) {
             fish.close();
             throw error;
         }
     }
 
-    @Override public synchronized void close() throws OrtException {
+    @Override public synchronized void close() {
         if (closed) return;
         closed = true;
         if (aimWorker != null) aimWorker.shutdown();
@@ -220,20 +191,19 @@ public final class CoastalModels implements AutoCloseable {
 
     synchronized int proposals() { return proposals; }
 
-    Detection detect(CoastalCore core) throws OrtException {
+    Detection detect(CoastalCore core) {
         return detect(core, true);
     }
 
-    Detection detect(CoastalCore core, boolean reticle) throws OrtException {
+    Detection detect(CoastalCore core, boolean reticle) {
         return detect(core, reticle, reticle);
     }
 
-    Detection splash(CoastalCore core) throws OrtException {
+    Detection splash(CoastalCore core) {
         return detect(core, false, true);
     }
 
-    private synchronized Detection detect(CoastalCore core, boolean reticle, boolean direction)
-            throws OrtException {
+    private synchronized Detection detect(CoastalCore core, boolean reticle, boolean direction) {
         if (closed) throw new IllegalStateException("CoastalModels closed");
         core.desktopView(pixels);
         finderNs = labelNs = 0;
@@ -243,13 +213,7 @@ public final class CoastalModels implements AutoCloseable {
             // JNA may copy primitive arrays back on return. Give each call
             // its own storage, with both derived from the same captured frame.
             System.arraycopy(pixels, 0, aimPixels, 0, pixels.length);
-            pending = CompletableFuture.supplyAsync(() -> {
-                try {
-                    return detectReticle(aimPixels);
-                } catch (OrtException e) {
-                    throw new IllegalStateException("Reticle classification failed", e);
-                }
-            }, aimWorker);
+            pending = CompletableFuture.supplyAsync(() -> detectReticle(aimPixels), aimWorker);
         }
         long start = SystemClock.elapsedRealtimeNanos();
         List<Box> targets;
@@ -321,7 +285,7 @@ public final class CoastalModels implements AutoCloseable {
         }
     }
 
-    String finishProfile() throws IOException, OrtException { return (search == null ? fish : search).finishProfile(); }
+    String finishProfile() throws IOException { return (search == null ? fish : search).finishProfile(); }
 
     record Box(float x, float y, float w, float h, float score, boolean gold) {
         double cx() { return Math.rint(x) + Math.max(1, Math.rint(w)) / 2; }
@@ -338,7 +302,7 @@ public final class CoastalModels implements AutoCloseable {
         }
     }
 
-    private List<Box> detectFish(Fish fish) throws OrtException {
+    private List<Box> detectFish(Fish fish) {
         int count;
         while (true) {
             int capacity = boxes.length / BOX_FIELDS;
@@ -397,7 +361,7 @@ public final class CoastalModels implements AutoCloseable {
         };
     }
 
-    private Reticle detectReticle(int[] image) throws OrtException {
+    private Reticle detectReticle(int[] image) {
         long start = SystemClock.elapsedRealtimeNanos();
         int count = finder.find(image);
         proposals = count;
@@ -413,8 +377,7 @@ public final class CoastalModels implements AutoCloseable {
         return null;
     }
 
-    private Reticle classify(int[] image, int cx, int cy, double score, State state, boolean invalid)
-            throws OrtException {
+    private Reticle classify(int[] image, int cx, int cy, double score, State state, boolean invalid) {
         FloatBuffer logits = reticle.classify(image, cx, cy);
         if (logits.remaining() != LABELS.length) throw new IllegalStateException("Unexpected reticle_cls output");
         int best = 0;

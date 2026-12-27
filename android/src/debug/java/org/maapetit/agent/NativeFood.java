@@ -3,17 +3,12 @@ package org.maapetit.agent;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.maapetit.agent.CoastalModels.asset;
 
-import ai.onnxruntime.OnnxTensor;
-import ai.onnxruntime.OrtEnvironment;
-import ai.onnxruntime.OrtException;
-import ai.onnxruntime.OrtSession;
 import android.content.res.AssetManager;
 import com.sun.jna.Callback;
 import com.sun.jna.Library;
 import com.sun.jna.Native;
 import com.sun.jna.Pointer;
 import java.nio.ByteOrder;
-import java.util.Collections;
 import java.util.function.Consumer;
 import org.json.JSONObject;
 
@@ -87,21 +82,17 @@ final class NativeFood {
             }
         }
         // Uncompiled development APKs can use the stock recognition model.
-        OrtEnvironment env = OrtEnvironment.getEnvironment();
-        try (var options = new OrtSession.SessionOptions();
-             var session = env.createSession(asset(assets, "rec.onnx"), options)) {
-            String name = session.getInputNames().iterator().next();
+        try (var session = BuildConfig.ONNX.open(asset(assets, "rec.onnx"), null, false, null)) {
             return invoke(data, null, (input, width, output, count) -> {
                 var tensor = input.getByteBuffer(0, 3L * 48 * width * Float.BYTES)
                         .order(ByteOrder.nativeOrder()).asFloatBuffer();
-                try (var x = OnnxTensor.createTensor(env, tensor, new long[]{1, 3, 48, width});
-                     var results = session.run(Collections.singletonMap(name, x))) {
-                    var scores = ((OnnxTensor) results.get(0)).getFloatBuffer();
+                try {
+                    var scores = session.run(tensor, new long[]{1, 3, 48, width}).scores();
                     if (scores.remaining() != count) return 0;
                     output.getByteBuffer(0, (long) count * Float.BYTES).order(ByteOrder.nativeOrder())
                             .asFloatBuffer().put(scores);
                     return 1;
-                } catch (OrtException | RuntimeException e) {
+                } catch (RuntimeException e) {
                     failed = true;
                     return 0;
                 }

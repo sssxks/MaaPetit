@@ -1,6 +1,5 @@
 package org.maapetit.agent;
 
-import ai.onnxruntime.OrtException;
 import android.content.res.AssetManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -49,7 +48,7 @@ final class CatchSheet implements AutoCloseable {
 
     record Result(String name, long readyNs) {}
 
-    Result read(AssetManager assets, boolean complete) throws IOException, OrtException {
+    Result read(AssetManager assets, boolean complete) throws IOException {
         if (reader == null) reader = new CatchReader(assets);
         long ready = android.os.SystemClock.elapsedRealtimeNanos();
         String name = reader.read(image, processed, rows, complete);
@@ -69,7 +68,7 @@ final class CatchSheet implements AutoCloseable {
         }
     }
 
-    @Override public void close() throws OrtException {
+    @Override public void close() {
         image.recycle();
         if (reader != null) reader.close();
     }

@@ -9,6 +9,7 @@ import java.io.IOException;
 /** An exclusively owned Rust session. Input/output pointers are borrowed until the next call. */
 class NativeModel implements AutoCloseable {
     static final int FISH = 1, COAST = 2, RETICLE = 3, TEXT_LINE = 4;
+    static final int COAST_NNAPI = 5, COAST_NNAPI_FP16 = 6;
 
     interface Agent extends Library {
         Pointer maapetit_model_new_v1(byte[] data, int length, int kind, int threads, int profile);
