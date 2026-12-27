@@ -26,6 +26,7 @@ pub(super) struct Cv {
     color: Color,
 }
 
+pub(super) const CUBIC: i32 = 2;
 pub(super) const AREA: i32 = 3;
 pub(super) const LINEAR: i32 = 1;
 pub(super) const NEAREST: i32 = 0;

@@ -1,3 +1,6 @@
+mod bite;
+
+pub(in crate::actions) use bite::BiteDetector;
 use std::time::{Duration, Instant};
 
 use image::imageops::{resize, FilterType};
