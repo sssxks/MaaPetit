@@ -18,8 +18,40 @@ impl Sighting {
     }
 }
 
+// A disappearing box behind us can repeatedly pull us back along the
+// same stretch. This is a local screen-space hint, not a fish identity.
+#[derive(Default)]
+pub(super) struct Retries {
+    first: Option<(Sighting, u8)>,
+    skip: Option<Sighting>,
+}
+
+impl Retries {
+    pub fn lost(&mut self, start: Sighting) {
+        let Some((first, count)) = self.first.as_mut().filter(|(first, _)| {
+            start.at.saturating_sub(first.at) <= 6000 && first.matches(start.point)
+        }) else {
+            self.first = Some((start, 1));
+            return;
+        };
+        *count += 1;
+        if *count >= 3 {
+            self.skip = Some(Sighting {
+                at: start.at,
+                point: first.point,
+            });
+            self.first = None;
+        }
+    }
+
+    pub fn skip(&self, now: u64, point: [f32; 2]) -> bool {
+        self.skip
+            .is_some_and(|area| now.saturating_sub(area.at) < 4500 && area.matches(point))
+    }
+}
+
 pub(super) struct Approach {
-    start: u64,
+    pub start: Sighting,
     pub last: Sighting,
     progress: (u64, f32),
     face_since: Option<u64>,
@@ -35,7 +67,10 @@ pub(super) enum Step {
 impl Approach {
     pub(super) fn new(now: u64, target: [f32; 2]) -> Self {
         Self {
-            start: now,
+            start: Sighting {
+                at: now,
+                point: target,
+            },
             last: Sighting {
                 at: now,
                 point: target,
@@ -86,7 +121,7 @@ impl Approach {
             forward = -0.75 * along.abs();
         }
         if self.face_since.is_none()
-            && now.saturating_sub(self.start) < 2100
+            && now.saturating_sub(self.start.at) < 2100
             && stuck < 580
             && (along.abs() > 75. || forward > 38.)
             && self.side * along >= 0.
@@ -120,6 +155,23 @@ mod tests {
     fn point(x: f32) -> [f32; 2] {
         [x / 1280., 180. / 720.]
     }
+    #[test]
+    fn distant_misses_do_not_accumulate_and_a_skipped_patch_expires() {
+        let mut retries = Retries::default();
+        let p = point(880.);
+        for at in [0, 1000, 7010, 9000] {
+            retries.lost(Sighting { at, point: p });
+            assert!(!retries.skip(at, p));
+        }
+        retries.lost(Sighting {
+            at: 11000,
+            point: p,
+        });
+        assert!(retries.skip(12500, point(840.)));
+        assert!(!retries.skip(12500, point(600.)));
+        assert!(!retries.skip(15500, p));
+    }
+
     #[test]
     fn follow_the_closer_landing_spot_and_face_the_same_shadow() {
         let mut a = Approach::new(0, point(366.));

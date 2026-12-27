@@ -22,6 +22,7 @@ pub struct Session {
     bobber: Option<petit_hud::Bobber>,
     wheel_seen_at: Option<u64>,
     approach: Option<Approach>,
+    retries: approach::Retries,
     camera: camera::Camera,
     profile: Option<profile::Search>,
     continuous: bool,
@@ -44,6 +45,7 @@ impl Session {
             bobber: None,
             wheel_seen_at: None,
             approach: None,
+            retries: approach::Retries::default(),
             camera: camera::Camera::default(),
             profile: None,
             continuous: false,
@@ -297,9 +299,13 @@ impl Session {
             // animation to settle. Feed this still-valid shore to the patrol
             // once so it can steer the same pointer and scan the next frame.
         }
-        let target = self
-            .task
-            .select_target(petit_hud::reachable_fish(mask, fish));
+        let mut skipped = false;
+        let candidates = petit_hud::reachable_fish(mask, fish).filter(|&point| {
+            let skip = self.retries.skip(now, point);
+            skipped |= skip;
+            !skip
+        });
+        let target = self.task.select_target(candidates);
         let command = self.task.scan_with_pier(
             now,
             Scan {
@@ -313,6 +319,9 @@ impl Session {
         if let Some(stats) = &mut self.profile {
             if gear == Gear::Ready {
                 stats.patrol_frame(now, fish, mask, target, command);
+                if skipped {
+                    stats.skipped_target();
+                }
             }
             if sample && baseline.is_some() {
                 stats.movement_check(stalled);
@@ -444,8 +453,12 @@ impl Session {
             }
         }
         if matches!(step, Step::Ready) {
+            self.retries = approach::Retries::default();
             // Release the stick before the fresh, stationary aim frame.
             return Some(Command::Wait);
+        }
+        if gear == Gear::Ready && shore.is_some() {
+            self.retries.lost(approach.start);
         }
         // Finish the pending face command with a negative observation.
         // The task owns resumption and interruption, even on target loss.

@@ -32,6 +32,7 @@ struct Patrol {
     pier: u64,
     invalid: u64,
     unselected: u64,
+    skipped_target_frames: u64,
     approaches: u64,
     positioned: u64,
     lost: u64,
@@ -169,6 +170,10 @@ impl Search {
         self.patrol.stalled += u64::from(stalled);
     }
 
+    pub(super) fn skipped_target(&mut self) {
+        self.patrol.skipped_target_frames += 1;
+    }
+
     pub(super) fn rearm(&mut self) {
         self.patrol.rearmed += 1;
     }
@@ -248,6 +253,38 @@ impl Session {
 mod tests {
     use super::*;
     use petit_task::Run;
+
+    #[test]
+    fn stop_backtracking_to_a_repeatedly_lost_shadow_but_follow_another_one() {
+        let mut session = Session::continuous(Run::island());
+        let _ = session.search_profile();
+        let pixels = vec![0; 1280 * 576 * 4];
+        let mut mask = vec![0; 320 * 192];
+        mask[..320 * 81].fill(1);
+        let mut scan = |t, fish: &[[f32; 2]]| {
+            let cmd = session.scan(t, true, &pixels, &mask, fish).unwrap();
+            session.input(cmd);
+            cmd
+        };
+        scan(0, &[]);
+        // At the rock the box returned at x=825..882 every 1–2 s.
+        for (t, x) in [(50, 882.), (850, 825.), (1650, 862.)] {
+            let fish = [[x, 247.]];
+            scan(t, &fish);
+            assert!(matches!(scan(t+40,&fish),Command::Walk([dx,_],_) if dx>0.));
+            assert!(matches!(scan(t+220,&[]),Command::Walk([dx,_],_) if dx<0.));
+        }
+        for t in [2070, 2110, 2160] {
+            assert!(matches!(scan(t,&[[854.,239.]]),Command::Walk([dx,_],_) if dx<0.));
+        }
+        let both = [[854., 239.], [450., 210.]];
+        scan(2210, &both);
+        assert!(matches!(scan(2250,&both),Command::Walk([dx,_],_) if dx< -100.));
+        let stats = session.profile.unwrap();
+        assert_eq!(stats.patrol.lost, 3);
+        assert_eq!(stats.patrol.approaches, 4);
+        assert_eq!(stats.patrol.skipped_target_frames, 5);
+    }
 
     #[test]
     fn distinguish_unreachable_shadows_from_losing_a_confirmed_approach() {
