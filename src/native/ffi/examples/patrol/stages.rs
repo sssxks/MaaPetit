@@ -163,6 +163,14 @@ fn breakdown(rows: &[&Scan]) -> Value {
                 .filter_map(|s| s.fish_resolved.map(|t| duration(s, t))),
         )
     };
+    // Both clocks follow the same path once the consumer owns the frame.
+    let read = us(|s| s.read - s.acquired);
+    let queue = us(|s| s.begin - s.read);
+    let hud = us(|s| s.hud - s.begin);
+    let view = us(|s| s.view - s.hud);
+    let models = us(|s| s.fish.max(s.shore) - s.view);
+    let join = us(|s| s.joined - s.fish.max(s.shore));
+    let decision = us(|s| s.decision - s.joined);
     json!({
         "frames": rows.len(),
         "shore_last": rows.iter().filter(|s| s.shore > s.fish).count(),
@@ -170,28 +178,41 @@ fn breakdown(rows: &[&Scan]) -> Value {
         "tracking": rows.iter().filter(|s| s.tracking).count(),
         "prefetched": rows.iter().filter(|s| s.prefetched).count(),
         "us": {
+            "delivered_to_decision": us(Scan::delivered_age),
+            "delivered_to_begin": us(|s| s.begin - s.delivered),
             "capture": us(|s| s.read - s.start),
             "process": us(Scan::process),
-            "models": us(|s| s.fish.max(s.shore) - s.view),
+            "models": models,
             "result": us(Scan::result),
-            "delivered_to_decision": us(Scan::delivered_age),
             "delivered_to_dispatch": us(|s| s.dispatch - s.delivered),
             "dispatch_including_delay": us(|s| s.finished - s.dispatch),
+        },
+        // A callback can precede a request. Include that residence time
+        // and count the two overlapping models only once.
+        "delivery_path_us": {
+            "pickup": us(|s| s.acquired - s.delivered),
+            "read": read,
+            "queue": queue,
+            "hud": hud,
+            "view": view,
+            "models": models,
+            "join": join,
+            "decision": decision,
         },
         // These intervals partition request to decision even when the
         // worker runs synchronously. Branch details below overlap them.
         "path_us": {
             "focus": us(|s| s.checked - s.start),
             "acquire": us(|s| s.acquired - s.checked),
-            "read": us(|s| s.read - s.acquired),
-            "queue": us(|s| s.begin - s.read),
-            "hud": us(|s| s.hud - s.begin),
-            "view": us(|s| s.view - s.hud),
+            "read": read,
+            "queue": queue,
+            "hud": hud,
+            "view": view,
             "submit": us(|s| s.submitted - s.view),
             "fish": us(|s| s.fish - s.submitted),
             "shore_wait": us(|s| s.shore.saturating_sub(s.fish)),
-            "join": us(|s| s.joined - s.fish.max(s.shore)),
-            "decision": us(|s| s.decision - s.joined),
+            "join": join,
+            "decision": decision,
         },
         "shore_us": {
             "start": us(|s| s.shore_start - s.view),
@@ -327,6 +348,16 @@ mod tests {
             .map(|v| v["sum"].as_u64().unwrap())
             .sum();
         assert_eq!(path, 17);
+        let delivered = &profile["slowest_tenth_of_scene"]["delivered"];
+        assert_eq!(delivered["us"]["delivered_to_begin"]["p90"], 7);
+        assert_eq!(delivered["delivery_path_us"]["pickup"]["sum"], 4);
+        let after_receipt: u64 = delivered["delivery_path_us"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|v| v["sum"].as_u64().unwrap())
+            .sum();
+        assert_eq!(after_receipt, 19);
         assert!(report(&log.replace("\"joined\":26", "\"joined\":24")).is_err());
     }
 

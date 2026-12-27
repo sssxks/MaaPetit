@@ -66,12 +66,14 @@ final class PatrolRecording implements AutoCloseable {
 
     void scan(long at, NativeRun task, NativeRun.Input input, CoastalModels.Detection scene,
             TouchGame.Capture capture, long begin, long decision, boolean fast) throws IOException {
+        // Use the same microsecond endpoints as ScanProfile's stage trace.
+        long endUs = decision / 1000;
         event(at, "scan").name("input").value(input.name()).name("action").value(task.action().name())
                 .name("tracking").value(task.tracking()).name("lost_shadow").value(task.lostShadow())
                 .name("hud_only").value(scene == null).name("fast").value(fast)
-                .name("process_us").value((decision - begin) / 1000)
-                .name("request_us").value((decision - capture.start()) / 1000)
-                .name("delivered_us").value((decision - capture.delivered()) / 1000);
+                .name("process_us").value(endUs - begin / 1000)
+                .name("request_us").value(endUs - capture.start() / 1000)
+                .name("delivered_us").value(endUs - capture.delivered() / 1000);
         frame(at, decision, capture, scene);
     }
 
