@@ -1,3 +1,4 @@
+mod coastal;
 mod contact;
 mod decode;
 mod knock;
@@ -5,6 +6,7 @@ mod resample;
 mod timeline;
 mod timer;
 
+pub use coastal::CoastalKnocks;
 pub use contact::{Contact, KnockStream};
 pub use decode::SampleFormat;
 pub use knock::KnockDetector;
