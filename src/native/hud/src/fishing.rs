@@ -191,10 +191,6 @@ impl<'a> DesktopFishing<'a> {
         (bgr.len() == WIDTH * 720 * 3).then_some(Self(bgr.as_chunks::<3>().0))
     }
 
-    pub fn bite(&self) -> bool {
-        hook(self.0, 40..660, &[21, 20, 18, 16, 23, 25, 27, 15], None)
-    }
-
     pub fn red_line(&self) -> bool {
         scan_line(self.0, 100..580)
     }

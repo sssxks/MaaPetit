@@ -129,9 +129,14 @@ fn monitor(
     let pickup = pickup
         .then(|| pickup::Pickup::new(context).ok_or("拾取图标或过滤设置未能加载。"))
         .transpose()?;
-    let rod = fishing
-        .then(|| fishing::Rod::load().ok_or("无法读取鱼竿模板。"))
-        .transpose()?;
+    let tackle = if fishing {
+        Some((
+            fishing::Rod::load().ok_or("无法读取鱼竿模板。")?,
+            fishing::BiteDetector::load(1.).ok_or("无法读取鱼钩模板。")?,
+        ))
+    } else {
+        None
+    };
     let jump_key = jump
         .then(|| key::resolve(context, "jump").ok_or("跳跃键配置无效。"))
         .transpose()?;
@@ -189,8 +194,8 @@ fn monitor(
             }
             continue;
         }
-        if let Some(rod) = &rod {
-            if rod.hooked(&frame) {
+        if let Some((rod, detector)) = &tackle {
+            if rod.hooked(&frame, detector) {
                 fishing::reel(session, &window, rod, journal.as_deref_mut())?;
                 walk = Walk::default();
                 latch.observe(None);

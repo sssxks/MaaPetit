@@ -60,11 +60,9 @@ impl Rod {
         false
     }
 
-    pub(in crate::actions) fn hooked(&self, frame: &Frame<'_>) -> bool {
+    pub(super) fn hooked(&self, frame: &Frame<'_>, detector: &BiteDetector) -> bool {
         let pixels = frame.bgr();
-        DesktopFishing::new(pixels).is_some_and(|view| view.bite())
-            && self.matches(pixels, 1176, 90)
-            && !tab(frame)
+        self.matches(pixels, 1176, 90) && !tab(frame) && detector.find(pixels).is_some()
     }
 }
 
@@ -220,7 +218,26 @@ mod tests {
             let at = ((y + 550) * 1280 + x + 500) as usize * 3;
             frame[at..at + 3].copy_from_slice(&[p[2], p[1], p[0]]);
         }
-        assert!(DesktopFishing::new(&frame).unwrap().bite());
+        let mut icons = petit_hud::BiteIcons::default();
+        let bgr = |img: image::RgbImage| {
+            let mut pixels = img.into_raw();
+            for pixel in pixels.as_chunks_mut::<3>().0 {
+                pixel.swap(0, 2);
+            }
+            pixels
+        };
+        let small = bgr(resize(&icon, 10, 11, FilterType::Triangle));
+        let width = icon.width() as usize;
+        icons.add(&bgr(icon), width, &small, 10).unwrap();
+        let patch: Vec<_> = frame
+            .chunks_exact(1280 * 3)
+            .skip(520)
+            .take(90)
+            .flat_map(|row| &row[450 * 3..570 * 3])
+            .copied()
+            .collect();
+        let hit = icons.best(patch, 120).unwrap();
+        assert_eq!(hit.bounds[..2], [50, 30]);
         assert!(!rod.matches(&frame, 1176, 90));
         for (x, y, p) in rod_image.enumerate_pixels() {
             let at = ((y + 620) * 1280 + x + 1190) as usize * 3;

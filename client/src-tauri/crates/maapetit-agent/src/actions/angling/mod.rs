@@ -17,7 +17,7 @@ mod walk;
 use super::{
     assist::{
         self,
-        fishing::{tab, Rod},
+        fishing::{tab, BiteDetector, Rod},
         LandingDialogue,
     },
     input::{self, GameWindow, HeldMouse, Session},
@@ -86,9 +86,13 @@ fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, Str
     let mut models = vision::Vision::load()?;
     models.set_line_model(&options.line_model);
     let rod = Rod::load().ok_or("鱼竿模板加载失败。")?;
-    if !options.patrol_only {
+    let detector = if options.patrol_only {
+        None
+    } else {
+        let detector = BiteDetector::load(1.).ok_or("鱼钩模板加载失败。")?;
         equip::ensure(session, &rod)?;
-    }
+        Some(detector)
+    };
     let mut monitor = options
         .knock_silence
         .and_then(|silence| knock::Monitor::start(session, &window, node, silence));
@@ -350,7 +354,7 @@ fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, Str
                     sample.ready = idle && rod.matches(pixels, 1104, 108);
                     sample.line_out = !idle && rod.matches(pixels, 1176, 90);
                     sample.bite =
-                        sample.line_out && DesktopFishing::new(pixels).ok_or(INVALID)?.bite();
+                        sample.line_out && detector.as_ref().ok_or(INVALID)?.find(pixels).is_some();
                     if sample.line_out && !sample.bite {
                         if let Some(released) = monitor.as_mut().and_then(knock::Monitor::missed) {
                             run.missed_release(released);
