@@ -337,6 +337,25 @@ impl CatchSession {
         inc(&mut self.current.entry[key]);
         self.persist(None, "")
     }
+    /// Preserve the task and run identifiers owned by the host.
+    pub fn beach_progress(&mut self, progress: &Value) {
+        if self.kind == CatchKind::Shore && self.mode == "beachcombing" {
+            for key in [
+                "target_mode",
+                "patrol_direction",
+                "max_catches",
+                "confidence_percent",
+                "rechase_confidence_percent",
+                "attempts",
+                "unconfirmed",
+            ] {
+                if let Some(value) = progress.get(key) {
+                    self.current.entry["meta"][key] = value.clone();
+                }
+            }
+        }
+    }
+
     pub fn flush(&mut self) -> Result {
         self.advance()?;
         self.persist(None, "")

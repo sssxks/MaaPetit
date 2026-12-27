@@ -302,6 +302,38 @@ impl Journal {
         Ok(read)
     }
 
+    pub(super) fn beach(
+        &mut self,
+        frame: Option<&Frame<'_>>,
+        progress: Option<&serde_json::Value>,
+        reward: Option<(maapetit_account::Catch, bool)>,
+    ) -> Result {
+        let Some(ledger) = &mut self.ledger else {
+            return Ok(());
+        };
+        if let Some(frame) = frame {
+            ledger.probe(frame, reward.is_some())?;
+            if progress.is_none() {
+                return Ok(());
+            }
+        }
+        let session = ledger.session(CatchKind::Shore)?;
+        if let Some(progress) = progress {
+            session.beach_progress(progress);
+        }
+        if let Some((catch, upgrade)) = reward {
+            ledger.record(Event {
+                kind: CatchKind::Shore,
+                catch,
+                upgrade,
+            })
+        } else if frame.is_some() {
+            Ledger::save(session, CatchSession::flush)
+        } else {
+            Ok(())
+        }
+    }
+
     pub(super) fn finish(self, status: SessionEnd, reason: &str) -> Result {
         let Some(mut ledger) = self.ledger else {
             return Ok(());
