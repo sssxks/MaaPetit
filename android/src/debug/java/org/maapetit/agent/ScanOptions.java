@@ -3,7 +3,8 @@ package org.maapetit.agent;
 import android.os.Bundle;
 
 /** Device-specific inference settings. The task sees only the resulting observations. */
-record ScanOptions(int fishThreads, int shoreThreads, boolean spin, Shore shore, boolean parallel) {
+record ScanOptions(int fishThreads, int shoreThreads, boolean spin, Fish fish, Shore shore, boolean parallel) {
+    enum Fish { AUTO, CPU, NNAPI }
     enum Shore { AUTO, CPU, NNAPI, NNAPI_FP16 }
 
     static ScanOptions parse(String mode, Bundle args) {
@@ -11,6 +12,12 @@ record ScanOptions(int fishThreads, int shoreThreads, boolean spin, Shore shore,
         boolean patrol = "patrol".equals(mode) || "survey".equals(mode);
         int fish = test || patrol ? count(args, "threads", patrol ? 3 : 0) : 0;
         boolean spin = !test || !"no".equals(args.getString("spin"));
+        Fish provider = switch (args.getString("fishProvider",patrol ? "auto" : "cpu")) {
+            case "auto" -> Fish.AUTO;
+            case "cpu" -> Fish.CPU;
+            case "nnapi" -> Fish.NNAPI;
+            default -> throw new IllegalArgumentException("Expected auto, cpu or nnapi");
+        };
         Shore shore = switch (args.getString("shoreProvider", patrol ? "auto" : "cpu")) {
             case "auto" -> Shore.AUTO;
             case "cpu" -> Shore.CPU;
@@ -18,12 +25,12 @@ record ScanOptions(int fishThreads, int shoreThreads, boolean spin, Shore shore,
             case "nnapi16" -> Shore.NNAPI_FP16;
             default -> throw new IllegalArgumentException("Expected auto, cpu, nnapi or nnapi16");
         };
-        return new ScanOptions(fish, test ? count(args, "shoreThreads", 2) : 2, spin, shore,
+        return new ScanOptions(fish, test ? count(args, "shoreThreads", 2) : 2, spin, provider, shore,
                 "yes".equals(args.getString("parallel", shore == Shore.AUTO ? "yes" : "no")));
     }
 
     ScanOptions withShore(Shore selected) {
-        return new ScanOptions(fishThreads, shoreThreads, spin, selected, parallel && selected != Shore.CPU);
+        return new ScanOptions(fishThreads, shoreThreads, spin, fish, selected, parallel && selected != Shore.CPU);
     }
 
     private static int count(Bundle args, String key, int fallback) {

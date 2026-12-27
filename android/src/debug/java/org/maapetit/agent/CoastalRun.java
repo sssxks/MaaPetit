@@ -52,6 +52,7 @@ public final class CoastalRun extends Instrumentation {
         CoastalCore core = new CoastalCore();
         boolean food = mode.equals("food-scan") || mode.equals("food-select") || mode.equals("food-rehearse");
         try (CoastalModels models = food ? null : openModels(mode)) {
+            if (models != null) report(models.configuration());
             String status = switch (mode) {
                 case "probe", "cast", "patrol", "survey", "benchmark" -> live(core, models, mode, patrol(mode));
                 case "food-scan", "food-select", "food-rehearse" -> live(core, null, mode, null);
@@ -154,6 +155,7 @@ public final class CoastalRun extends Instrumentation {
             } else {
                 result = replayFrames(core, models, mask, files, null);
             }
+            report(models.configuration() + (mask == null ? "" : " " + mask.configuration()));
             if (profile("fish") != null) {
                 report("fishProfile=" + models.finishProfile());
                 if (mask != null) report("shoreProfile=" + mask.finishProfile());

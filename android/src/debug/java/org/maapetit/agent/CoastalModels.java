@@ -54,6 +54,7 @@ public final class CoastalModels implements AutoCloseable {
     interface Fish extends AutoCloseable {
         int detect(IntBuffer pixels, float[] boxes);
         String finishProfile() throws IOException;
+        String provider();
         @Override void close();
     }
 
@@ -132,14 +133,20 @@ public final class CoastalModels implements AutoCloseable {
             return API.maapetit_fish_boxes_v1(raw, raw.length, boxes, boxes.length / BOX_FIELDS);
         }
 
+        @Override public String provider() { return "ORT"; }
         @Override public String finishProfile() throws IOException { return session.endProfiling(); }
     }
 
-    private static Fish openFish(AssetManager assets, String name, ScanOptions tuning, String profile)
-            throws IOException {
-        return BuildConfig.PETIT_FISH
-                ? new NativeFish(asset(assets, name + ".petit"), tuning.fishThreads(), profile)
-                : new OrtFish(assets, name, tuning, profile);
+    private static Fish openFish(AssetManager assets, String name, ScanOptions tuning,
+                                 ScanOptions.Fish provider, String profile) throws IOException {
+        if (BuildConfig.PETIT_FISH)
+            return NativeFish.open(asset(assets, name + ".petit"), provider, tuning.fishThreads(), profile);
+        if (provider == ScanOptions.Fish.NNAPI) throw new IOException("Fish NNAPI requires a compiled detector");
+        return new OrtFish(assets, name, tuning, profile);
+    }
+
+    String configuration() {
+        return "fish=" + fish.provider() + (search == null ? "" : " search=" + search.provider());
     }
 
     CoastalModels(AssetManager assets, ScanOptions tuning, String profile, Search policy) throws IOException {
@@ -150,11 +157,13 @@ public final class CoastalModels implements AutoCloseable {
                 && java.util.Arrays.asList(assets.list("")).contains(BuildConfig.PETIT_FISH ? "fish_search.petit" : "fish_search.onnx"));
         byte[] miss = loadPattern(assets, "cast_bobber_miss.png");
         byte[] hit = loadPattern(assets, "cast_bobber_hit.png");
-        fish = openFish(assets, "fish_det", tuning, fastSearch ? null : profile);
+        var provider = policy == Search.FAST ? ScanOptions.Fish.CPU : tuning.fish();
+        fish = openFish(assets, "fish_det", tuning, provider,
+                fastSearch && profile != null ? profile + "-full" : profile);
         try {
             reticle = BuildConfig.PETIT_RETICLE ? new NativeReticle(assets) : new OrtReticle(assets, tuning);
             try {
-                search = fastSearch ? openFish(assets, "fish_search", tuning, profile) : null;
+                search = fastSearch ? openFish(assets, "fish_search", tuning, ScanOptions.Fish.CPU, profile) : null;
                 try {
                     finder = new CoastalCore.Finder(miss, hit);
                 } catch (RuntimeException | LinkageError error) {
@@ -293,7 +302,10 @@ public final class CoastalModels implements AutoCloseable {
         }
     }
 
-    String finishProfile() throws IOException { return (search == null ? fish : search).finishProfile(); }
+    String finishProfile() throws IOException {
+        if (search == null) return fish.finishProfile();
+        return search.finishProfile() + " fullProfile=" + fish.finishProfile();
+    }
 
     record Box(float x, float y, float w, float h, float score, boolean gold) {
         double cx() { return Math.rint(x) + Math.max(1, Math.rint(w)) / 2; }

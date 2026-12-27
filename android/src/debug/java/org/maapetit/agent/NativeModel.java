@@ -10,10 +10,11 @@ import java.nio.IntBuffer;
 /** An exclusively owned Rust session. Input/output pointers are borrowed until the next call. */
 class NativeModel implements AutoCloseable {
     static final int FISH = 1, COAST = 2, RETICLE = 3, TEXT_LINE = 4;
-    static final int COAST_NNAPI = 5, COAST_NNAPI_FP16 = 6;
+    static final int COAST_NNAPI = 5, COAST_NNAPI_FP16 = 6, FISH_NNAPI = 7;
 
     interface Agent extends Library {
         Pointer maapetit_model_new_v1(byte[] data, int length, int kind, int threads, int profile);
+        int maapetit_model_accelerated_v1(Pointer session);
         Pointer maapetit_model_input_v1(Pointer session, int count);
         Pointer maapetit_model_run_v1(Pointer session, int count);
         int maapetit_fish_detect_v1(Pointer session, IntBuffer pixels, int length, float[] boxes, int capacity);
