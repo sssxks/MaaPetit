@@ -170,9 +170,12 @@ impl Session {
             profile.pause(now);
         }
         if !held && self.task.preparing_cast(now) {
-            if observation.ready {
-                self.equipment = equipment::Equipment::default();
-            } else if self.equipment.obscured(now) {
+            let pause = if observation.ready {
+                self.equipment.ready()
+            } else {
+                self.equipment.obscured(now)
+            };
+            if pause {
                 return Some(Command::Settle);
             }
         }
@@ -228,7 +231,11 @@ impl Session {
         fish: &[[f32; 2]],
     ) -> Option<Command> {
         self.lost_shadow = false;
-        let command = self.scan_frame(now, ready, pixels, mask, fish)?;
+        let command = if ready && self.equipment.ready() {
+            Command::Settle
+        } else {
+            self.scan_frame(now, ready, pixels, mask, fish)?
+        };
         self.record_scan(now, ready, !fish.is_empty(), command);
         if ready {
             self.sample_scan(now, pixels);
@@ -277,7 +284,6 @@ impl Session {
             pier_offset: s.pier_offset,
         });
         let gear = if ready {
-            self.equipment = equipment::Equipment::default();
             if petit_hud::exhausted(pixels) {
                 Gear::Exhausted
             } else {

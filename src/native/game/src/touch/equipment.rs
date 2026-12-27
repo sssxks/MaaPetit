@@ -10,6 +10,7 @@ pub enum FrameAction {
     OpenTools,
     SelectRod,
     ConfirmCatch,
+    LookDown,
 }
 
 #[derive(Default)]
@@ -18,6 +19,7 @@ enum Step {
     Inspect,
     Opened,
     Selected,
+    RestoreView,
 }
 
 #[derive(Default)]
@@ -28,6 +30,17 @@ pub(super) struct Equipment {
 }
 
 impl Equipment {
+    /// Some tools enter a different camera mode. After the menu closes,
+    /// restore the pitch once, then reobserve before walking or pressing.
+    pub(super) fn ready(&mut self) -> bool {
+        if matches!(self.step, Step::Selected) {
+            self.step = Step::RestoreView;
+            return true;
+        }
+        *self = Self::default();
+        false
+    }
+
     /// The volume panel and NPC speech bubbles can outlast a few scans.
     /// No observation or tap renews this deadline. Only a ready rod resets it.
     pub(super) fn obscured(&mut self, now: u64) -> bool {
@@ -84,6 +97,19 @@ impl Session {
         let action = match command {
             Command::Eat => FrameAction::Eat,
             Command::Retract => FrameAction::Retract,
+            Command::Settle if matches!(self.equipment.step, Step::RestoreView) => {
+                self.equipment = Equipment::default();
+                return (
+                    Input::Swipe(Gesture {
+                        from: [1380, 225],
+                        to: [1380, 905],
+                        duration: 310,
+                        hold: 0,
+                        settle: 190,
+                    }),
+                    FrameAction::LookDown,
+                );
+            }
             Command::Settle if self.task.confirm_catch_dialogue(now, prompt) => {
                 return (tap([1200, 930], 360), FrameAction::ConfirmCatch);
             }
@@ -135,6 +161,37 @@ mod tests {
             );
         }
         assert_eq!(s.scan(6000, false, &[], &[], &[]), Some(Command::Stop));
+    }
+
+    #[test]
+    fn wait_for_rod_then_restore_pitch_and_discard_the_old_target() {
+        let mut s = Session::new(Run::new(Mode::Single, 0));
+        for (now, cue, ready, expected) in [
+            (0, Other, false, FrameAction::None),
+            (100, Other, false, FrameAction::OpenTools),
+            (500, RodInMenu, false, FrameAction::None),
+            (600, RodInMenu, false, FrameAction::SelectRod),
+            (950, Unknown, false, FrameAction::None),
+            (1050, Unknown, true, FrameAction::LookDown),
+        ] {
+            let obs = CastObservation {
+                ready,
+                fish: ready,
+                ..Default::default()
+            };
+            let command = s.frame(now, obs, false, 0, false).unwrap();
+            assert_eq!(command, Command::Settle);
+            let (input, action) = s.frame_input(command, now, None, cue);
+            assert_eq!(action, expected);
+            if expected == FrameAction::LookDown {
+                assert!(matches!(input, Input::Swipe(g) if g.from[1] < g.to[1]));
+            }
+        }
+        let clear = CastObservation {
+            ready: true,
+            ..Default::default()
+        };
+        assert_ne!(s.frame(1600, clear, false, 0, false), Some(Command::Aim));
     }
 
     #[test]

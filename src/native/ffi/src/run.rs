@@ -379,6 +379,7 @@ pub unsafe extern "C" fn maapetit_run_frame_v2(
         FrameAction::OpenTools => 3,
         FrameAction::SelectRod => 4,
         FrameAction::ConfirmCatch => 5,
+        FrameAction::LookDown => 6,
     };
     out[9] = i32::from(request == Request::Scan && s.lost_shadow());
     0

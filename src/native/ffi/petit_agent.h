@@ -205,7 +205,8 @@ int32_t maapetit_run_frame_v1(petit_run *run, uint64_t now, uint32_t flags,
     uint32_t held, uint64_t since_input_ms, const uint8_t *pixels, uint32_t bytes,
     const uint8_t *mask, uint32_t len, const float *centers, uint32_t count, int32_t out[8]);
 enum petit_frame_action {
-    PETIT_ACTION_NONE, PETIT_EAT, PETIT_RETRACT, PETIT_OPEN_TOOLS, PETIT_SELECT_ROD, PETIT_CONFIRM_CATCH
+    PETIT_ACTION_NONE, PETIT_EAT, PETIT_RETRACT, PETIT_OPEN_TOOLS, PETIT_SELECT_ROD,
+    PETIT_CONFIRM_CATCH, PETIT_LOOK_DOWN
 };
 /* Same input contract as v1, with gear HUD cues enabled. out[0..7] as in v1,
  * out[8] is petit_frame_action, out[9] signals a lost shadow during approach. */

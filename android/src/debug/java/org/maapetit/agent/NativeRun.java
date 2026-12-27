@@ -9,7 +9,7 @@ import org.json.JSONObject;
 /** One exclusive owner of the Rust task. Buffers live only through each JNA call. */
 final class NativeRun implements AutoCloseable {
     enum Request { SCAN, AIM, BITE, REEL, EVIDENCE, DONE }
-    enum Action { NONE, EAT, RETRACT, OPEN_TOOLS, SELECT_ROD, CONFIRM_CATCH }
+    enum Action { NONE, EAT, RETRACT, OPEN_TOOLS, SELECT_ROD, CONFIRM_CATCH, LOOK_DOWN }
     enum Input { DELAY, SWIPE, AIM, ADJUST, RELEASE, HOLD, REST, STOP, MOVE, PAN;
 
         boolean moving() { return this == MOVE || this == PAN; }
