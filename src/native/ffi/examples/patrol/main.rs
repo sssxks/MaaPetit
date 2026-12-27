@@ -153,7 +153,10 @@ fn parse(text: &str) -> Result<Patrol> {
         .lines()
         .filter_map(|line| line.split_once("coastal=").map(|(_, event)| event))
     {
-        // The trace writer joins and reports its counters after runMs.
+        // The trace writer and the scan profiler flush after runMs.
+        if line.starts_with("scans=") || line == "scansUnavailable=true" {
+            continue;
+        }
         if line.starts_with("traceSamples=") {
             ensure!(trace.is_none(), "duplicate trace report");
             let metric = |key| -> Result<u64> { Ok(field(line, key)?.parse()?) };
@@ -390,6 +393,13 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn allow_out_of_band_scan_flush_but_reject_another_run() {
+        let log = "coastal=runMs=500\ncoastal=scans=12 retained=12 cache/coastal-scans.jsonl";
+        assert_eq!(parse(log).unwrap().end, Some(500));
+        assert!(parse(&format!("{log}\ncoastal=runMs=600")).is_err());
+    }
 
     #[test]
     fn distinguish_intent_from_press_and_keep_cancelled_and_missing_contacts() {
