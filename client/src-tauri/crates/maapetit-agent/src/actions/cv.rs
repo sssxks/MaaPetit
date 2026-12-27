@@ -323,3 +323,14 @@ impl Cv {
         Some(())
     }
 }
+
+impl Cv {
+    pub fn lab(&self, data: &[u8], w: usize) -> Vec<u8> {
+        let src = self.header(data.as_ptr().cast_mut(), data.len(), w, 3, 0);
+        let mut out = vec![0u8; data.len()];
+        let mut dst = self.header(out.as_mut_ptr(), out.len(), w, 3, 0);
+        // SAFETY: COLOR_BGR2Lab preserves the packed CV_8UC3 dimensions.
+        unsafe { (self.color)(&src, &mut dst, 44) }
+        out
+    }
+}
