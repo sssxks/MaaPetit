@@ -1,5 +1,8 @@
 //! Gold hook detection in a desktop BGR capture. Search rectangles and
 //! template peaks are local to the requested crop, including clipped edges.
+mod correlation;
+
+use correlation::{Pattern, Surface};
 use petit_flower::components;
 
 pub const BITE_SCALES: [f64; 8] = [0.72, 0.8, 0.88, 0.96, 1., 1.08, 1.18, 1.30];
@@ -42,6 +45,89 @@ impl BiteProbe {
         }
         self.next_full = sampled_at + 0.2;
         true
+    }
+}
+
+/// Multiscale hook patterns in source order. Templates follow the host's
+/// aspect ratio and interpolation, then both hosts use identical scoring.
+#[derive(Default)]
+pub struct BiteIcons {
+    levels: Vec<(Pattern, Pattern)>,
+    extent: usize,
+}
+
+#[derive(Debug)]
+pub struct BiteHit {
+    pub scale: f64,
+    pub cc_score: f64,
+    pub sq_score: f64,
+    /// Left, top, width and height, relative to the matching patch.
+    pub bounds: [usize; 4],
+}
+
+impl BiteIcons {
+    pub fn add(
+        &mut self,
+        full: &[u8],
+        full_width: usize,
+        half: &[u8],
+        half_width: usize,
+    ) -> Option<()> {
+        if self.levels.len() == BITE_SCALES.len() {
+            return None;
+        }
+        let full = Pattern::new(full, full_width)?;
+        let half = Pattern::new(half, half_width)?;
+        self.extent = self.extent.max(full.width).max(full.height);
+        self.levels.push((full, half));
+        Some(())
+    }
+
+    /// Full-resolution corners within the search area, right and bottom exclusive.
+    pub fn windows(
+        &self,
+        half_bgr: Vec<u8>,
+        width: usize,
+        height: usize,
+    ) -> Option<Vec<[usize; 4]>> {
+        let search = BiteSearch::new(width, height, self.extent)?;
+        Some(match search.windows(&half_bgr)? {
+            BiteWindows::Direct(boxes) => boxes,
+            BiteWindows::Pyramid => {
+                let surface = Surface::new(half_bgr, width / 2)?;
+                let peaks = self
+                    .levels
+                    .iter()
+                    .filter_map(|(_, small)| {
+                        let peak = surface.peak(small)?;
+                        Some((peak.cc, peak.x, peak.y))
+                    })
+                    .collect();
+                search.refine(peaks)
+            }
+        })
+    }
+
+    pub fn best(&self, bgr: Vec<u8>, width: usize) -> Option<BiteHit> {
+        let surface = Surface::new(bgr, width)?;
+        let mut best = None::<BiteHit>;
+        for (&scale, (pattern, _)) in BITE_SCALES.iter().zip(&self.levels) {
+            let Some(peak) = surface.peak(pattern) else {
+                continue;
+            };
+            if peak.cc >= BITE_CC_THRESHOLD
+                && peak.similarity >= BITE_SQ_THRESHOLD
+                && best.as_ref().is_none_or(|hit| peak.cc > hit.cc_score)
+            {
+                best = Some(BiteHit {
+                    scale,
+                    cc_score: peak.cc,
+                    sq_score: peak.similarity,
+                    bounds: [peak.x, peak.y, pattern.width, pattern.height],
+                });
+            }
+        }
+        best
     }
 }
 
