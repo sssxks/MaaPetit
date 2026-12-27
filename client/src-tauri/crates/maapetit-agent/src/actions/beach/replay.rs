@@ -149,3 +149,54 @@ fn replay_chase() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires local Python BEACH_ORACLE coastal masks"]
+fn replay_shore() {
+    use super::{options::Direction, shore};
+    let dir = PathBuf::from(env::var_os("BEACH_ORACLE").unwrap());
+    let cv = Cv::load().unwrap();
+    let rows: Vec<([Option<f64>; 8], [bool; 8])> =
+        serde_json::from_slice(&fs::read(dir.join("coast.json")).unwrap()).unwrap();
+    let mut surf = 0.;
+    let mut plan = 0.;
+    for (i, (expected, _checks)) in rows.iter().enumerate() {
+        let read = |suffix: &str| fs::read(dir.join(format!("{i}.{suffix}"))).unwrap();
+        let (f, o, p) = (read("bgr"), read("ocean"), read("pier"));
+        let t = Instant::now();
+        let water = shore::surf(&cv, &f, &o, &p).unwrap();
+        surf += t.elapsed().as_secs_f64();
+        assert_eq!(
+            water
+                .iter()
+                .zip(read("water"))
+                .filter(|(a, b)| **a != *b)
+                .count(),
+            0,
+            "surf {i}"
+        );
+        for (j, angle) in expected.iter().enumerate() {
+            let t = Instant::now();
+            let actual = shore::plan(
+                &cv,
+                &water,
+                if j < 4 { Direction::Cw } else { Direction::Ccw },
+                (j & 2 != 0).then_some(&p),
+                j & 1 != 0,
+            );
+            plan += t.elapsed().as_secs_f64();
+            assert!(
+                actual == *angle
+                    || actual
+                        .zip(*angle)
+                        .is_some_and(|(a, b)| (a - b).abs() < 1e-8),
+                "plan {i}/{j}: {actual:?} {angle:?}"
+            );
+        }
+    }
+    eprintln!(
+        "surf {:.3}ms plan {:.3}ms",
+        surf * 1000. / rows.len() as f64,
+        plan * 125. / rows.len() as f64
+    );
+}
