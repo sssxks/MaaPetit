@@ -29,12 +29,26 @@ use petit_game::{reticle_chunks, ReticleControl};
 use petit_hud::DesktopFishing;
 use petit_task::{CastAction, CastObservation, Command, End, Gear, Request, Run, Scan};
 use progress::{Decision, Problem};
+use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
 type Result<T = ()> = std::result::Result<T, &'static str>;
 const INTERRUPTED: &str = "任务已停止或游戏不在前台。";
 const INVALID: &str = "钓鱼阶段与当前画面不符。";
 const ROD: &str = "请站在水边，装备鱼竿并保持主界面可见。";
+const NO_CATCH_MINUTES: u32 = match u32::from_str_radix(
+    include_str!("../../../../../../../src/maapetit/agent/no_catch_minutes.json").trim_ascii(),
+    10,
+) {
+    Ok(n) if n > 0 => n,
+    _ => panic!("no_catch_minutes.json must contain positive minutes"),
+};
+
+fn notify_host(event: Option<String>) {
+    if let Some(line) = event {
+        let _ = writeln!(io::stdout().lock(), "{line}");
+    }
+}
 
 pub(super) fn run(context: &Context, args: &ActionArgs<'_>) -> bool {
     input::run(context, |session| {
@@ -91,6 +105,8 @@ fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, Str
         let mut next_alert = Instant::now();
         let start = Instant::now();
         let mut progress = options.limits.start(start, options.recovery.is_some());
+        let mut alerts =
+            petit_task::CatchWatch::new(session.context.task_id(), 0., NO_CATCH_MINUTES);
         let mut hook = start;
         let mut landing = Landing::default();
         let mut timed_out = false;
@@ -99,9 +115,10 @@ fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, Str
         let mut verifying = None::<check::Check>;
         loop {
             let phase = run.request();
+            let observed = Instant::now();
             let lost = matches!(run.summary(), Some((End::LostCoast, _)));
             if phase == Request::Scan || lost {
-                match progress.check(Instant::now(), journal.fish, lost) {
+                match progress.check(observed, journal.fish, lost) {
                     Decision::Continue => {}
                     Decision::Finish(goal) => return Ok(goal.to_string()),
                     Decision::Stop(Problem::LostCoast) => {
@@ -197,6 +214,9 @@ fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, Str
                             message::write(node, "复位后已重新识别海岸，继续巡逻。");
                         }
                         if !options.patrol_only && !progress.seeking() {
+                            notify_host(
+                                alerts.patrol(observed.duration_since(start).as_secs_f64()),
+                            );
                             if let Some((point, grade)) =
                                 target(&run, &view, options.gold_only, options.gold_priority)
                             {
@@ -333,7 +353,9 @@ fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, Str
                         continue;
                     }
                     if let Some(name) = &landing.name {
-                        progress.caught(Instant::now());
+                        let landed = Instant::now();
+                        progress.caught(landed);
+                        notify_host(alerts.caught(landed.duration_since(start).as_secs_f64()));
                         message::write(node, &format!("钓到 {name}，本次共 {} 条。", journal.fish));
                     } else {
                         journal.fishing(&frame, FishingEvent::Escape)?;
