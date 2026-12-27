@@ -19,6 +19,7 @@ import java.util.zip.DeflaterOutputStream;
 public final class CoastalRun extends Instrumentation {
     private Bundle args;
     private ScanOptions options;
+    private ScanProfile stages;
 
     @Override public void onCreate(Bundle arguments) {
         args = arguments == null ? new Bundle() : arguments;
@@ -52,6 +53,11 @@ public final class CoastalRun extends Instrumentation {
         CoastalCore core = new CoastalCore();
         boolean food = mode.equals("food-scan") || mode.equals("food-select") || mode.equals("food-rehearse");
         try (CoastalModels models = food ? null : openModels(mode)) {
+            if ("stages".equals(args.getString("timings"))) {
+                if (!mode.equals("patrol") && !mode.equals("survey") && !mode.equals("benchmark"))
+                    throw new IllegalArgumentException("Stage timing requires patrol, survey or benchmark");
+                stages = new ScanProfile();
+            }
             if (models != null) report(models.configuration());
             String status = switch (mode) {
                 case "probe", "cast", "patrol", "survey", "benchmark" -> live(core, models, mode, patrol(mode));
@@ -81,6 +87,14 @@ public final class CoastalRun extends Instrumentation {
             result.putString("failure", Log.getStackTraceString(e));
             Log.e("MaaPetit", "Coastal test failed", e);
             if (field) remember(e instanceof IllegalStateException ? e.getMessage() : "启动失败，详见调试日志");
+        }
+        if (stages != null) {
+            try {
+                report(stages.save(getTargetContext().getCacheDir()));
+            } catch (java.io.IOException | RuntimeException error) {
+                Log.w("MaaPetit", "Could not save scan profile", error);
+                report("scansUnavailable=true");
+            }
         }
         finish(code, result);
     }
@@ -298,7 +312,7 @@ public final class CoastalRun extends Instrumentation {
         boolean captureOnly = "yes".equals(args.getString("captureOnly"));
         boolean overlap = "yes".equals(args.getString("overlap"));
         if (captureOnly && overlap) throw new IllegalArgumentException("Overlap requires inference");
-        report(ScanBenchmark.run(game, core, models, mask, frames, captureOnly, overlap));
+        report(ScanBenchmark.run(game, core, models, mask, frames, captureOnly, overlap, stages));
         return frames + " frames";
     }
 
@@ -361,7 +375,7 @@ public final class CoastalRun extends Instrumentation {
         if (pass != null) task.searchSample(pass);
         boolean sampleSplash = false;
         boolean traceShore = "yes".equals(args.getString("traceShore"));
-        boolean verbose = !"launcher".equals(args.getString("source"));
+        boolean verbose = stages == null && !"launcher".equals(args.getString("source"));
         long nextMask = 0;
         if (contacts) task.searchReport();
         long releasedAt = 0, waitMs = 0;
@@ -389,8 +403,10 @@ public final class CoastalRun extends Instrumentation {
             CoastalModels.Scan observation = null;
             long begin = SystemClock.elapsedRealtimeNanos();
             long hudDone = 0;
+            long joined = 0;
             if (scan != null) {
                 flags = scan.core().scanHud();
+                if (stages != null) hudDone = SystemClock.elapsedRealtimeNanos();
                 // Landing dialogue and gear cues need no scene inference.
                 if ((flags & CoastalCore.READY) != 0) {
                     observation = models.scan(scan.core(), mask, moving && !task.tracking());
@@ -399,6 +415,7 @@ public final class CoastalRun extends Instrumentation {
                 } else {
                     scene = null;
                 }
+                if (stages != null) joined = SystemClock.elapsedRealtimeNanos();
             } else {
                 if (request == NativeRun.Request.REEL) {
                     Bitmap frame = game.frame();
@@ -448,6 +465,7 @@ public final class CoastalRun extends Instrumentation {
                     (SystemClock.elapsedRealtimeNanos() - live.timing().delivered()) / 1_000_000) : 0;
             var input = aiming ? task.aim(game, age, flags, scene)
                     : task.frame(game, flags, map == null ? null : scan.core().pixels(), map, scene);
+            long decision = scan != null && stages != null ? SystemClock.elapsedRealtimeNanos() : 0;
             String motion = timings || trace != null ? task.motion(input) : "";
             if (scan != null) {
                 long end = SystemClock.elapsedRealtimeNanos();
@@ -462,10 +480,10 @@ public final class CoastalRun extends Instrumentation {
                 }
                 if (timings) {
                     var t = scan.timing();
-                    // Fish detection and segmentation overlap. Attribute long frames
+                    // Fish detection and segmentation overlap. Attribute all frames
                     // to their actual completion times relative to the same start.
                     String stages = "";
-                    if (observation != null && end - begin >= 50_000_000L) {
+                    if (observation != null) {
                         long submitted = observation.submittedAtNs();
                         long fish = submitted + observation.detectNs();
                         long shore = observation.segmentedAtNs();
@@ -506,7 +524,12 @@ public final class CoastalRun extends Instrumentation {
             lastFlags = flags;
             android.os.Trace.beginSection("MaaPetit.dispatch");
             try {
+                long dispatch = decision != 0 ? SystemClock.elapsedRealtimeNanos() : 0;
                 task.dispatch(input, game, core, scene);
+                if (scan != null && stages != null) {
+                    stages.record(scan, observation, task.tracking(), begin, hudDone, joined, decision,
+                            dispatch, SystemClock.elapsedRealtimeNanos());
+                }
                 if (contacts && request == NativeRun.Request.AIM && input == NativeRun.Input.RELEASE) {
                     releasedAt = game.changedAt();
                     sampleSplash = splash;

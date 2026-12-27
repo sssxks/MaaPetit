@@ -8,7 +8,7 @@ final class ScanBenchmark {
     private static long now() { return SystemClock.elapsedRealtimeNanos(); }
 
     static String run(TouchGame game, CoastalCore core, CoastalModels models, CoastMask mask,
-            int frames, boolean captureOnly, boolean overlap) throws Exception {
+            int frames, boolean captureOnly, boolean overlap, ScanProfile stages) throws Exception {
         long previous = 0, cpu = 0;
         StringBuilder rows = new StringBuilder();
         try (var source = new ScanFrames(game, core, overlap)) {
@@ -23,6 +23,7 @@ final class ScanBenchmark {
                 long end = now();
                 long cpuEnd = Process.getElapsedCpuTime();
                 if (i >= 0) {
+                    if (stages != null) stages.record(frame, scan, false, begin, hud, end, end, end, end);
                     var t = frame.timing();
                     rows.append("bench");
                     for (long ns : new long[]{t.checked()-t.start(), t.acquired()-t.checked(),
