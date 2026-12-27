@@ -50,7 +50,44 @@ fn safe_lead(py: Python<'_>, water: PyBuffer<u8>, x: f64, y: f64, ahead: Point) 
         .unwrap_or_default())
 }
 
+#[pyclass(name = "SwimTrack", module = "maapetit._native")]
+struct Swim(petit_game::SwimTrack);
+
+#[pymethods]
+impl Swim {
+    #[new]
+    fn new() -> Self {
+        Self(Default::default())
+    }
+    #[getter]
+    fn velocity(&self) -> Point {
+        self.0.velocity().into()
+    }
+    #[getter]
+    fn ahead(&self) -> Point {
+        self.0.ahead().into()
+    }
+    #[getter]
+    fn samples(&self) -> u32 {
+        self.0.samples()
+    }
+    fn reset(&mut self) {
+        self.0.reset()
+    }
+    #[pyo3(signature = (dx, dy, dt, *, latency, inferred))]
+    fn update(&mut self, dx: f64, dy: f64, dt: f64, latency: f64, inferred: bool) {
+        use petit_game::SwimSource;
+        let source = if inferred {
+            SwimSource::Mouse
+        } else {
+            SwimSource::Background
+        };
+        self.0.update([dx, dy], dt, latency, source);
+    }
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<Swim>()?;
     m.add_function(wrap_pyfunction!(bank_offset, m)?)?;
     m.add_function(wrap_pyfunction!(safe_lead, m)?)
 }

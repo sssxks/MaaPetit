@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 
 from maapetit import _native
+from maapetit._native import SwimTrack as SwimTrack
 from maapetit.agent.flick_calibration import ADAPTIVE_GAIN_MAX, AdaptiveCalibration
 from maapetit.agent.img_types import Frame
 from maapetit.agent.protocols import RuntimeProtocol
@@ -26,44 +27,6 @@ def bank_offset(water: Frame | None, x: float, y: float) -> tuple[int, int] | No
     if water is None or water.ndim != 2 or not water.size:
         return None
     return _native.bank_offset(water if water.dtype == np.uint8 else (water > 0).astype(np.uint8), x, y)
-
-
-@dataclass
-class SwimTrack:
-    """One cast, one fish. Stop immediately instead of coasting on an old velocity."""
-
-    velocity: tuple[float, float] = (0.0, 0.0)
-    samples: int = 0
-    ahead: tuple[float, float] = (0.0, 0.0)
-
-    def reset(self) -> None:
-        self.velocity = self.ahead = (0.0, 0.0)
-        self.samples = 0
-
-    def update(self, dx: float, dy: float, dt: float, *, latency: float, inferred: bool) -> None:
-        if not 0.05 <= dt <= 0.75 or math.hypot(dx, dy) < (10 if inferred else 5):
-            self.reset()
-            return
-        vx, vy = dx / dt, dy / dt
-        speed = math.hypot(vx, vy)
-        if not (38 if inferred else 25) <= speed <= 240:
-            self.reset()
-            return
-        ox, oy = self.velocity
-        old_speed = math.hypot(ox, oy)
-        if self.samples and (vx * ox + vy * oy < 0.90 * speed * old_speed or speed < 0.45 * old_speed):
-            # An inconsistent direction is more likely an identity swap than a turn.
-            self.reset()
-            return
-        if self.samples and speed <= 1.7 * old_speed:
-            vx, vy = 0.35 * ox + 0.65 * vx, 0.35 * oy + 0.65 * vy
-        self.velocity = vx, vy
-        self.samples += 1
-        # One sample may cover only part of the burst, or a camera transient.
-        cap = (9 if inferred else 15) if self.samples == 1 else (36 if inferred else 55)
-        trust = 0.30 if self.samples == 1 else (0.68 if inferred else 0.88)
-        seconds = min(cap / math.hypot(vx, vy), min(0.40, max(0.08, latency)) * trust)
-        self.ahead = vx * seconds, vy * seconds
 
 
 def safe_lead(water: Frame | None, x: float, y: float, ahead: tuple[float, float]) -> tuple[float, float]:

@@ -7,6 +7,7 @@ pub(super) mod samples;
 pub(super) mod servo;
 pub(super) mod shadow;
 pub mod steering;
+pub(super) mod swim;
 pub(super) mod tree;
 pub mod verification;
 
