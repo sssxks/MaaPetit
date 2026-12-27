@@ -5,6 +5,7 @@ import com.sun.jna.Native;
 import com.sun.jna.Pointer;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.nio.IntBuffer;
 
 /** An exclusively owned Rust session. Input/output pointers are borrowed until the next call. */
 class NativeModel implements AutoCloseable {
@@ -15,7 +16,7 @@ class NativeModel implements AutoCloseable {
         Pointer maapetit_model_new_v1(byte[] data, int length, int kind, int threads, int profile);
         Pointer maapetit_model_input_v1(Pointer session, int count);
         Pointer maapetit_model_run_v1(Pointer session, int count);
-        int maapetit_fish_detect_v1(Pointer session, int[] pixels, int length, float[] boxes, int capacity);
+        int maapetit_fish_detect_v1(Pointer session, IntBuffer pixels, int length, float[] boxes, int capacity);
         int maapetit_model_profile_v1(Pointer session, byte[] data, int capacity);
         void maapetit_model_free_v1(Pointer session);
     }

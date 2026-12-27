@@ -8,10 +8,10 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
+import java.nio.IntBuffer;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 
 /** Low-resolution coastal classes in desktop viewport coordinates. */
 final class CoastMask implements AutoCloseable {
@@ -19,7 +19,7 @@ final class CoastMask implements AutoCloseable {
     private static final long[] SHAPE = {1, 3, HEIGHT, WIDTH};
 
     interface Agent extends Library {
-        int maapetit_coast_input_v1(int[] view, int bytes, Pointer input, int capacity);
+        int maapetit_coast_input_v1(IntBuffer view, int bytes, Pointer input, int capacity);
         int maapetit_coast_mask_v1(Pointer logits, int count, byte[] mask, int capacity);
     }
     private static final Agent API = Native.load("petit_agent", Agent.class);
@@ -90,15 +90,18 @@ final class CoastMask implements AutoCloseable {
 
     record Result(byte[] mask, long completedNs) {}
 
-    /** Prepare the private input before handing the viewport to fish detection. */
-    synchronized Future<Result> segment(int[] view) {
+    CompletableFuture<Result> segment(IntBuffer view) {
+        return worker == null ? CompletableFuture.completedFuture(segmentFrame(view))
+                : CompletableFuture.supplyAsync(() -> segmentFrame(view), worker);
+    }
+
+    private synchronized Result segmentFrame(IntBuffer view) {
         if (closed) throw new IllegalStateException("CoastMask is closed");
         Pointer data = compiled == null ? Native.getDirectBufferPointer(input) : compiled.input(3 * AREA);
-        if (API.maapetit_coast_input_v1(view, view.length * Integer.BYTES, data, 3 * AREA) != 0) {
+        if (API.maapetit_coast_input_v1(view, view.capacity() * Integer.BYTES, data, 3 * AREA) != 0) {
             throw new IllegalStateException("Invalid coast input buffers");
         }
-        if (worker == null) return CompletableFuture.completedFuture(infer());
-        return worker.submit(this::infer);
+        return infer();
     }
 
     private Pointer run() {

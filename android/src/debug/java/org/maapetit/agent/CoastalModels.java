@@ -12,6 +12,7 @@ import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
+import java.nio.IntBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -35,7 +36,10 @@ public final class CoastalModels implements AutoCloseable {
     private static final Agent API = Native.load("petit_agent", Agent.class);
     private static final int BOX_FIELDS = 6;
     private float[] boxes = new float[BOX_FIELDS * 16];
-    private final int[] pixels = new int[W * H];
+    // One native viewport per session. JNA passes direct buffers by address.
+    // Neither detector retains it after the synchronized frame operation.
+    private final IntBuffer pixels = ByteBuffer.allocateDirect(W * H * Integer.BYTES)
+            .order(ByteOrder.nativeOrder()).asIntBuffer();
     private int[] crop;
     enum Search { FULL, AUTO, FAST }
     private final Fish fish, search;
@@ -44,11 +48,11 @@ public final class CoastalModels implements AutoCloseable {
     private long lastFullScan;
     private final CoastalCore.Finder finder;
     private final ExecutorService aimWorker;
-    private final int[] aimPixels;
+    private final IntBuffer aimPixels;
     private boolean closed;
 
     interface Fish extends AutoCloseable {
-        int detect(int[] pixels, float[] boxes);
+        int detect(IntBuffer pixels, float[] boxes);
         String finishProfile() throws IOException;
         @Override void close();
     }
@@ -83,7 +87,7 @@ public final class CoastalModels implements AutoCloseable {
     }
 
     private interface ReticleClassifier extends AutoCloseable {
-        FloatBuffer classify(int[] pixels, int cx, int cy);
+        FloatBuffer classify(IntBuffer pixels, int cx, int cy);
         @Override void close();
     }
 
@@ -92,7 +96,7 @@ public final class CoastalModels implements AutoCloseable {
             super(assets, "reticle_cls.onnx", 96, 96, tuning, null);
         }
 
-        @Override public FloatBuffer classify(int[] pixels, int cx, int cy) {
+        @Override public FloatBuffer classify(IntBuffer pixels, int cx, int cy) {
             CoastalCore.fillTensor(pixels, cx, cy, input);
             return run();
         }
@@ -105,7 +109,7 @@ public final class CoastalModels implements AutoCloseable {
             super(asset(assets, "reticle_cls.petit"), RETICLE, 1, null);
         }
 
-        @Override public FloatBuffer classify(int[] pixels, int cx, int cy) {
+        @Override public FloatBuffer classify(IntBuffer pixels, int cx, int cy) {
             var tensor = input(ELEMENTS).getByteBuffer(0, ELEMENTS * Float.BYTES);
             CoastalCore.fillTensor(pixels, cx, cy, tensor.order(ByteOrder.nativeOrder()).asFloatBuffer());
             return run(LABELS.length).getByteBuffer(0, LABELS.length * Float.BYTES)
@@ -120,7 +124,7 @@ public final class CoastalModels implements AutoCloseable {
             super(assets, name + ".onnx", 640, 384, tuning, profile);
         }
 
-        @Override public int detect(int[] pixels, float[] boxes) {
+        @Override public int detect(IntBuffer pixels, float[] boxes) {
             CoastalCore.fillTensor(pixels, -1, -1, input);
             FloatBuffer output = run();
             if (output.remaining() != raw.length) throw new IllegalStateException("Unexpected fish output");
@@ -141,7 +145,7 @@ public final class CoastalModels implements AutoCloseable {
     CoastalModels(AssetManager assets, ScanOptions tuning, String profile, Search policy) throws IOException {
         this.policy = policy;
         aimWorker = tuning.parallel() ? Executors.newSingleThreadExecutor(r -> new Thread(r, "CoastalAim")) : null;
-        aimPixels = aimWorker == null ? null : new int[pixels.length];
+        aimPixels = aimWorker == null ? null : pixels.duplicate();
         boolean fastSearch = policy == Search.FAST || (policy == Search.AUTO
                 && java.util.Arrays.asList(assets.list("")).contains(BuildConfig.PETIT_FISH ? "fish_search.petit" : "fish_search.onnx"));
         byte[] miss = loadPattern(assets, "cast_bobber_miss.png");
@@ -210,9 +214,7 @@ public final class CoastalModels implements AutoCloseable {
         proposals = 0;
         CompletableFuture<Reticle> pending = null;
         if (reticle && aimWorker != null) {
-            // JNA may copy primitive arrays back on return. Give each call
-            // its own storage, with both derived from the same captured frame.
-            System.arraycopy(pixels, 0, aimPixels, 0, pixels.length);
+            // Separate cursors, shared read-only pixels. Join before the next write.
             pending = CompletableFuture.supplyAsync(() -> detectReticle(aimPixels), aimWorker);
         }
         long start = SystemClock.elapsedRealtimeNanos();
@@ -240,8 +242,10 @@ public final class CoastalModels implements AutoCloseable {
         int w = (int) Math.rint(box.w()), h = (int) Math.rint(box.h());
         if (w < 1 || h < 1 || x < 0 || y < 0 || w > 192 || h > 160 || x > W - w || y > H - h) return 0;
         if (crop == null) crop = new int[192 * 160];
+        IntBuffer rows = pixels.duplicate();
         for (int i = 0; i < h; ++i) {
-            System.arraycopy(pixels, (y + i) * W + x, crop, i * w, w);
+            rows.position((y + i) * W + x);
+            rows.get(crop, i * w, w);
         }
         return API.maapetit_fish_heading_v1(crop, w * h * Integer.BYTES, w, h);
     }
@@ -271,14 +275,18 @@ public final class CoastalModels implements AutoCloseable {
                     || (lastFullScan != 0 && now - lastFullScan < 300));
             if (!fast) lastFullScan = now;
             Detection detection;
+            long detectNs;
+            CoastMask.Result result;
             android.os.Trace.beginSection(fast ? "MaaPetit.search" : "MaaPetit.fish");
             try {
                 detection = new Detection(detectFish(fast ? search : fish), null, 0);
             } finally {
                 android.os.Trace.endSection();
+                detectNs = android.os.SystemClock.elapsedRealtimeNanos() - start;
+                // Never overwrite the viewport while the worker is reading it,
+                // even if fish detection fails or the caller is interrupted.
+                result = pending.join();
             }
-            long detectNs = android.os.SystemClock.elapsedRealtimeNanos() - start;
-            var result = pending.get();
             return new Scan(result.mask(), detection, view, start, result.completedNs(), detectNs, fast);
         } finally {
             android.os.Trace.endSection();
@@ -361,7 +369,7 @@ public final class CoastalModels implements AutoCloseable {
         };
     }
 
-    private Reticle detectReticle(int[] image) {
+    private Reticle detectReticle(IntBuffer image) {
         long start = SystemClock.elapsedRealtimeNanos();
         int count = finder.find(image);
         proposals = count;
@@ -377,7 +385,7 @@ public final class CoastalModels implements AutoCloseable {
         return null;
     }
 
-    private Reticle classify(int[] image, int cx, int cy, double score, State state, boolean invalid) {
+    private Reticle classify(IntBuffer image, int cx, int cy, double score, State state, boolean invalid) {
         FloatBuffer logits = reticle.classify(image, cx, cy);
         if (logits.remaining() != LABELS.length) throw new IllegalStateException("Unexpected reticle_cls output");
         int best = 0;

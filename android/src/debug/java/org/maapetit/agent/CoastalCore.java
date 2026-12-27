@@ -5,6 +5,7 @@ import com.sun.jna.Library;
 import com.sun.jna.Native;
 import com.sun.jna.Pointer;
 import java.nio.ByteOrder;
+import java.nio.IntBuffer;
 
 /** Ownership and pixel layout for petit_agent.h. Shared frame storage. */
 final class CoastalCore {
@@ -13,12 +14,12 @@ final class CoastalCore {
         int maapetit_coastal_rgba_v1(Pointer plane, int length, int[] bgra, int capacity);
         int maapetit_coastal_observe_v2(int[] bgra, int length);
         int maapetit_coastal_scan_hud_v1(int[] bgra, int length);
-        int maapetit_coastal_view_v1(int[] bgra, int length, int[] view, int capacity);
+        int maapetit_coastal_view_v1(int[] bgra, int length, IntBuffer view, int capacity);
         int maapetit_coastal_aligned_v2(double rx, double ry, double[] fish, int count);
         int maapetit_coastal_drag_v1(int[] point, double rx, double ry, double[] fish, int count);
-        int maapetit_coastal_input_v1(int[] view, int bytes, int cx, int cy, Pointer out, int count);
+        int maapetit_coastal_input_v1(IntBuffer view, int bytes, int cx, int cy, Pointer out, int count);
         Pointer maapetit_reticle_new_v1(byte[] miss, byte[] hit, int size);
-        int maapetit_reticle_candidates_v1(Pointer detector, int[] pixels, int bytes, double[] out, int count);
+        int maapetit_reticle_candidates_v1(Pointer detector, IntBuffer pixels, int bytes, double[] out, int count);
         void maapetit_reticle_free_v1(Pointer detector);
     }
 
@@ -62,15 +63,15 @@ final class CoastalCore {
     }
 
     /** Normalize the same frame most recently passed to observe(). */
-    void desktopView(int[] output) {
-        if (AGENT.maapetit_coastal_view_v1(pixels, pixels.length * 4, output, output.length * 4) != 0) {
+    void desktopView(IntBuffer output) {
+        if (AGENT.maapetit_coastal_view_v1(pixels, pixels.length * 4, output, output.capacity() * 4) != 0) {
             throw new IllegalStateException("Invalid frame size");
         }
     }
 
-    static void fillTensor(int[] pixels, int cx, int cy, java.nio.FloatBuffer input) {
+    static void fillTensor(IntBuffer pixels, int cx, int cy, java.nio.FloatBuffer input) {
         input.clear();
-        int code = AGENT.maapetit_coastal_input_v1(pixels, pixels.length * 4,
+        int code = AGENT.maapetit_coastal_input_v1(pixels, pixels.capacity() * 4,
                 cx, cy, Native.getDirectBufferPointer(input), input.capacity());
         if (code != 0) throw new IllegalArgumentException("Invalid model input shape");
     }
@@ -128,9 +129,9 @@ final class CoastalCore {
             if (handle == null) throw new IllegalArgumentException("Invalid reticle templates");
         }
 
-        int find(int[] pixels) {
+        int find(IntBuffer pixels) {
             while (true) {
-                int count = AGENT.maapetit_reticle_candidates_v1(handle, pixels, pixels.length * 4,
+                int count = AGENT.maapetit_reticle_candidates_v1(handle, pixels, pixels.capacity() * 4,
                         proposals, proposals.length / 4);
                 if (count < 0) throw new IllegalStateException("Reticle detection failed");
                 if (count <= proposals.length / 4) return count;
