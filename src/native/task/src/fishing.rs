@@ -162,7 +162,6 @@ enum EndCue {
 
 #[derive(Default)]
 pub struct Reel {
-    pub(crate) heartbeat: Option<std::time::Duration>,
     tension: Tension,
     seen: bool,
     ending: Option<EndCue>,
@@ -255,18 +254,12 @@ impl Reel {
                 ReelAction::Hold
             };
         }
-        // On a long fight, repeated red episodes prove the warning is
-        // visible. Constant white-line pauses let strong fish undo each
-        // pull. Keep the fallback for short fights and red-blind frames.
-        let blind = elapsed < 10_000 || self.tension.events() < 2;
         match self.tension.sample(
             elapsed as f64 / 1000.,
             red,
             since_input as f64 / 1000.,
             PULSE_MS as f64 / 1000.,
-            self.heartbeat
-                .filter(|_| self.seen && blind)
-                .map(|d| d.as_secs_f64()),
+            None,
         ) {
             Pull::Hold => ReelAction::Hold,
             _ => ReelAction::Rest,
@@ -335,14 +328,12 @@ mod tests {
     }
 
     #[test]
-    fn keep_pulling_on_white_only_after_repeated_red_warnings() {
-        let mut r = Reel {
-            heartbeat: Some(std::time::Duration::from_millis(480)),
-            ..Reel::default()
-        };
+    fn white_and_yellow_lines_need_no_periodic_release() {
+        let mut r = Reel::default();
+        assert_eq!(r.update(533, true, false, true, 533), Hold);
         assert_eq!(r.update(1100, true, true, true, 120), Rest);
-        assert_eq!(r.update(2000, true, false, true, 500), Rest);
-        assert_eq!(r.update(10000, true, false, true, 500), Rest);
+        assert_eq!(r.update(2000, true, false, true, 500), Hold);
+        assert_eq!(r.update(10000, true, false, true, 8500), Hold);
         assert_eq!(r.update(10200, true, true, true, 120), Rest);
         assert_eq!(r.update(11000, true, false, true, 500), Hold);
         assert_eq!(r.update(11500, true, true, true, 1000), Rest);

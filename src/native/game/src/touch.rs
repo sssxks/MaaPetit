@@ -36,9 +36,7 @@ pub struct Session {
 impl Session {
     pub fn new(task: Run) -> Self {
         Self {
-            // On narrow mobile line segments, use the desktop red-blind
-            // cadence as a fallback. Red observations still take priority.
-            task: task.with_reel_heartbeat(std::time::Duration::from_millis(480)),
+            task,
             terrain: Terrain::default(),
             walk_start: None,
             stick: None,
@@ -593,6 +591,47 @@ mod tests {
         };
         assert_eq!(s.frame(1020, hit, true, 100, true), Some(Command::Release));
         assert_eq!(s.task.request(), Request::Bite);
+    }
+
+    #[test]
+    fn white_line_stays_held_until_the_first_red_frame() {
+        let mut s = Session::continuous(Run::new(Mode::Single, 0));
+        let ready = CastObservation {
+            ready: true,
+            fish: true,
+            ..Default::default()
+        };
+        let hit = CastObservation {
+            hit: true,
+            ..Default::default()
+        };
+        let hook = CastObservation {
+            bite: true,
+            ..Default::default()
+        };
+        let wheel = |red| CastObservation {
+            reel: true,
+            red,
+            ..Default::default()
+        };
+        assert_eq!(s.frame(30325, ready, false, 0, false), Some(Command::Aim));
+        assert_eq!(s.frame(30939, hit, true, 614, true), Some(Command::Release));
+        assert_eq!(
+            s.frame(36313, hook, false, 5374, false),
+            Some(Command::Hold)
+        );
+        // Actual white/yellow wheel observations from a recorded fight.
+        // A held touch must not reset its age on a repeated Hold command.
+        for elapsed in [288, 533, 1125, 1756, 2376, 2966] {
+            assert_eq!(
+                s.frame(36313 + elapsed, wheel(false), true, elapsed, false),
+                Some(Command::Hold)
+            );
+        }
+        assert_eq!(
+            s.frame(39388, wheel(true), true, 3075, false),
+            Some(Command::Rest)
+        );
     }
 
     #[test]

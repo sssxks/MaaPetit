@@ -173,7 +173,6 @@ pub struct Report {
 
 pub struct Run {
     timing: CastTiming,
-    heartbeat: Option<std::time::Duration>,
     report: Report,
     energy: Energy,
     meals_left: Option<u8>,
@@ -270,13 +269,6 @@ impl Run {
         true
     }
 
-    /// A fallback for red-blind adapters. After repeated warnings in a long
-    /// fight we can rely on the line. Never release before the wheel appears.
-    pub fn with_reel_heartbeat(mut self, interval: std::time::Duration) -> Self {
-        self.heartbeat = Some(interval);
-        self
-    }
-
     pub fn with_moving_camera(mut self) -> Self {
         self.patrol.moving_camera = true;
         self
@@ -321,7 +313,6 @@ impl Run {
         Self {
             mode,
             timing: CastTiming::default(),
-            heartbeat: None,
             max_casts: Some(limits.casts.into()),
             energy: Energy::Normal,
             meals_left: Some(limits.meals),
@@ -630,9 +621,6 @@ impl Run {
             return Some(Command::Retract);
         }
         if waiting && action == Action::Hold {
-            if let Cast::Reeling { reel, .. } = cast {
-                reel.heartbeat = self.heartbeat;
-            }
             self.report.bites += 1;
             self.energy = Energy::Normal;
         }
@@ -967,21 +955,19 @@ mod tests {
     }
 
     #[test]
-    fn heartbeat_rests_only_after_a_visible_wheel_and_counts_no_red_events() {
+    fn first_rest_requires_a_warning_while_the_wheel_is_visible() {
         let wheel = || Observation {
             reel: true,
             ..Default::default()
         };
-        let mut run = Run::island().with_reel_heartbeat(std::time::Duration::from_millis(480));
+        let mut run = Run::island();
         face(&mut run, 0);
         begin_reel(&mut run, 1000);
         assert_eq!(
             run.frame(4010, Observation::default(), true, 510),
             Some(Command::Hold)
         );
-        assert_eq!(run.frame(4030, wheel(), true, 530), Some(Command::Rest));
-        assert_eq!(run.frame(4060, wheel(), false, 30), Some(Command::Rest));
-        assert_eq!(run.frame(4090, wheel(), false, 60), Some(Command::Hold));
+        assert_eq!(run.frame(4030, wheel(), true, 530), Some(Command::Hold));
         assert_eq!(run.red_pauses(), Some(0));
         assert_eq!(
             run.frame(
@@ -991,18 +977,13 @@ mod tests {
                     ..wheel()
                 },
                 true,
-                110
+                700
             ),
             Some(Command::Rest)
         );
         assert_eq!(run.red_pauses(), Some(1));
-        let mut ordinary = Run::island();
-        face(&mut ordinary, 0);
-        begin_reel(&mut ordinary, 1000);
-        assert_eq!(
-            ordinary.frame(4030, wheel(), true, 530),
-            Some(Command::Hold)
-        );
+        assert_eq!(run.frame(4230, wheel(), false, 30), Some(Command::Rest));
+        assert_eq!(run.frame(4260, wheel(), false, 60), Some(Command::Hold));
     }
 
     fn hook(run: &mut Run, t: u64) {
