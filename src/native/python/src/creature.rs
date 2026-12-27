@@ -1,5 +1,5 @@
 use super::species::badge;
-use petit_task::creature::{Catalog, Kind, harvest_aliases};
+use petit_task::{CreatureCatalog as Catalog, CreatureKind as Kind, harvest_aliases};
 use pyo3::prelude::*;
 use std::collections::HashMap;
 

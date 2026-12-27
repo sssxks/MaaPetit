@@ -1,7 +1,7 @@
 use super::super::vision::TextHit;
 use super::{catalog, Event, Rarity};
 use image::{GrayImage, Luma};
-use petit_task::harvest::{self, Hit};
+use petit_task::{desktop_dialogue, desktop_lines, HarvestHit};
 
 pub(super) const STACK: [i32; 4] = [64, 326, 450, 128];
 pub(super) const DIALOGUE: [i32; 4] = [370, 536, 530, 136];
@@ -19,7 +19,7 @@ fn white(p: [u8; 3]) -> bool {
     value(p) > 205 && neutral(p, 55)
 }
 
-pub(super) use petit_task::harvest::state::Signature;
+pub(super) use petit_task::ToastSignature as Signature;
 
 fn signature(pixels: &Pixels, [x, y, w, h]: [i32; 4], stroke: fn([u8; 3]) -> bool) -> Signature {
     let points = (y..y + h).step_by(2).flat_map(|row| {
@@ -158,7 +158,7 @@ impl Toast {
         self.flags == other.flags && self.signature.same(&other.signature)
     }
     pub(super) fn rows(&self, hits: &[TextHit]) -> [Option<Row>; 2] {
-        let lines = harvest::desktop_lines(&ocr_hits(hits), STACK);
+        let lines = desktop_lines(&ocr_hits(hits), STACK);
         let mut flags = self.flags.into_iter();
         lines.map(|row| {
             let (friend, badge) = flags.next().unwrap();
@@ -179,9 +179,9 @@ impl Toast {
     }
 }
 
-fn ocr_hits(hits: &[TextHit]) -> Vec<Hit<'_>> {
+fn ocr_hits(hits: &[TextHit]) -> Vec<HarvestHit<'_>> {
     hits.iter()
-        .map(|h| Hit {
+        .map(|h| HarvestHit {
             text: &h.text,
             score: h.score,
             rect: [h.rect.x, h.rect.y, h.rect.width, h.rect.height],
@@ -194,5 +194,5 @@ pub(super) struct Row {
 }
 
 pub(super) fn dialogue(hits: &[TextHit]) -> Option<Event> {
-    catalog::dialogue(&harvest::desktop_dialogue(&ocr_hits(hits), DIALOGUE))
+    catalog::dialogue(&desktop_dialogue(&ocr_hits(hits), DIALOGUE))
 }

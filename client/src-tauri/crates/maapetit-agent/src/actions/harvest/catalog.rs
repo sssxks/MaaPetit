@@ -1,10 +1,9 @@
 //! Desktop and mobile catches share the handbook's canonical ledger names.
 use super::{CatchKind, Event, Rarity};
 use maapetit_account::Catch;
-use petit_task::harvest::{Desktop, Observation};
 use petit_task::{
-    creature::{compact, Catalog, Kind},
-    FishRarity,
+    compact_creature_name as compact, CreatureCatalog as Catalog, CreatureKind as Kind,
+    DesktopHarvest as Desktop, FishRarity, HarvestObservation as Observation,
 };
 use serde::Deserialize;
 use std::{collections::HashSet, sync::LazyLock};
@@ -95,7 +94,7 @@ mod tests {
     use super::*;
     #[test]
     fn all_species_round_trip_and_english_aliases_keep_their_category() {
-        for e in petit_task::creature::handbook() {
+        for e in petit_task::handbook() {
             let name = &e.names["zh-CN"];
             let expected = toast(name, None).unwrap();
             assert_eq!(expected.catch.name.as_ref(), Some(name));

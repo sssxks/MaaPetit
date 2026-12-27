@@ -1,6 +1,10 @@
 use crate::{creature::CreatureCatalog, species::badge};
-use petit_task::harvest::state::{self, Decision, Marks, Recent, Signature, Watcher};
-use petit_task::harvest::{Badge, Hit, Materials, Observation, Resident, Slot};
+use petit_task::{
+    CatchMarks as Marks, HarvestBadge as Badge, HarvestDecision as Decision, HarvestHit as Hit,
+    HarvestMaterials as Materials, HarvestObservation as Observation, HarvestSlot as Slot,
+    HarvestWatcher as Watcher, RecentCatch as Recent, ResidentHarvest as Resident,
+    ToastSignature as Signature,
+};
 use pyo3::{
     buffer::{Element, PyBuffer},
     types::{PyBytes, PyList},
@@ -81,7 +85,7 @@ impl HarvestReader {
     fn dialogue(&self, lines: Vec<String>) -> Option<Reading> {
         let lines: Vec<_> = lines
             .iter()
-            .map(|s| petit_task::harvest::trim_ocr(s))
+            .map(|s| petit_task::trim_ocr(s))
             .filter(|s| !s.is_empty())
             .collect();
         self.reader().dialogue(&lines).map(reading)
@@ -151,7 +155,7 @@ where
             .zip(mask.chunks_exact_mut(cols))
         {
             for (pixel, sample) in row.chunks_exact(channels).step_by(2).zip(out) {
-                *sample = u8::from(state::glyph(pixel.iter().copied()));
+                *sample = u8::from(petit_task::toast_glyph(pixel.iter().copied()));
             }
         }
         Ok(())
@@ -166,15 +170,15 @@ impl HarvestWatcher {
     }
 
     #[classattr]
-    const TOAST_RESET_GRACE: f64 = state::RESET.as_secs_f64();
+    const TOAST_RESET_GRACE: f64 = petit_task::TOAST_RESET_GRACE.as_secs_f64();
     #[classattr]
-    const BOTTOM_REEMIT_GUARD: f64 = state::REEMIT.as_secs_f64();
+    const BOTTOM_REEMIT_GUARD: f64 = petit_task::BOTTOM_REEMIT_GUARD.as_secs_f64();
     #[classattr]
-    const RECENT_CATCH_WINDOW: f64 = state::RECENT.as_secs_f64();
+    const RECENT_CATCH_WINDOW: f64 = petit_task::RECENT_CATCH_WINDOW.as_secs_f64();
     #[classattr]
-    const FISH_SUPPRESS_WINDOW: f64 = state::SUPPRESS;
+    const FISH_SUPPRESS_WINDOW: f64 = petit_task::FISH_SUPPRESS_WINDOW;
     #[classattr]
-    const DIALOGUE_DEDUP_WINDOW: f64 = state::DEDUP;
+    const DIALOGUE_DEDUP_WINDOW: f64 = petit_task::DIALOGUE_DEDUP_WINDOW;
 
     #[staticmethod]
     fn mask<'py>(frame: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBytes>> {

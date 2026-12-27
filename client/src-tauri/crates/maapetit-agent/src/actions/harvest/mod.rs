@@ -6,7 +6,9 @@ mod tests;
 
 use super::vision::{Frame, TextHit};
 use maapetit_account::{Catch, CatchKind, Rarity};
-use petit_task::harvest::state::{Marks, Stack, RECENT, REEMIT, RESET};
+use petit_task::{
+    CatchMarks, ToastStack, BOTTOM_REEMIT_GUARD, RECENT_CATCH_WINDOW, TOAST_RESET_GRACE,
+};
 use screen::{Row, Signature, Toast};
 use std::time::{Duration, Instant};
 
@@ -22,7 +24,7 @@ pub(super) struct Watcher {
     next: Option<Instant>,
     absent: Option<Instant>,
     toast: Option<Toast>,
-    stack: Stack,
+    stack: ToastStack,
     recent: Vec<(Instant, Event)>,
     dialogue: Option<Signature>,
     visible: Option<Event>,
@@ -59,7 +61,7 @@ impl Watcher {
         }
         self.next = Some(now + Duration::from_millis(180));
         self.recent
-            .retain(|(at, _)| now.saturating_duration_since(*at) <= RECENT);
+            .retain(|(at, _)| now.saturating_duration_since(*at) <= RECENT_CATCH_WINDOW);
         let pixels = bgr.as_chunks::<3>().0;
         let mut events = Vec::new();
         if let Some(toast) = Toast::detect(pixels) {
@@ -76,7 +78,7 @@ impl Watcher {
             }
         } else {
             self.toast = None;
-            if now - *self.absent.get_or_insert(now) >= RESET {
+            if now - *self.absent.get_or_insert(now) >= TOAST_RESET_GRACE {
                 self.stack.clear();
             }
         }
@@ -112,10 +114,9 @@ impl Watcher {
             if self.stack.consume(&row.key) {
                 let switched = slot == 1 && self.stack.switched(&row.key);
                 if !switched
-                    || self
-                        .recent
-                        .iter()
-                        .any(|(t, e)| e.catch.name == event.catch.name && now - *t < REEMIT)
+                    || self.recent.iter().any(|(t, e)| {
+                        e.catch.name == event.catch.name && now - *t < BOTTOM_REEMIT_GUARD
+                    })
                 {
                     continue;
                 }
@@ -140,11 +141,11 @@ impl Watcher {
             .find(|(_, e)| e.kind == event.kind && e.catch.name == event.catch.name)
         {
             let old = &mut recent.catch;
-            let mut marks = Marks {
+            let mut marks = CatchMarks {
                 radiant: old.radiant,
                 is_new: old.is_new,
             };
-            let Some(extra) = marks.upgrade(Marks {
+            let Some(extra) = marks.upgrade(CatchMarks {
                 radiant: event.catch.radiant,
                 is_new: event.catch.is_new,
             }) else {

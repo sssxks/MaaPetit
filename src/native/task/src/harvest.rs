@@ -3,7 +3,7 @@
 //! complete rows. Resident OCR can recover individual fragments of a row.
 mod rows;
 pub use rows::{Hit, Rows, Slot, desktop_dialogue, desktop_lines};
-pub mod state;
+pub(crate) mod state;
 
 use crate::{
     FishRarity as Rarity,
