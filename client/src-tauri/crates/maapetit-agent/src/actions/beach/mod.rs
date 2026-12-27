@@ -44,6 +44,7 @@ mod recording;
 mod reef;
 #[cfg(test)]
 mod replay;
+mod returning;
 mod reward;
 mod route;
 mod runtime;
