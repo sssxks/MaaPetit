@@ -9,7 +9,7 @@ use super::{
     shore::{self, count, ratio},
     survey::Sighting,
 };
-use petit_game::pc::steering::Turn;
+use petit_game::Turn;
 const BACK: [usize; 4] = [585, 465, 695, 600];
 const RETREAT: Walk = Walk {
     forward: -1,
