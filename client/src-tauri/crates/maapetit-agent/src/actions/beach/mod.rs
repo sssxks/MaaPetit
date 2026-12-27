@@ -23,6 +23,7 @@ impl Detection {
 
 mod desktop;
 mod frame;
+mod guard;
 mod motion;
 mod options;
 mod overlay;
