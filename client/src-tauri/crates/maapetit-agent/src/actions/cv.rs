@@ -206,3 +206,146 @@ pub(super) fn peak(scores: Vec<f32>, width: usize) -> (f64, usize, usize) {
     }
     best
 }
+
+impl Cv {
+    pub fn ellipse(
+        &self,
+        mask: &[u8],
+        w: usize,
+        radius: i32,
+        iterations: i32,
+        erode: bool,
+    ) -> Option<Vec<u8>> {
+        type Make = unsafe extern "C" fn(i32, i32, i32, i32, i32, *const i32) -> *mut c_void;
+        type Apply = unsafe extern "C" fn(*const Mat, *mut Mat, *mut c_void, i32);
+        type Free = unsafe extern "C" fn(*mut *mut c_void);
+        assert!((1..=64).contains(&radius) && (1..=16).contains(&iterations));
+        let src = self.header(mask.as_ptr().cast_mut(), mask.len(), w, 1, 0);
+        let mut out = vec![0u8; mask.len()];
+        let mut dst = self.header(out.as_mut_ptr(), out.len(), w, 1, 0);
+        // SAFETY: imgproc_c.h, matching CV_8UC1 buffers and a centred CV_SHAPE_ELLIPSE.
+        // Resolve every symbol before allocating the owned kernel.
+        unsafe {
+            let make = std::mem::transmute::<*const c_void, Make>(
+                self._library
+                    .GetProcAddress("cvCreateStructuringElementEx")
+                    .ok()?,
+            );
+            let apply = std::mem::transmute::<*const c_void, Apply>(
+                self._library
+                    .GetProcAddress(if erode { "cvErode" } else { "cvDilate" })
+                    .ok()?,
+            );
+            let free = std::mem::transmute::<*const c_void, Free>(
+                self._library
+                    .GetProcAddress("cvReleaseStructuringElement")
+                    .ok()?,
+            );
+            let s = radius * 2 + 1;
+            let mut k = make(s, s, radius, radius, 2, std::ptr::null());
+            if k.is_null() {
+                return None;
+            }
+            apply(&src, &mut dst, k, iterations);
+            free(&mut k);
+        }
+        Some(out)
+    }
+    pub fn distance(&self, mask: &[u8], w: usize) -> Option<Vec<f32>> {
+        type Distance =
+            unsafe extern "C" fn(*const Mat, *mut Mat, i32, i32, *const f32, *mut Mat, i32);
+        let src = self.header(mask.as_ptr().cast_mut(), mask.len(), w, 1, 0);
+        let mut out = vec![0f32; mask.len()];
+        let mut dst = self.header(out.as_mut_ptr(), out.len(), w, 1, 5);
+        // SAFETY: cvDistTransform, CV_DIST_L2 with 5x5 mask, no label output.
+        unsafe {
+            let transform = std::mem::transmute::<*const c_void, Distance>(
+                self._library.GetProcAddress("cvDistTransform").ok()?,
+            );
+            transform(
+                &src,
+                &mut dst,
+                2,
+                5,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                0,
+            );
+        }
+        Some(out)
+    }
+    pub fn contours(&self, mask: &[u8], w: usize) -> Option<Vec<Vec<[i32; 2]>>> {
+        #[repr(C)]
+        struct Seq {
+            flags: i32,
+            header_size: i32,
+            prev: *const Seq,
+            next: *const Seq,
+            parent: *const Seq,
+            child: *const Seq,
+            total: i32,
+            elem_size: i32,
+        }
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct Pair(i32, i32);
+        type New = unsafe extern "C" fn(i32) -> *mut c_void;
+        type Free = unsafe extern "C" fn(*mut *mut c_void);
+        type Find = unsafe extern "C" fn(
+            *mut Mat,
+            *mut c_void,
+            *mut *const Seq,
+            i32,
+            i32,
+            i32,
+            Pair,
+        ) -> i32;
+        type CopyPoints = unsafe extern "C" fn(*const Seq, *mut [i32; 2], Pair) -> *mut c_void;
+        // cvFindContours clears the outermost row/column. Supply the same
+        // one-pixel border and negative offset as the OpenCV C++ wrapper.
+        let h = mask.len() / w;
+        let mut padded = vec![0u8; (w + 2) * (h + 2)];
+        for (row, src) in padded
+            .chunks_exact_mut(w + 2)
+            .skip(1)
+            .zip(mask.chunks_exact(w))
+        {
+            row[1..=w].copy_from_slice(src)
+        }
+        let mut src = self.header(padded.as_mut_ptr(), padded.len(), w + 2, 1, 0);
+        let mut result = vec![];
+        // SAFETY: core_c.h and imgproc_c.h. Seq represents the stable prefix
+        // of CvSeq. Storage owns all links until release. The oversized header
+        // accommodates CvContour. CHAIN_APPROX_NONE emits CvPoint (two ints).
+        unsafe {
+            let new = std::mem::transmute::<*const c_void, New>(
+                self._library.GetProcAddress("cvCreateMemStorage").ok()?,
+            );
+            let free = std::mem::transmute::<*const c_void, Free>(
+                self._library.GetProcAddress("cvReleaseMemStorage").ok()?,
+            );
+            let find = std::mem::transmute::<*const c_void, Find>(
+                self._library.GetProcAddress("cvFindContours").ok()?,
+            );
+            let copy = std::mem::transmute::<*const c_void, CopyPoints>(
+                self._library.GetProcAddress("cvCvtSeqToArray").ok()?,
+            );
+            let mut mem = new(0);
+            if mem.is_null() {
+                return None;
+            }
+            let mut head = std::ptr::null();
+            find(&mut src, mem, &mut head, 160, 1, 1, Pair(-1, -1));
+            while let Some(seq) = head.as_ref() {
+                if seq.elem_size == 8 && seq.total > 0 {
+                    let mut pts = vec![[0, 0]; seq.total as usize];
+                    copy(head, pts.as_mut_ptr(), Pair(0, seq.total));
+                    result.push(pts);
+                }
+                head = seq.next;
+            }
+            free(&mut mem);
+        }
+        Some(result)
+    }
+}
