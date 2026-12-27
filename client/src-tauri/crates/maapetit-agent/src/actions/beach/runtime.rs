@@ -50,6 +50,8 @@ pub(super) struct Run<H: Host> {
     pub network: Network,
     pub reconnects: Vec<f64>,
     pub next_popup: f64,
+    pub popup: Option<super::overlay::Cue>,
+    pub toast: Option<image::GrayImage>,
     pub next_status: f64,
     pub grace: f64,
     pub recoveries: u32,
@@ -117,6 +119,10 @@ impl<H: Host> Run<H> {
             network,
             reconnects: vec![],
             next_popup: 0.,
+            popup: None,
+            toast: image::open(images.join("exploration/food_no_stamina.png"))
+                .ok()
+                .map(|v| v.into_luma8()),
             next_status: 0.,
             grace: 0.,
             recoveries: 0,
