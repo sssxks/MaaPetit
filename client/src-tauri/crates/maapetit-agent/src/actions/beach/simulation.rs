@@ -60,6 +60,7 @@ struct Replay {
     after: Option<Rc<Frame>>,
     clock: f64,
     events: Vec<Value>,
+    journal: Vec<&'static str>,
     held: std::collections::BTreeSet<&'static str>,
     cancel: usize,
     remaining: usize,
@@ -159,11 +160,16 @@ impl Host for Replay {
     }
     fn journal(
         &mut self,
-        _: Option<&Frame>,
-        _: Option<&Value>,
-        _: Option<(Reward, bool)>,
+        frame: Option<&Frame>,
+        progress: Option<&Value>,
+        reward: Option<(Reward, bool)>,
     ) -> Result {
-        panic!("journal disabled")
+        if let Some((r, upgrade)) = reward {
+            assert!(frame.is_some() && !upgrade);
+            assert_eq!(progress.unwrap()["attempts"], 1);
+            self.journal.push(r.name);
+        }
+        Ok(())
     }
 }
 #[test]
@@ -231,6 +237,7 @@ fn replay_events() {
             clock: 0.,
             events: vec![],
             held: Default::default(),
+            journal: vec![],
             cancel: if name == "cancel" { 5 } else { usize::MAX },
             remaining: if chase.is_some() {
                 6
@@ -244,7 +251,7 @@ fn replay_events() {
                 220
             },
         };
-        let opts=Options::parse(&json!({"auto_eat":!matches!(name.as_str(),"disabled"|"low"),"contour_patrol":!full,"max_catches":1,"record_harvest":false,"continuous_patrol":matches!(name.as_str(),"wide"|"ring")})).unwrap();
+        let opts=Options::parse(&json!({"auto_eat":!matches!(name.as_str(),"disabled"|"low"),"contour_patrol":!full,"max_catches":1,"record_harvest":full,"continuous_patrol":matches!(name.as_str(),"wide"|"ring")})).unwrap();
         let mut r = Run::load(
             io,
             opts,
@@ -252,6 +259,10 @@ fn replay_events() {
             &crate::test_support::resources(),
         )
         .unwrap();
+        let output = full.then(|| tempfile::tempdir_in(&dir).unwrap());
+        if let Some(tmp) = &output {
+            r.begin_recording(tmp.path());
+        }
         let result = if let Some((target, _)) = chase {
             r.pursue(target, r.io.frame.clone(), None, false, true, true)
         } else {
@@ -295,6 +306,27 @@ fn replay_events() {
             Err(Stop::Rescan) => "rescan",
             Err(_) => "fail",
         };
+        if let Some(tmp) = output {
+            let status = if result.is_ok() {
+                "completed"
+            } else {
+                "stopped"
+            };
+            r.checkpoint(status, "");
+            let data = fs::read(tmp.path().join("cache/beachcombing-last-run.json")).unwrap();
+            let meta: Value = serde_json::from_slice(&data).unwrap();
+            assert_eq!(meta["status"], status);
+            assert_eq!(meta["pending"], attempts - catches);
+            assert_eq!(meta["catches"], catches);
+            assert_eq!(r.io.journal, vec!["青蟹"; catches as usize]);
+            let file = tmp
+                .path()
+                .join("debug/beachcombing")
+                .join(meta["screenshot"].as_str().unwrap());
+            let screenshot = image::open(file).unwrap().into_rgb8();
+            let [x, y, _, _] = maapetit_diagnostic_images::uid_cover_bounds(1280, 720).unwrap();
+            assert_eq!(screenshot[(x, y)].0, [0; 3]);
+        }
         if events != r.io.events
             || code != actual
             || catches != r.results.catches
