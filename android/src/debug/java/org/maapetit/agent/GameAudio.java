@@ -31,13 +31,23 @@ public final class GameAudio {
     private static final int RATE = 48000;
     private static final int SOURCE = MediaRecorder.AudioSource.REMOTE_SUBMIX;
 
+    // One sequential stream per shell invocation. Returns a sample position
+    // in this recording, independent of host scheduling and ADB latency.
+    private static native long analyze(byte[] pcm, int bytes);
+
     public static void main(String[] args) {
         try {
             if (Process.myUid() != Process.SHELL_UID || android.os.Build.VERSION.SDK_INT < 31)
                 throw new IllegalStateException("Requires Android 12+ and ADB shell");
+            Context context = context();
+            var app = context.getPackageManager().getApplicationInfo(BuildConfig.APPLICATION_ID, 0);
+            var extracted = new File(app.nativeLibraryDir, "libpetit_agent.so");
+            System.load(extracted.isFile() ? extracted.getAbsolutePath()
+                    : app.sourceDir + "!/lib/arm64-v8a/libpetit_agent.so");
             if (args.length == 1 && args[0].equals("check-v1")) {
                 // Verify the bridge without registering a route or reading audio.
-                gameUid(context());
+                gameUid(context);
+                if (analyze(new byte[3840], 3840) != -1) throw new IllegalStateException("Audio probe failed");
             } else {
                 if (args.length != 3 || !args[0].matches("[1-9][0-9]{0,17}"))
                     throw new IllegalArgumentException("Expected recording id, seconds and output mode");
@@ -48,7 +58,7 @@ public final class GameAudio {
                     case "monitor" -> true;
                     default -> throw new IllegalArgumentException("Expected quiet or monitor");
                 };
-                capture(context(), Long.parseLong(args[0]), seconds, monitor);
+                capture(context, Long.parseLong(args[0]), seconds, monitor);
             }
         } catch (Exception | LinkageError failure) {
             failure.printStackTrace(System.err);
@@ -147,6 +157,9 @@ public final class GameAudio {
         byte[] block = new byte[3840]; // 20 ms of stereo s16le
         var timestamp = new AudioTimestamp();
         long[] starts = new long[seconds + 1];
+        long[] knocks = new long[seconds * 17 + 1];
+        int hits = 0;
+        long analysisNs = 0;
         int samples = 0;
         int frames = 0;
         File stop = new File("stop-audio");
@@ -159,6 +172,11 @@ public final class GameAudio {
                 if (n <= 0 || n % 4 != 0) throw new IOException("Incomplete audio block");
                 raw.write(block, 0, n);
                 frames += n / 4;
+                long before = SystemClock.elapsedRealtimeNanos();
+                long candidate = analyze(block, n);
+                analysisNs += SystemClock.elapsedRealtimeNanos() - before;
+                if (candidate < -1) throw new IOException("Invalid playback audio");
+                if (candidate >= 0) knocks[hits++] = candidate;
                 if (frames % RATE < n / 4
                         && record.getTimestamp(timestamp, AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS) {
                     starts[samples++] = timestamp.nanoTime - timestamp.framePosition * 1_000_000_000L / RATE;
@@ -176,7 +194,11 @@ public final class GameAudio {
                     .name("epoch_us").value(epoch * 1000 + origin / 1000).name("uptime_ns").value(origin)
                     .name("rate").value(RATE).name("channels").value(2).name("frames").value(frames)
                     .name("anchors").value(samples)
-                    .name("spread_us").value((starts[samples - 1] - starts[0]) / 1000).endObject();
+                    .name("spread_us").value((starts[samples - 1] - starts[0]) / 1000)
+                    .name("analysis_us").value(analysisNs / 1000)
+                    .name("knock_frames").beginArray();
+            for (int i = 0; i < hits; i++) out.value(knocks[i]);
+            out.endArray().endObject();
         }
     }
 }

@@ -1,3 +1,5 @@
+#[cfg(target_os = "android")]
+mod audio;
 mod catch;
 mod coastal;
 mod detection;

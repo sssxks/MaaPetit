@@ -4547,6 +4547,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "image",
+ "jni 0.21.1",
+ "petit-audio",
  "petit-flower",
  "petit-game",
  "petit-hud",
