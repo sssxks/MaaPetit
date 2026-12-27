@@ -776,31 +776,20 @@ fn write_status(
         _ => "default".to_string(),
     };
 
-    let config_dir = root.join("config");
-    std::fs::create_dir_all(&config_dir).map_err(|_| "无法创建配置目录。".to_string())?;
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(config_dir.join("account_state.lock"))
-        .map_err(|_| "无法打开账号状态锁文件。".to_string())?;
-    lock.lock()
-        .map_err(|_| "无法锁定账号状态文件。".to_string())?;
+    crate::account_state::update(root, |state| apply_status(state, target_key, clean_code, edit))
+}
 
-    let state_path = config_dir.join("account_state.json");
-    let mut state = read_json(&state_path)?
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({ "current_uid": Value::Null, "accounts": {} }));
-
+fn apply_status(
+    state: &mut Value,
+    target_key: String,
+    clean_code: &str,
+    edit: Edit,
+) -> Result<String, String> {
     let state_obj = state
         .as_object_mut()
         .ok_or_else(|| "账号状态格式无效。".to_string())?;
     if matches!(edit, Edit::Game(_)) && target_key.starts_with("CN:") {
         state_obj.insert("current_uid".into(), json!(target_key));
-    }
-    if !state_obj.get("accounts").is_some_and(Value::is_object) {
-        state_obj.insert("accounts".to_string(), json!({}));
     }
     let accounts_obj = state_obj
         .get_mut("accounts")
@@ -890,8 +879,6 @@ fn write_status(
     bucket_obj.insert("redeemed_records".to_string(), Value::Object(records_map));
     bucket_obj.insert("redeem_updated_at".to_string(), json!(now_iso));
 
-    let bytes = serde_json::to_vec_pretty(&state).map_err(|_| "账号状态编码失败。".to_string())?;
-    write_atomic(&state_path, bytes).map_err(|_| "无法保存账号状态文件。".to_string())?;
     Ok(target_key)
 }
 

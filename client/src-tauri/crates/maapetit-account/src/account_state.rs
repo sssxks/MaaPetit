@@ -3,7 +3,29 @@ use maapetit_storage::{get_app_data_dir, get_exe_directory, read_json};
 use serde_json::{json, Value};
 use std::path::Path;
 
-use super::account_rules::valid_account_key;
+use super::{account_rules::valid_account_key, lock::lock_file};
+
+/// Keep the same cross-process lock as the Python agent from the initial
+/// read through the atomic replacement. Preserve journals owned by other tasks.
+pub(super) fn update<T>(
+    root: &Path,
+    apply: impl FnOnce(&mut Value) -> Result<T, String>,
+) -> Result<T, String> {
+    let config = root.join("config");
+    std::fs::create_dir_all(&config).map_err(|_| "无法创建配置目录。")?;
+    let _guard = lock_file(&config.join("account_state.lock"), "账号状态文件")?;
+    let path = config.join("account_state.json");
+    let mut state = read_json(&path)?
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({ "current_uid": Value::Null, "accounts": {} }));
+    if !state["accounts"].is_object() {
+        state["accounts"] = json!({});
+    }
+    let result = apply(&mut state)?;
+    let bytes = serde_json::to_vec_pretty(&state).map_err(|_| "账号状态编码失败。")?;
+    maapetit_storage::write_atomic(&path, bytes).map_err(|_| "无法保存账号状态文件。")?;
+    Ok(result)
+}
 
 /// An index entry alone cannot establish ownership of a game account.
 pub(super) fn read_role(root: &Path, key: &str) -> Result<Option<Value>, String> {
