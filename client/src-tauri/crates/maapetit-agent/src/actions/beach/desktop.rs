@@ -190,11 +190,14 @@ impl<'a> Host for Desktop<'a> {
         }
     }
     fn scale(&self) -> f64 {
-        (self.view.0[2] as f64 / self.view.0[3] as f64 * 720. / 1280.).min(1.)
+        self.view.vertical()
     }
     fn capture(&mut self, cv: &Cv) -> Result<Rc<Frame<'a>>> {
         self.check()?;
-        let f = self.session.capture().ok_or("赶海截图失败。")?;
+        let Some(f) = self.session.capture() else {
+            self.check()?;
+            return Err("赶海截图失败。".into());
+        };
         self.view = View::detect(f.bgr(), f.width(), f.height()).ok_or("当前分辨率不支持赶海。")?;
         self.check()?;
         if self.view == REFERENCE && f.width() == 1280 && f.height() == 720 {

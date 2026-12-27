@@ -132,7 +132,11 @@ fn execute(session: &input::Session<'_>, params: &Value) -> Result<bool> {
             r.count.suppressed
         ))
     }
-    r.io.log(&r.summary(label, reason));
+    let mut summary = r.summary(label, reason);
+    if let Some(e) = &r.evidence {
+        summary.push_str(&e.note());
+    }
+    r.io.log(&summary);
     r.io.finish(end, reason)?;
     meta?;
     Ok(outcome.is_ok())

@@ -81,6 +81,14 @@ fn trim(current: &Path) {
     }
 }
 impl Evidence {
+    pub fn note(&self) -> String {
+        match (self.error, self.saved) {
+            (true, Some(_)) => format!("保存退出帧失败，保留最近一次截图 {}。", self.name()),
+            (true, None) => "保存退出帧失败。".into(),
+            (false, None) => "退出前没有有效游戏帧。".into(),
+            (false, Some(_)) => format!("退出帧已保存到 debug/beachcombing/{}。", self.name()),
+        }
+    }
     fn name(&self) -> &str {
         self.path.file_name().unwrap().to_str().unwrap()
     }
@@ -104,7 +112,11 @@ impl<H: Host> Run<H> {
             .filter(|v| v["status"] == "running")
         {
             let n = |k: &str| old[k].as_u64().unwrap_or(0);
-            self.io.log(&format!("上次赶海未记录结束，可能意外退出。最后确认收获 {} 只。出钳 {} 次，未确认收获 {} 次，结果待确认 {} 次。",n("catches"),n("attempts"),n("unconfirmed"),n("pending")));
+            let note = old["screenshot"]
+                .as_str()
+                .map(|name| format!("最近画面见 debug/beachcombing/{name}。"))
+                .unwrap_or_default();
+            self.io.log(&format!("上次赶海未记录结束，可能意外退出。最后确认收获 {} 只。出钳 {} 次，未确认收获 {} 次，结果待确认 {} 次。{note}",n("catches"),n("attempts"),n("unconfirmed"),n("pending")));
         }
         self.evidence = Some(Evidence {
             summary: Some(summary),
