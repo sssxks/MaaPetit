@@ -178,6 +178,27 @@ BITE_SCALES: tuple[float, ...]
 BITE_CC_THRESHOLD: float
 BITE_SQ_THRESHOLD: float
 
+TOOL_TAB_ROI: tuple[int, int, int, int]
+TOOL_TAB_BOTTOM: int
+TOOL_TAB_CC_THRESHOLD: float
+TOOL_TAB_SQ_THRESHOLD: float
+ROD_ACTION_ROI: tuple[int, int, int, int]
+ROD_ACTION_ACTIVE_ROI: tuple[int, int, int, int]
+ROD_ACTION_SCALES: tuple[float, ...]
+ROD_ACTION_CC_THRESHOLD: float
+DIM_ROD_MIN_BRIGHTNESS: int
+DIM_ROD_CC_THRESHOLD: float
+ASSIST_DIM_ROD_BITE_CC_THRESHOLD: float
+ASSIST_DIM_ROD_BITE_SQ_THRESHOLD: float
+
+class ToolTab:
+    def __init__(self, full: object, small: object, large: object) -> None: ...
+    def scores(self, crop: object, rows: int, key_rows: int) -> tuple[float, float]: ...
+
+class RodGlyphs:
+    def add(self, glyph: object) -> None: ...
+    def score(self, crop: object, min_brightness: int) -> float: ...
+
 class BiteSchedule:
     def local(self, center: tuple[int, int]) -> tuple[int, int, int, int] | None: ...
     def check_full(self, sampled_at: float, tried_local: bool) -> bool: ...

@@ -28,6 +28,20 @@ from maapetit._native import (
     RED_RELEASE_S,
     FishingReel,
     BiteIcons,
+    RodGlyphs,
+    ToolTab,
+    TOOL_TAB_ROI as TOOL_TAB_ROI,
+    TOOL_TAB_BOTTOM as TOOL_TAB_BOTTOM,
+    TOOL_TAB_CC_THRESHOLD as TOOL_TAB_CC_THRESHOLD,
+    TOOL_TAB_SQ_THRESHOLD as TOOL_TAB_SQ_THRESHOLD,
+    ROD_ACTION_ROI as ROD_ACTION_ROI,
+    ROD_ACTION_ACTIVE_ROI as ROD_ACTION_ACTIVE_ROI,
+    ROD_ACTION_SCALES as ROD_ACTION_SCALES,
+    ROD_ACTION_CC_THRESHOLD as ROD_ACTION_CC_THRESHOLD,
+    DIM_ROD_MIN_BRIGHTNESS as DIM_ROD_MIN_BRIGHTNESS,
+    DIM_ROD_CC_THRESHOLD as DIM_ROD_CC_THRESHOLD,
+    ASSIST_DIM_ROD_BITE_CC_THRESHOLD as ASSIST_DIM_ROD_BITE_CC_THRESHOLD,
+    ASSIST_DIM_ROD_BITE_SQ_THRESHOLD as ASSIST_DIM_ROD_BITE_SQ_THRESHOLD,
 )
 from maapetit.agent import video_annotations
 from maapetit.agent.img_types import Frame
@@ -1321,31 +1335,13 @@ def format_harvest_summary(
     return body
 
 
-# Normalized 1280x720 ROIs (scaled 2/3 from 1920x1080 verified coordinates, with upward/left
-# tolerance for ~21-25 px bordered-window titlebar/DPI capture offsets).
-TOOL_TAB_ROI = (1160, 535, 110, 95)
-# Covers both bordered windowed (x~1127..1176) and fullscreen 16:9 (x~1157..1200) idle rod
-# positions without reaching the jump icon (x>=1218) or the shifted active cast rod (x~1203..1246).
-ROD_ACTION_ROI = (1104, 598, 108, 114)
-# While aiming (holding LMB) or with the line cast in water, jump & Tab hide and
-# the same white fishing-rod action silhouette shifts +70 px to the right (x: 1133 -> 1203).
-ROD_ACTION_ACTIVE_ROI = (1176, 598, 90, 114)
 WHEEL_SEARCH_ROI = (390, 115, 500, 485)
 WHEEL_BADGE_ROI = (1035, 40, 235, 110)
 WHEEL_CENTER_XY = (640, 360)
 WHEEL_ROD_DEFAULT_XY = (642, 206)
 RED_LINE_ROI = (80, 100, 1120, 480)
 
-ASSIST_DIM_ROD_BITE_CC_THRESHOLD = 0.90
-ASSIST_DIM_ROD_BITE_SQ_THRESHOLD = 0.92
-
-TOOL_TAB_CC_THRESHOLD = 0.75
-TOOL_TAB_SQ_THRESHOLD = 0.75
-ROD_ACTION_CC_THRESHOLD = 0.62
-ROD_ACTION_SCALES = (1.0, 0.95, 0.90, 0.85)
 WHEEL_ROD_SCALES = (1.05, 1.0, 0.95, 0.90, 0.85)
-DIM_ROD_MIN_BRIGHTNESS = 170
-DIM_ROD_CC_THRESHOLD = 0.80
 WHEEL_ROD_CC_THRESHOLD = 0.62
 VK_TAB = 0x09
 
@@ -1656,40 +1652,30 @@ class ReelBackgroundModel:
         return aligned
 
 
+def _badge(template: Frame) -> ToolTab:
+    cap = template[12:]
+    h, w = cap.shape[:2]
+    if not h:
+        return ToolTab(template, template, template)
+    return ToolTab(template, cv2.resize(cap, (w, round(h * 0.9))), cv2.resize(cap, (w, round(h * 1.1))))
+
+
+def _badge_scores(
+    frame: Frame, badge: ToolTab, roi: tuple[int, int, int, int],
+) -> tuple[float, float]:
+    x, y, w, h = roi
+    lower = max(y + h, TOOL_TAB_BOTTOM)
+    crop = frame[y:lower, x:x+w]
+    if not crop.size:
+        return (0.0, 0.0)
+    return badge.scores(crop, h, max(0, TOOL_TAB_BOTTOM - y))
+
+
 def tool_tab_match_scores(
     frame: Frame, template: Frame, *, roi: tuple[int, int, int, int] = TOOL_TAB_ROI,
 ) -> tuple[float, float]:
-    """Match the idle Tab badge, allowing the equipped tool to change above the keycap."""
-    def scores(crop: Frame, tpl: Frame) -> tuple[float, float]:
-        th, tw = tpl.shape[:2]
-        if crop.shape[0] < th or crop.shape[1] < tw:
-            return (0.0, 0.0)
-        corr = cv2.matchTemplate(crop, tpl, cv2.TM_CCOEFF_NORMED)
-        _, cc, _, (x, y) = cv2.minMaxLoc(corr)
-        patch = crop[y:y + th, x:x + tw]
-        sq = 1.0 - float(cv2.matchTemplate(patch, tpl, cv2.TM_SQDIFF_NORMED)[0, 0])
-        return float(cc), sq
-
-    x, y, w, h = roi
-    full_scores = scores(frame[y:y + h, x:x + w], template)
-    if full_scores[0] >= TOOL_TAB_CC_THRESHOLD and full_scores[1] >= TOOL_TAB_SQ_THRESHOLD:
-        return full_scores
-
-    # The top of tool_tab.png includes the rim of the fishing tool. Compare only
-    # the bottom keycap so a watering bucket or a differently sized tool can match.
-    key_cap = template[12:]
-    kh, kw = key_cap.shape[:2]
-    if kh == 0:
-        return full_scores
-    # A larger tool above the keycap pushes it below the nominal ROI, so keep the
-    # original 660 px vertical slack while still honouring the mapped HUD x range.
-    crop = frame[y:min(660, frame.shape[0]), x:min(frame.shape[1], x + w)]
-    for scale in (1.0, 0.90, 1.10):
-        tpl = key_cap if scale == 1.0 else cv2.resize(key_cap, (kw, round(kh * scale)))
-        cc, sq = scores(crop, tpl)
-        if cc >= 0.82 and sq >= 0.85:
-            return cc, sq
-    return full_scores
+    """Match the idle badge or the keycap below another equipped tool."""
+    return _badge_scores(frame, _badge(template), roi)
 
 
 class FishingVision:
@@ -1709,7 +1695,8 @@ class FishingVision:
         self._bite_templates: list[tuple[float, Frame]] = []
         self._bite_icons: BiteIcons
         self._tool_tab: Frame | None = None
-        self._rod_action_templates: list[Frame] = []
+        self._tool_badge: ToolTab | None = None
+        self._rod_glyphs: RodGlyphs | None = None
         self._wheel_rod_mask: Frame | None = None
         self._wheel_rod_templates: list[Frame] = []
         self._load_templates()
@@ -1750,7 +1737,7 @@ class FishingVision:
         hx = self._horizontal_scale
         self._bite_templates.clear()
         self._bite_icons = BiteIcons()
-        self._rod_action_templates = []
+        self._rod_glyphs = None
         self._wheel_rod_templates = []
         self._tool_tab = None
         self._wheel_rod_mask = None
@@ -1777,11 +1764,12 @@ class FishingVision:
             th, tw = self._tool_tab.shape[:2]
             self._tool_tab = np.ascontiguousarray(cv2.resize(
                 self._tool_tab, (max(1, int(round(tw * hx))), th), interpolation=cv2.INTER_AREA))
+        self._tool_badge = _badge(self._tool_tab) if self._tool_tab is not None else None
         rod_action = self._load_gray("rod_action_icon.png")
         if rod_action is not None:
-            self._rod_action_templates = [
-                anisotropic_scale(rod_action, scale, hx) for scale in ROD_ACTION_SCALES
-            ]
+            self._rod_glyphs = RodGlyphs()
+            for scale in ROD_ACTION_SCALES:
+                self._rod_glyphs.add(anisotropic_scale(rod_action, scale, hx))
         wheel_rod = self._load_gray("wheel_rod_icon.png")
         self._wheel_rod_mask = wheel_rod
         if wheel_rod is not None:
@@ -1799,7 +1787,7 @@ class FishingVision:
 
     @property
     def rod_action_ready(self) -> bool:
-        return bool(self._rod_action_templates)
+        return self._rod_glyphs is not None
 
     @video_annotations.show_hook
     @timed_fn("recognition")
@@ -1843,11 +1831,9 @@ class FishingVision:
 
     def tool_tab_scores(self, frame: Frame) -> tuple[float, float]:
         self._sync_horizontal_scale()
-        if self._tool_tab is None:
+        if self._tool_badge is None:
             return (0.0, 0.0)
-        return tool_tab_match_scores(
-            frame, self._tool_tab, roi=hud_roi(TOOL_TAB_ROI, self._horizontal_scale),
-        )
+        return _badge_scores(frame, self._tool_badge, hud_roi(TOOL_TAB_ROI, self._horizontal_scale))
 
     def is_tool_visible(
         self,
@@ -1879,50 +1865,12 @@ class FishingVision:
         min_brightness: int = 195,
     ) -> float:
         """Match the skin-independent bottom-right white fishing-rod action silhouette."""
-        if not self._rod_action_templates:
-            return 0.0
         self._sync_horizontal_scale()
+        if self._rod_glyphs is None:
+            return 0.0
         rx, ry, rw, rh = hud_roi(roi, self._horizontal_scale)
         crop = frame[ry : ry + rh, rx : rx + rw]
-        if not crop.size:
-            return 0.0
-        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
-        v = hsv[:, :, 2]
-        s = hsv[:, :, 1]
-        h, w = v.shape
-
-        def _match(mask: Frame) -> float:
-            if int(np.count_nonzero(mask)) < 80:
-                return 0.0
-            return max(
-                (
-                    float(cv2.matchTemplate(mask, template, cv2.TM_CCOEFF_NORMED).max())
-                    for template in self._rod_action_templates
-                    if template.shape[0] <= h and template.shape[1] <= w
-                ),
-                default=0.0,
-            )
-
-        white_mask = ((v >= min_brightness) & (s <= 60)).astype(np.uint8) * 255
-        nz = int(np.count_nonzero(white_mask))
-        best = _match(white_mask) if nz >= 80 else 0.0
-        if best >= ROD_ACTION_CC_THRESHOLD:
-            return best
-
-        # Bright winter snow / pale pavement (V~195..215, low S) floods `white_mask` and drowns
-        # out the thin white rod silhouette. Re-segment using a tighter highlight cutoff and a
-        # local-contrast morphological white top-hat stroke mask so bright ground stays excluded.
-        fill_ratio = float(nz) / float(max(1, white_mask.size))
-        if fill_ratio >= 0.14:
-            hi_v = max(int(min_brightness) + 30, 225)
-            hi_mask = ((v >= hi_v) & (s <= 55)).astype(np.uint8) * 255
-            best = max(best, _match(hi_mask))
-            if best < ROD_ACTION_CC_THRESHOLD:
-                kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
-                tophat = cv2.morphologyEx(v, cv2.MORPH_TOPHAT, kernel)
-                th_mask = ((tophat >= 12) & (v >= min_brightness) & (s <= 65)).astype(np.uint8) * 255
-                best = max(best, _match(th_mask))
-        return best
+        return self._rod_glyphs.score(crop, min_brightness) if crop.size else 0.0
 
     def is_fishing_rod_equipped(self, frame: Frame) -> bool:
         """Return True when the bottom-right HUD shows the fishing rod as the idle active tool."""

@@ -1,3 +1,5 @@
+mod tools;
+
 use petit_hud::BiteProbe;
 use pyo3::{buffer::PyBuffer, exceptions::PyValueError, prelude::*};
 
@@ -72,6 +74,7 @@ impl BiteIcons {
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    tools::register(m)?;
     m.add_class::<BiteSchedule>()?;
     m.add("BITE_SEARCH_ROI", Rect::from(petit_hud::BITE_SEARCH_ROI))?;
     m.add(
