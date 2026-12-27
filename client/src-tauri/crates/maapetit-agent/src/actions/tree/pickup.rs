@@ -4,7 +4,7 @@ use super::super::{
     zh,
 };
 use super::Prompt;
-use image::{GrayImage, Luma};
+use image::GrayImage;
 use imageproc::contours::{find_contours, BorderType};
 use std::path::Path;
 
@@ -104,15 +104,16 @@ fn trailing(p: &Pixels, x: usize, y: usize) -> bool {
 }
 
 fn selected(p: &Pixels) -> Option<i32> {
-    let mask = GrayImage::from_fn(240, 260, |x, y| {
-        let [b, g, r] = p[(300 + y as usize) * 1280 + 860 + x as usize];
-        Luma([u8::from(
-            (37..=48).contains(&b) && (41..=51).contains(&g) && (48..=59).contains(&r),
-        )])
-    });
-    if mask.as_raw().iter().filter(|&&v| v != 0).take(100).count() < 100 {
+    let mut bytes = Vec::with_capacity(240 * 260);
+    for y in 300..560 {
+        bytes.extend(p[y * 1280 + 860..y * 1280 + 1100].iter().map(|&[b, g, r]| {
+            u8::from((37..=48).contains(&b) && (41..=51).contains(&g) && (48..=59).contains(&r))
+        }));
+    }
+    if bytes.iter().map(|&v| u32::from(v)).sum::<u32>() < 100 {
         return None;
     }
+    let mask = GrayImage::from_raw(240, 260, bytes)?;
     let mut selected = None;
     for contour in find_contours::<i32>(&mask) {
         if contour.border_type != BorderType::Outer {

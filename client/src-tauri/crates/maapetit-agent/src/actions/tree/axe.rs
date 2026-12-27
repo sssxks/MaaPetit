@@ -121,6 +121,9 @@ impl Axe {
                     .map(|&[b, g, r]| b.max(g).max(r))
             })
             .collect();
+        if values.iter().all(|&v| v >= 135) || values.iter().all(|&v| v < 170) {
+            return None;
+        }
         let mut mask = ellipse(&values, W, 7, true);
         let mut sums = vec![0u32; (W + 1) * (H + 1)];
         for y in 0..H {
@@ -196,18 +199,28 @@ pub(super) fn highlighted(bgr: &[u8], (cx, cy): (i32, i32)) -> bool {
 pub(super) fn ellipse(input: &[u8], w: usize, r: usize, dilate: bool) -> Vec<u8> {
     let mut out = vec![if dilate { 0 } else { 255 }; input.len()];
     let height = input.len() / w;
-    for k in 0..=2 * r {
-        let dx = ((r * r - k.abs_diff(r).pow(2)) as f64).sqrt().round() as usize;
-        for y in r.saturating_sub(k)..height - (k.saturating_sub(r)) {
-            let row = (y + k - r) * w;
-            // Process whole shifted rows so min/max vectorizes over adjacent pixels.
-            for shift in 0..=2 * dx {
-                let len = w - shift.abs_diff(dx);
-                let src = row + shift.saturating_sub(dx);
-                let dst = y * w + dx.saturating_sub(shift);
-                for (a, &b) in out[dst..dst + len].iter_mut().zip(&input[src..src + len]) {
-                    *a = if dilate { (*a).max(b) } else { (*a).min(b) };
-                }
+    // Reuse the horizontal extrema as the ellipse widens towards its equator.
+    fn merge(dst: &mut [u8], src: &[u8], dilate: bool) {
+        for (a, &b) in dst.iter_mut().zip(src) {
+            *a = if dilate { (*a).max(b) } else { (*a).min(b) };
+        }
+    }
+    let mut row = vec![0; w];
+    for (y, src) in input.chunks_exact(w).enumerate() {
+        row.copy_from_slice(src);
+        let mut dx = 0;
+        for dy in (0..=r).rev() {
+            let radius = ((r * r - dy * dy) as f64).sqrt().round() as usize;
+            while dx < radius.min(w - 1) {
+                dx += 1;
+                merge(&mut row[dx..], &src[..w - dx], dilate);
+                merge(&mut row[..w - dx], &src[dx..], dilate);
+            }
+            if y >= dy {
+                merge(&mut out[(y - dy) * w..][..w], &row, dilate);
+            }
+            if dy != 0 && y + dy < height {
+                merge(&mut out[(y + dy) * w..][..w], &row, dilate);
             }
         }
     }
