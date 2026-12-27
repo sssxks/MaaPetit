@@ -824,3 +824,14 @@ fn replay_patrol() {
         assert_eq!(h.events.into_inner(), events, "{case}");
     }
 }
+impl Patrol {
+    pub(super) fn desktop(&self, h: &super::desktop::Desktop<'_>, stats: &mut Progress) -> Result {
+        let Some(mut model) = super::model::Model::load(std::path::Path::new(
+            "resource/model/tree/chop_viewgen_seg.onnx",
+        )) else {
+            h.log("未加载低俯角 5 类视角泛化模型，无法启动低俯角倒走砍树。");
+            return Err(Stop::Blocked);
+        };
+        self.run(h, |f| model.backward(f.bgr()).map(View::analyze), stats)
+    }
+}

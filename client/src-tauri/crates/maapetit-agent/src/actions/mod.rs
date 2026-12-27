@@ -27,7 +27,7 @@ mod shop;
 #[cfg(windows)]
 pub(crate) mod start_game;
 mod template;
-#[cfg(all(windows, test))]
+#[cfg(windows)]
 mod tree;
 mod vision;
 mod zh;
@@ -55,6 +55,8 @@ pub(super) const ACTIONS: &[(&str, Action)] = &[
     ("maapetit.bazaar_bridge_fishing", angling::run),
     #[cfg(windows)]
     ("maapetit.flower_placement", flower::run),
+    #[cfg(windows)]
+    ("maapetit.tree_chopping", tree::run),
     #[cfg(windows)]
     ("maapetit.start_game", start_game::run),
     #[cfg(windows)]
