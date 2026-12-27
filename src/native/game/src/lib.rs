@@ -39,4 +39,4 @@ pub use pc::{Approach, Sightings};
 pub use shop::{
     OcrBox, detect_yellow_selection_box, extract_selected_card_item_name, extract_shop_item_name,
 };
-pub use touch::{AimFrame, Input, Session, input};
+pub use touch::{AimFrame, FrameAction, Input, Session, input};

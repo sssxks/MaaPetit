@@ -2,11 +2,13 @@
 mod aim;
 mod approach;
 mod camera;
+mod equipment;
 mod probe;
 mod profile;
 
 pub use aim::AimFrame;
 use approach::{Approach, Step};
+pub use equipment::FrameAction;
 use petit_hud::{Gesture, STICK, STICK_RADIUS, Terrain};
 use petit_task::{CastObservation, Command, Gear, PierEdge, Request, Run, Scan, Shore};
 
@@ -16,7 +18,7 @@ pub struct Session {
     walk_start: Option<(u64, Option<f32>)>,
     stick: Option<[i32; 2]>,
     missing_stick: bool,
-    obscured_since: Option<u64>,
+    equipment: equipment::Equipment,
     recovery: Option<(u64, [f32; 2])>,
     press: Option<u64>,
     aim: aim::Aim,
@@ -24,6 +26,7 @@ pub struct Session {
     probes: probe::Probes,
     wheel_seen_at: Option<u64>,
     approach: Option<Approach>,
+    lost_shadow: bool,
     retries: approach::Retries,
     camera: camera::Camera,
     profile: Option<profile::Search>,
@@ -40,7 +43,7 @@ impl Session {
             walk_start: None,
             stick: None,
             missing_stick: false,
-            obscured_since: None,
+            equipment: equipment::Equipment::default(),
             recovery: None,
             press: None,
             aim: aim::Aim::default(),
@@ -48,6 +51,7 @@ impl Session {
             probes: probe::Probes::default(),
             wheel_seen_at: None,
             approach: None,
+            lost_shadow: false,
             retries: approach::Retries::default(),
             camera: camera::Camera::default(),
             profile: None,
@@ -84,28 +88,6 @@ impl Session {
 
     pub fn bobber(&self) -> Option<&petit_hud::Bobber> {
         self.bobber.as_ref()
-    }
-
-    /// A presentation is only actionable while waiting for the rod to
-    /// return. The task owns confirmation, timing and one tap per page.
-    pub fn frame_input(
-        &mut self,
-        command: Command,
-        now: u64,
-        prompt: Option<petit_task::CatchPage>,
-    ) -> Input {
-        let input = self.input(command);
-        if matches!(command, Command::Settle) && self.task.confirm_catch_dialogue(now, prompt) {
-            let point = [1200, 930];
-            return Input::Swipe(Gesture {
-                from: point,
-                to: point,
-                duration: 60,
-                hold: 0,
-                settle: 360,
-            });
-        }
-        input
     }
 
     pub fn input(&mut self, command: Command) -> Input {
@@ -187,6 +169,13 @@ impl Session {
         if let Some(profile) = &mut self.profile {
             profile.pause(now);
         }
+        if !held && self.task.preparing_cast(now) {
+            if observation.ready {
+                self.equipment = equipment::Equipment::default();
+            } else if self.equipment.obscured(now) {
+                return Some(Command::Settle);
+            }
+        }
         if self.continuous
             && self.task.request() == Request::Aim
             && held
@@ -238,12 +227,19 @@ impl Session {
         mask: &[u8],
         fish: &[[f32; 2]],
     ) -> Option<Command> {
+        self.lost_shadow = false;
         let command = self.scan_frame(now, ready, pixels, mask, fish)?;
         self.record_scan(now, ready, !fish.is_empty(), command);
         if ready {
             self.sample_scan(now, pixels);
         }
         Some(command)
+    }
+
+    /// True for the scan that abandoned a confirmed approach with the
+    /// coast and rod still visible but no remaining detections.
+    pub fn lost_shadow(&self) -> bool {
+        self.lost_shadow
     }
 
     fn scan_frame(
@@ -281,19 +277,15 @@ impl Session {
             pier_offset: s.pier_offset,
         });
         let gear = if ready {
-            self.obscured_since = None;
+            self.equipment = equipment::Equipment::default();
             if petit_hud::exhausted(pixels) {
                 Gear::Exhausted
             } else {
                 Gear::Ready
             }
-        } else if self.approach.is_none()
-            && (self.stick.is_some() || self.obscured_since.is_some())
-            && now.saturating_sub(*self.obscured_since.get_or_insert(now)) < 2400
-        {
-            // Walking past an NPC can cover the rod with a speech bubble.
-            // The first miss releases both pointers. Never extend the grace
-            // period on later misses or grant it at startup.
+        } else if !self.task.after_landing() && self.equipment.obscured(now) {
+            // Stop both pointers and discard a pending sighting. The landing
+            // dialogue and its timeout remain exclusively owned by the task.
             Gear::Obscured
         } else {
             Gear::Unavailable
@@ -471,6 +463,7 @@ impl Session {
             return Some(Command::Wait);
         }
         if gear == Gear::Ready && shore.is_some() {
+            self.lost_shadow = fish.is_empty();
             self.retries.lost(approach.start);
         }
         // Finish the pending face command with a negative observation.
@@ -712,7 +705,8 @@ mod tests {
         assert!(matches!(scan(1050, true, &[]), Input::Move { .. }));
         assert!(matches!(scan(1100, false, &[]), Input::Delay(_)));
         assert!(matches!(scan(3480, false, &[]), Input::Delay(_)));
-        assert_eq!(scan(3500, false, &[]), Input::Stop);
+        assert!(matches!(scan(4100, false, &[]), Input::Delay(_)));
+        assert_eq!(scan(7100, false, &[]), Input::Stop);
     }
 
     #[test]
@@ -807,7 +801,8 @@ mod tests {
         };
         assert!(matches!(scan(&mut s,0,true,&mask),Command::Walk([x,y],false) if x<0. && y>0.));
         assert_eq!(scan(&mut s, 60, true, &[]), Command::Settle);
-        assert_eq!(scan(&mut s, 400, false, &mask), Command::Stop);
+        assert_eq!(scan(&mut s, 400, false, &mask), Command::Settle);
+        assert_eq!(scan(&mut s, 6400, false, &mask), Command::Stop);
     }
 
     #[test]

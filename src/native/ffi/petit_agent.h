@@ -12,6 +12,8 @@ enum petit_coastal_flag {
     PETIT_REEL_GLARE = 1024,
     /* Scan only, never combine with READY or a held pointer. */
     PETIT_CATCH_PROMPT = 2048, PETIT_CATCH_STORY = 4096,
+    /* Only on a confirmed alternate tool or the rod row of an open menu. */
+    PETIT_OTHER_TOOL = 8192, PETIT_ROD_IN_MENU = 16384,
     /* Add these flags from the host's model inference before stepping. */
     PETIT_FISH = 16, PETIT_HIT = 32, PETIT_RETICLE = 128,
     /* Optional maapetit_run_aim_v1 hints for an isolated fish only. */
@@ -30,6 +32,8 @@ int32_t maapetit_coastal_observe_v1(const uint8_t *bgra, uint32_t len);
 int32_t maapetit_coastal_observe_v2(const uint8_t *bgra, uint32_t len);
 /* For SCAN requests only. Also reports PETIT_CATCH_PROMPT or PETIT_CATCH_STORY. */
 int32_t maapetit_coastal_scan_hud_v1(const uint8_t *bgra, uint32_t len);
+/* SCAN (scan=1) or unheld AIM (scan=0), for run_frame_v2 only. */
+int32_t maapetit_coastal_gear_hud_v1(const uint8_t *bgra, uint32_t len, uint32_t scan);
 /* Copy a packed 1280x576 RGBA plane to disjoint BGRA storage. Byte lengths.
  * 0 on success, 1 if Bitmap unpremultiplication is needed, -1 on bad buffers. */
 int32_t maapetit_coastal_rgba_v1(const uint8_t *rgba, uint32_t len,
@@ -200,6 +204,14 @@ int32_t maapetit_run_request_v1(const petit_run *run);
 int32_t maapetit_run_frame_v1(petit_run *run, uint64_t now, uint32_t flags,
     uint32_t held, uint64_t since_input_ms, const uint8_t *pixels, uint32_t bytes,
     const uint8_t *mask, uint32_t len, const float *centers, uint32_t count, int32_t out[8]);
+enum petit_frame_action {
+    PETIT_ACTION_NONE, PETIT_EAT, PETIT_RETRACT, PETIT_OPEN_TOOLS, PETIT_SELECT_ROD, PETIT_CONFIRM_CATCH
+};
+/* Same input contract as v1, with gear HUD cues enabled. out[0..7] as in v1,
+ * out[8] is petit_frame_action, out[9] signals a lost shadow during approach. */
+int32_t maapetit_run_frame_v2(petit_run *run, uint64_t now, uint32_t flags,
+    uint32_t held, uint64_t since_input_ms, const uint8_t *pixels, uint32_t bytes,
+    const uint8_t *mask, uint32_t len, const float *centers, uint32_t count, int32_t out[10]);
 /* Optional BITE diagnostics. Returns the same HUD flags as coastal_observe_v2.
  * elapsed_ms runs from release completion to frame delivery. first_dip_ms is
  * -1 without a stable float, 0 while watching, positive on confirmed motion.

@@ -52,7 +52,7 @@ pub enum End {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gear {
-    /// A transient overlay may hide the selector during a walk.
+    /// A transient overlay may hide the selector even before the first step.
     /// Drop the target and wait in place for a clear observation.
     Obscured,
     Unavailable,
@@ -431,6 +431,12 @@ impl Run {
             && !self.patrol.detouring()
     }
 
+    /// Equipment may be checked before a cast, never after pressing the rod.
+    pub fn preparing_cast(&self, now: u64) -> bool {
+        matches!(self.phase, Phase::Fishing(Cast::Idle))
+            && self.deadline.is_none_or(|end| now < end)
+    }
+
     pub fn confirming_target(&self) -> bool {
         self.sightings().is_some_and(TargetLock::pending)
     }
@@ -511,6 +517,10 @@ impl Run {
             _ => self.energy = Energy::Normal,
         }
         if let Some(lock) = &mut self.stationary {
+            if gear == Gear::Obscured {
+                lock.miss();
+                return Some(Command::Settle);
+            }
             if !ready {
                 return Some(self.stop(End::Rod(Action::NotReady)));
             }

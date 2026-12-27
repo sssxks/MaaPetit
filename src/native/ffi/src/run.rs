@@ -1,12 +1,15 @@
 //! Drive a Rust coastal task from an external capture/input loop.
 use crate::detection::{FACING_LEFT, FACING_RIGHT};
-use petit_game::{AimFrame, Input, Session};
+use petit_game::{AimFrame, FrameAction, Input, Session};
+use petit_hud::ToolCue;
 use petit_task::{CastAction, CastObservation, End, Mode, PatrolLimits, Request, Run};
 use std::{ptr, slice};
 
 pub(super) const REEL_GLARE: u32 = 1024;
 pub(super) const CATCH_PROMPT: u32 = 2048;
 pub(super) const CATCH_STORY: u32 = 4096;
+pub(super) const OTHER_TOOL: u32 = 8192;
+pub(super) const ROD_IN_MENU: u32 = 16384;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn maapetit_run_new_v1(patrol: i32, now: u64) -> *mut Session {
@@ -219,9 +222,55 @@ pub unsafe extern "C" fn maapetit_run_frame_v1(
     count: u32,
     out: *mut i32,
 ) -> i32 {
+    if out.is_null() || flags & (OTHER_TOOL | ROD_IN_MENU) != 0 {
+        return -1;
+    }
+    let mut result = [0; 10];
+    // SAFETY: same session and input buffers, with a private expanded output.
+    let status = unsafe {
+        maapetit_run_frame_v2(
+            p,
+            now,
+            flags,
+            held,
+            since,
+            pixels,
+            bytes,
+            mask,
+            len,
+            centers,
+            count,
+            result.as_mut_ptr(),
+        )
+    };
+    if status == 0 {
+        // SAFETY: the v1 caller owns eight writable integers.
+        unsafe { out.copy_from_nonoverlapping(result.as_ptr(), 8) };
+    }
+    status
+}
+
+/// # Safety
+/// Same exclusive session and disjoint input buffers as v1, but provide
+/// ten writable integers for the gesture, its purpose and approach loss.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_run_frame_v2(
+    p: *mut Session,
+    now: u64,
+    flags: u32,
+    held: u32,
+    since: u64,
+    pixels: *const u8,
+    bytes: u32,
+    mask: *const u8,
+    len: u32,
+    centers: *const f32,
+    count: u32,
+    out: *mut i32,
+) -> i32 {
     if p.is_null()
         || out.is_null()
-        || flags & !(0xff | REEL_GLARE | CATCH_PROMPT | CATCH_STORY) != 0
+        || flags & !(0xff | REEL_GLARE | CATCH_PROMPT | CATCH_STORY | OTHER_TOOL | ROD_IN_MENU) != 0
         || held > 1
     {
         return -1;
@@ -238,7 +287,22 @@ pub unsafe extern "C" fn maapetit_run_frame_v1(
     if prompt.is_some() && (s.request() != Request::Scan || ready || held != 0) {
         return -1;
     }
-    let command = match s.request() {
+    let request = s.request();
+    let cue = match flags & (OTHER_TOOL | ROD_IN_MENU) {
+        0 => ToolCue::Unknown,
+        OTHER_TOOL => ToolCue::Other,
+        ROD_IN_MENU => ToolCue::RodInMenu,
+        _ => return -1,
+    };
+    if cue != ToolCue::Unknown
+        && (held != 0
+            || prompt.is_some()
+            || !matches!(request, Request::Scan | Request::Aim)
+            || flags & (1 | 2 | 4 | 64 | REEL_GLARE) != 0)
+    {
+        return -1;
+    }
+    let command = match request {
         Request::Scan
             if !ready
                 && held == 0
@@ -304,9 +368,19 @@ pub unsafe extern "C" fn maapetit_run_frame_v1(
     let Some(command) = command else {
         return -1;
     };
-    let input = s.frame_input(command, now, prompt);
-    // SAFETY: caller provides eight writable i32 slots.
-    unsafe { out.cast::<[i32; 8]>().write(encode(input)) };
+    let (input, action) = s.frame_input(command, now, prompt, cue);
+    // SAFETY: caller provides ten writable i32 slots.
+    let out = unsafe { &mut *out.cast::<[i32; 10]>() };
+    out[..8].copy_from_slice(&encode(input));
+    out[8] = match action {
+        FrameAction::None => 0,
+        FrameAction::Eat => 1,
+        FrameAction::Retract => 2,
+        FrameAction::OpenTools => 3,
+        FrameAction::SelectRod => 4,
+        FrameAction::ConfirmCatch => 5,
+    };
+    out[9] = i32::from(request == Request::Scan && s.lost_shadow());
     0
 }
 
@@ -636,6 +710,45 @@ pub unsafe extern "C" fn maapetit_run_result_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn equipment_taps_require_exclusive_evidence_and_carry_their_purpose() {
+        let mut session = Session::continuous(Run::island());
+        let mut read = |now, flags| {
+            let mut out = [0; 10];
+            // SAFETY: an exclusive session and a complete v2 result buffer.
+            // Unavailable HUD scans require no inference buffers.
+            let status = unsafe {
+                maapetit_run_frame_v2(
+                    &mut session,
+                    now,
+                    flags,
+                    0,
+                    0,
+                    ptr::null(),
+                    0,
+                    ptr::null(),
+                    0,
+                    ptr::null(),
+                    0,
+                    out.as_mut_ptr(),
+                )
+            };
+            (status, out[0], out[8])
+        };
+        for bad in [
+            OTHER_TOOL | ROD_IN_MENU,
+            OTHER_TOOL | CATCH_PROMPT,
+            OTHER_TOOL | 64,
+        ] {
+            assert_eq!(read(0, bad).0, -1);
+        }
+        assert_eq!(read(0, OTHER_TOOL), (0, 0, 0));
+        assert_eq!(read(100, OTHER_TOOL), (0, 1, 3));
+        assert_eq!(read(560, ROD_IN_MENU), (0, 0, 0));
+        assert_eq!(read(680, ROD_IN_MENU), (0, 1, 4));
+        assert_eq!(read(1200, 0), (0, 0, 0));
+    }
 
     #[test]
     fn hook_diagnostics_replace_stale_coordinates_and_do_not_advance_the_cast() {

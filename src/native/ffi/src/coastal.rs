@@ -208,7 +208,7 @@ pub unsafe extern "C" fn maapetit_coastal_observe_v1(data: *const u8, len: u32) 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn maapetit_coastal_observe_v2(data: *const u8, len: u32) -> i32 {
     // SAFETY: same fixed frame contract.
-    unsafe { observe(data, len, false) }
+    unsafe { observe(data, len, false, false) }
 }
 
 /// Scan-only cues on the same frame, avoiding a second image transfer.
@@ -218,10 +218,23 @@ pub unsafe extern "C" fn maapetit_coastal_observe_v2(data: *const u8, len: u32) 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn maapetit_coastal_scan_hud_v1(data: *const u8, len: u32) -> i32 {
     // SAFETY: same fixed frame contract.
-    unsafe { observe(data, len, true) }
+    unsafe { observe(data, len, true, false) }
 }
 
-unsafe fn observe(data: *const u8, len: u32, scan: bool) -> i32 {
+/// Include equipment evidence on scans and before the first press.
+///
+/// # Safety
+/// The buffer must be readable and immutable for len bytes during this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_coastal_gear_hud_v1(data: *const u8, len: u32, scan: u32) -> i32 {
+    if scan > 1 {
+        return -1;
+    }
+    // SAFETY: same fixed frame contract.
+    unsafe { observe(data, len, scan != 0, true) }
+}
+
+unsafe fn observe(data: *const u8, len: u32, scan: bool, tools: bool) -> i32 {
     if data.is_null() || len != 1280 * 576 * 4 {
         return -1;
     }
@@ -237,6 +250,13 @@ unsafe fn observe(data: *const u8, len: u32, scan: bool) -> i32 {
                 Some(petit_hud::LandingPrompt::Highlighted) => crate::run::CATCH_PROMPT as i32,
                 Some(petit_hud::LandingPrompt::Plain) => crate::run::CATCH_STORY as i32,
                 None => 0,
+            };
+        }
+        if tools && result & !8 == 0 {
+            result |= match petit_hud::tool_cue(bgra) {
+                petit_hud::ToolCue::Other => crate::run::OTHER_TOOL as i32,
+                petit_hud::ToolCue::RodInMenu => crate::run::ROD_IN_MENU as i32,
+                petit_hud::ToolCue::Unknown => 0,
             };
         }
         result
