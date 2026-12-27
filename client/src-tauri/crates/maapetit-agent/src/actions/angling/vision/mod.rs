@@ -233,7 +233,13 @@ impl Vision {
 
     fn shadows(&mut self, decode: fn(&hud::FishOutput) -> Vec<Fish>) -> Result<Vec<Fish>> {
         let mut fish = self.detector.detect(&self.view, decode)?;
-        fish.retain(|f| unobstructed(&self.view, f));
+        let pixels = self.view.as_chunks::<4>().0;
+        fish.retain(|f| {
+            let [_, _, w, h] = f.bounds;
+            let compact = w.round_ties_even().max(h.round_ties_even()) <= 45.;
+            unobstructed(&self.view, f)
+                && !(f.gold && compact && hud::near_beacon(pixels, 1280, f.center()))
+        });
         Ok(fish)
     }
 

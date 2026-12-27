@@ -1,6 +1,8 @@
 mod aim;
+mod beacon;
 mod bobber;
 mod catch;
+mod color;
 mod detection;
 mod fishing;
 mod flower;
@@ -18,11 +20,13 @@ mod tensor;
 mod viewport;
 
 pub use aim::{Center, ROD_BUTTON, aim_offset, aligned, aligned_boxes, drag, drag_offset};
+pub use beacon::{RADIUS as BEACON_RADIUS, near_beacon};
 pub use bobber::{Bobber, Dip};
 pub use catch::{
     BAND_LEN, Reader as CatchReader, TOAST_WIDTH, WIDE_BAND_LEN, bounds as catch_bounds,
     line_input as catch_input,
 };
+pub use color::bgr_to_hsv;
 pub use detection::{
     Fish, FishOutput, Label, coastal_shadows, fish as detect_fish, reticle as classify_reticle,
 };
