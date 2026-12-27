@@ -10,7 +10,8 @@ use super::{
     input::{self, GameWindow, Session},
     message,
 };
-use decision::{decide, Line, Step};
+use decision::{decide, Line};
+pub(super) use decision::Step;
 
 pub(crate) fn window_class(hwnd: HWND) -> Option<String> {
     GameWindow(hwnd).class()
@@ -47,7 +48,15 @@ fn network(context: &Context) -> Network {
 }
 
 fn observe(session: &Session<'_>, entered: bool, passes: u8) -> Option<Step> {
-    let frame = session.capture()?.masked_uid()?;
+    classify(&session.capture()?, entered, passes)
+}
+
+pub(super) fn classify(
+    frame: &super::vision::Frame<'_>,
+    entered: bool,
+    passes: u8,
+) -> Option<Step> {
+    let frame = frame.masked_uid()?;
     let (w, h) = (frame.width() as i32, frame.height() as i32);
     if !(1.53..=2.62).contains(&(w as f64 / h as f64)) {
         return None;

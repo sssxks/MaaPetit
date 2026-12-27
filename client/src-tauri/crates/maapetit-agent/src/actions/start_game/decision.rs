@@ -3,7 +3,7 @@ use super::super::{vision::TextHit, zh};
 pub(super) type Point = (i32, i32);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Step {
+pub(in crate::actions) enum Step {
     Wait,
     Login,
     Ready,
