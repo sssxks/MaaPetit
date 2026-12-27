@@ -68,20 +68,36 @@ pub struct Scan {
     pub stalled: bool,
 }
 
-enum Dialogue {
-    Inactive,
-    Waiting,
-    Seen(u64),
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CatchPage {
+    Name,
+    Description,
+}
+
+struct Dialogue {
+    next: CatchPage,
+    seen: Option<u64>,
 }
 
 enum Phase {
     Searching,
-    AfterLanding { until: u64, dialogue: Dialogue },
-    Reacquire { lock: TargetLock, remaining: u8 },
+    AfterLanding {
+        until: u64,
+        dialogue: Option<Dialogue>,
+    },
+    Reacquire {
+        lock: TargetLock,
+        remaining: u8,
+    },
     Fishing(Cast),
     Landing,
-    CheckLine { start: u64, seen: bool },
-    Retracting { start: u64 },
+    CheckLine {
+        start: u64,
+        seen: bool,
+    },
+    Retracting {
+        start: u64,
+    },
     Stopped(End),
 }
 
@@ -231,7 +247,7 @@ impl Run {
             return false;
         }
         self.phase = Phase::AfterLanding {
-            dialogue: Dialogue::Inactive,
+            dialogue: None,
             until: now.saturating_add(3000),
         };
         true
@@ -356,29 +372,36 @@ impl Run {
         matches!(self.phase, Phase::AfterLanding { .. })
     }
 
-    /// Only acknowledge a presentation after positive catch evidence.
-    /// Two fresh consecutive observations permit one advance. A failed
-    /// tap cannot turn into repeated input or extend the return deadline.
-    pub fn confirm_catch_dialogue(&mut self, now: u64, visible: bool) -> bool {
+    /// Only after positive catch evidence. Require two fresh, consecutive
+    /// observations of the expected page. Never tap the same page again
+    /// or extend the return deadline when a tap fails.
+    pub fn confirm_catch_dialogue(&mut self, now: u64, page: Option<CatchPage>) -> bool {
         let Phase::AfterLanding { until, dialogue } = &mut self.phase else {
             return false;
         };
-        if now >= *until || matches!(dialogue, Dialogue::Inactive) {
+        let Some(pending) = dialogue else {
+            return false;
+        };
+        if now >= *until || page != Some(pending.next) {
+            pending.seen = None;
             return false;
         }
-        if !visible {
-            *dialogue = Dialogue::Waiting;
-        } else if let Dialogue::Seen(first) = dialogue
-            && now.saturating_sub(*first) <= 700
-        {
-            if now.saturating_sub(*first) >= 60 {
-                *dialogue = Dialogue::Inactive;
-                return true;
-            }
-        } else {
-            *dialogue = Dialogue::Seen(now);
+        let elapsed = now.saturating_sub(*pending.seen.get_or_insert(now));
+        if elapsed > 700 {
+            pending.seen = Some(now);
+            return false;
         }
-        false
+        if elapsed < 60 {
+            return false;
+        }
+        match pending.next {
+            CatchPage::Name => {
+                pending.next = CatchPage::Description;
+                pending.seen = None;
+            }
+            CatchPage::Description => *dialogue = None,
+        }
+        true
     }
 
     pub fn confirming_target(&self) -> bool {
@@ -627,9 +650,15 @@ impl Run {
             // A radiant fish can still be in flight 3 s after the toast.
             // Resume immediately on a visible rod, even for normal catches.
             let (grace, dialogue) = if name.is_some() {
-                (8000, Dialogue::Waiting)
+                (
+                    10000,
+                    Some(Dialogue {
+                        next: CatchPage::Name,
+                        seen: None,
+                    }),
+                )
             } else {
-                (6000, Dialogue::Inactive)
+                (6000, None)
             };
             self.phase = Phase::AfterLanding {
                 dialogue,
@@ -1112,8 +1141,14 @@ mod tests {
             hook(&mut run, 1000);
             let caught = name.is_some();
             assert_eq!(run.landed(8000, name), Some(Command::Settle));
-            assert!(!run.confirm_catch_dialogue(8100, true));
-            assert_eq!(run.confirm_catch_dialogue(8400, true), caught);
+            let story = Some(CatchPage::Description);
+            assert!(!run.confirm_catch_dialogue(8010, story));
+            assert!(!run.confirm_catch_dialogue(8080, story));
+            assert!(!run.confirm_catch_dialogue(8100, Some(CatchPage::Name)));
+            assert_eq!(
+                run.confirm_catch_dialogue(8400, Some(CatchPage::Name)),
+                caught
+            );
             assert_eq!(hidden(&mut run, 8412), Some(Command::Settle));
             assert_eq!(hidden(&mut run, 9100), Some(Command::Settle));
             assert!(matches!(scan(&mut run, 9500), Command::Walk(..)));
@@ -1128,16 +1163,21 @@ mod tests {
             Some(Command::Settle)
         );
         assert_eq!(hidden(&mut run, 11000), Some(Command::Settle));
-        assert!(!run.confirm_catch_dialogue(11100, true));
-        assert!(!run.confirm_catch_dialogue(11120, true));
-        assert!(!run.confirm_catch_dialogue(11200, false));
-        assert!(!run.confirm_catch_dialogue(11300, true));
-        assert!(!run.confirm_catch_dialogue(12110, true));
-        assert!(run.confirm_catch_dialogue(12250, true));
-        assert!(!run.confirm_catch_dialogue(12500, true));
-        assert!(!run.confirm_catch_dialogue(12800, true));
-        assert_eq!(hidden(&mut run, 15999), Some(Command::Settle));
-        assert_eq!(hidden(&mut run, 16000), Some(Command::Stop));
+        assert!(!run.confirm_catch_dialogue(11100, Some(CatchPage::Name)));
+        assert!(!run.confirm_catch_dialogue(11120, Some(CatchPage::Name)));
+        assert!(!run.confirm_catch_dialogue(11200, None));
+        assert!(!run.confirm_catch_dialogue(11300, Some(CatchPage::Name)));
+        assert!(!run.confirm_catch_dialogue(12110, Some(CatchPage::Name)));
+        assert!(run.confirm_catch_dialogue(12250, Some(CatchPage::Name)));
+        assert!(!run.confirm_catch_dialogue(12500, Some(CatchPage::Name)));
+        assert!(!run.confirm_catch_dialogue(12800, Some(CatchPage::Name)));
+        let story = Some(CatchPage::Description);
+        assert!(!run.confirm_catch_dialogue(13400, story));
+        assert!(run.confirm_catch_dialogue(13600, story));
+        assert!(!run.confirm_catch_dialogue(13800, story));
+        assert!(!run.confirm_catch_dialogue(14000, story));
+        assert_eq!(hidden(&mut run, 17999), Some(Command::Settle));
+        assert_eq!(hidden(&mut run, 18000), Some(Command::Stop));
         let (end, report) = run.summary().unwrap();
         assert_eq!(end, End::Rod(Action::NotReady));
         assert_eq!(report.catches, ["黄脚立"]);

@@ -220,8 +220,12 @@ unsafe fn observe(data: *const u8, len: u32, scan: bool) -> i32 {
             return -1;
         };
         let mut result = flags(o);
-        if scan && !o.ready && petit_hud::landing_prompt(bgra) {
-            result |= crate::run::CATCH_PROMPT as i32;
+        if scan && !o.ready {
+            result |= match petit_hud::landing_prompt(bgra) {
+                Some(petit_hud::LandingPrompt::Highlighted) => crate::run::CATCH_PROMPT as i32,
+                Some(petit_hud::LandingPrompt::Plain) => crate::run::CATCH_STORY as i32,
+                None => 0,
+            };
         }
         result
     })

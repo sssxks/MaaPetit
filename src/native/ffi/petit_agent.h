@@ -11,7 +11,7 @@ enum petit_coastal_flag {
     /* A possible wheel obscured by glare. Only pauses an active fight. */
     PETIT_REEL_GLARE = 1024,
     /* Scan only, never combine with READY or a held pointer. */
-    PETIT_CATCH_PROMPT = 2048,
+    PETIT_CATCH_PROMPT = 2048, PETIT_CATCH_STORY = 4096,
     /* Add these flags from the host's model inference before stepping. */
     PETIT_FISH = 16, PETIT_HIT = 32, PETIT_RETICLE = 128,
     /* Optional maapetit_run_aim_v1 hints for an isolated fish only. */
@@ -28,7 +28,7 @@ int32_t maapetit_coastal_aligned_v2(double rx, double ry, const double *fish, ui
 int32_t maapetit_coastal_observe_v1(const uint8_t *bgra, uint32_t len);
 /* Also reports PETIT_LINE_OUT for patrol recovery. */
 int32_t maapetit_coastal_observe_v2(const uint8_t *bgra, uint32_t len);
-/* For SCAN requests only. Also reports PETIT_CATCH_PROMPT. */
+/* For SCAN requests only. Also reports PETIT_CATCH_PROMPT or PETIT_CATCH_STORY. */
 int32_t maapetit_coastal_scan_hud_v1(const uint8_t *bgra, uint32_t len);
 /* Copy a packed 1280x576 RGBA plane to disjoint BGRA storage. Byte lengths.
  * 0 on success, 1 if Bitmap unpremultiplication is needed, -1 on bad buffers. */

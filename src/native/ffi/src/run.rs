@@ -6,6 +6,7 @@ use std::{ptr, slice};
 
 pub(super) const REEL_GLARE: u32 = 1024;
 pub(super) const CATCH_PROMPT: u32 = 2048;
+pub(super) const CATCH_STORY: u32 = 4096;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn maapetit_run_new_v1(patrol: i32, now: u64) -> *mut Session {
@@ -218,15 +219,23 @@ pub unsafe extern "C" fn maapetit_run_frame_v1(
     count: u32,
     out: *mut i32,
 ) -> i32 {
-    if p.is_null() || out.is_null() || flags & !(0xff | REEL_GLARE | CATCH_PROMPT) != 0 || held > 1
+    if p.is_null()
+        || out.is_null()
+        || flags & !(0xff | REEL_GLARE | CATCH_PROMPT | CATCH_STORY) != 0
+        || held > 1
     {
         return -1;
     }
     // SAFETY: caller grants exclusive access to a live handle.
     let s = unsafe { &mut *p };
     let ready = flags & 1 != 0;
-    let prompt = flags & CATCH_PROMPT != 0;
-    if prompt && (s.request() != Request::Scan || ready || held != 0) {
+    let prompt = match flags & (CATCH_PROMPT | CATCH_STORY) {
+        0 => None,
+        CATCH_PROMPT => Some(petit_task::CatchPage::Name),
+        CATCH_STORY => Some(petit_task::CatchPage::Description),
+        _ => return -1,
+    };
+    if prompt.is_some() && (s.request() != Request::Scan || ready || held != 0) {
         return -1;
     }
     let command = match s.request() {
@@ -757,6 +766,10 @@ mod tests {
                 (19200, CATCH_PROMPT, 0, 1), // one tap
                 (19700, CATCH_PROMPT, 0, 0),
                 (20000, CATCH_PROMPT, 0, 0),
+                (20300, CATCH_STORY, 0, 0),
+                (20500, CATCH_STORY, 0, 1),
+                (20800, CATCH_STORY, 0, 0),
+                (21000, CATCH_STORY, 0, 0),
             ] {
                 assert_eq!(
                     maapetit_run_frame_v1(

@@ -76,8 +76,13 @@ impl Session {
     }
 
     /// A presentation is only actionable while waiting for the rod to
-    /// return. The task owns confirmation, timing and the single tap budget.
-    pub fn frame_input(&mut self, command: Command, now: u64, prompt: bool) -> Input {
+    /// return. The task owns confirmation, timing and one tap per page.
+    pub fn frame_input(
+        &mut self,
+        command: Command,
+        now: u64,
+        prompt: Option<petit_task::CatchPage>,
+    ) -> Input {
         let input = self.input(command);
         if matches!(command, Command::Settle) && self.task.confirm_catch_dialogue(now, prompt) {
             let point = [1200, 930];

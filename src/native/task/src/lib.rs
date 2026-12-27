@@ -13,7 +13,7 @@ mod species;
 mod target;
 
 pub use coastal::{Action as CastAction, Cast, CastTiming, Observation as CastObservation};
-pub use coastal_run::{Command, End, Gear, Mode, PatrolLimits, Report, Request, Run, Scan};
+pub use coastal_run::{CatchPage, Command, End, Gear, Mode, PatrolLimits, Report, Request, Run, Scan};
 pub use dishes::{
     DishInventory, DishScan, DishStock, Paging, PriceQueue, PriceRead, ServingPage, ServingPicker,
     dish_amount, dish_checks, read_while_releasing, scan_inventory, scan_servings, verify_prices,
