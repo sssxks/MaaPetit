@@ -58,6 +58,18 @@ pub struct Model {
     pub(crate) calibration: Vec<Calibration>,
 }
 
+/// Static work per CPU tape step. Count a multiply-accumulate once. Tensor
+/// bytes describe logical operands, not cache misses or physical bus traffic.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LayerWork {
+    /// INT8 convolutions and dense projections, excluding SIMD channel padding.
+    pub int8_macs: u64,
+    /// One read of each input and one write of the output. Aliases cost zero.
+    pub tensor_bytes: u64,
+    /// Packed filter weights, bias, multipliers and activation lookup table.
+    pub filter_bytes: u64,
+}
+
 impl Model {
     pub fn load(bytes: &[u8]) -> Result<Self> {
         let calibrated = bytes.starts_with(CALIBRATED);
@@ -235,6 +247,34 @@ impl Model {
     }
     pub fn unshared_bytes(&self) -> usize {
         self.shapes.iter().map(|s| s.words() * 4).sum()
+    }
+
+    /// Indexed like Observation::index, including input at zero. A packed
+    /// RGB run skips the first two transforms; count only observed steps.
+    pub fn layer_work(&self) -> impl ExactSizeIterator<Item = LayerWork> + '_ {
+        self.steps.iter().enumerate().map(|(i, step)| {
+            let bytes = |index: usize| {
+                let shape = &self.shapes[index];
+                shape.len() as u64 * if shape.kind == Kind::Float { 4 } else { 1 }
+            };
+            let (taps, filter_bytes) = match &step.op {
+                Op::Input(_) | Op::TextLine(_) | Op::Reshape(_) => return LayerWork::default(),
+                Op::Conv(c) | Op::Dense(c) => (
+                    c.channels * c.kernel * c.kernel,
+                    c.weights.len() + 8 * c.bias.len() + c.activation.len(),
+                ),
+                Op::Depthwise(c) | Op::SpatialDepthwise { filter: c, .. } => (
+                    c.weights.len() / c.bias.len(),
+                    c.weights.len() + 8 * c.bias.len(),
+                ),
+                _ => (0, 0),
+            };
+            LayerWork {
+                int8_macs: self.shapes[i].len() as u64 * taps as u64,
+                tensor_bytes: bytes(i) + step.inputs.iter().copied().map(bytes).sum::<u64>(),
+                filter_bytes: filter_bytes as u64,
+            }
+        })
     }
 }
 

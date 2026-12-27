@@ -14,5 +14,5 @@ mod workers;
 #[cfg(feature = "compiler")]
 pub use compiler::{Calibrator, compile, compile_nnapi, inspect};
 pub use kernels::Cpu;
-pub use model::Model;
+pub use model::{LayerWork, Model};
 pub use session::{Observation, Output, Session};
