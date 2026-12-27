@@ -1,5 +1,6 @@
 mod aim;
 mod beacon;
+mod bite;
 mod bobber;
 mod catch;
 mod color;
@@ -22,6 +23,7 @@ mod viewport;
 
 pub use aim::{Center, ROD_BUTTON, aim_offset, aligned, aligned_boxes, drag, drag_offset};
 pub use beacon::{RADIUS as BEACON_RADIUS, near_beacon};
+pub use bite::{BITE_CC_THRESHOLD, BITE_SCALES, BITE_SQ_THRESHOLD, BiteSearch, BiteWindows};
 pub use bobber::{Bobber, Dip};
 pub use catch::{
     BAND_LEN, Reader as CatchReader, TOAST_WIDTH, WIDE_BAND_LEN, bounds as catch_bounds,
