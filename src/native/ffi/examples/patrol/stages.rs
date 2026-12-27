@@ -172,6 +172,7 @@ fn breakdown(rows: &[&Scan]) -> Value {
         "us": {
             "capture": us(|s| s.read - s.start),
             "process": us(Scan::process),
+            "models": us(|s| s.fish.max(s.shore) - s.view),
             "result": us(Scan::result),
             "delivered_to_decision": us(Scan::delivered_age),
             "delivered_to_dispatch": us(|s| s.dispatch - s.delivered),
@@ -228,6 +229,12 @@ pub(super) fn report(text: &str) -> Result<Value> {
     let first = scans.first().context("empty scan profile")?.scan;
     let mut scene: Vec<_> = scans.iter().filter(|s| !s.hud_only).collect();
     let hud: Vec<_> = scans.iter().filter(|s| s.hud_only).collect();
+    let after_hud: Vec<_> = scans
+        .windows(2)
+        .filter(|pair| pair[0].hud_only && !pair[1].hud_only)
+        .map(|pair| &pair[1])
+        .collect();
+    let (fast, full): (Vec<_>, Vec<_>) = scene.iter().copied().partition(|s| s.fast);
     let mut tail = |key: fn(&Scan) -> u64| {
         scene.sort_unstable_by_key(|s| (key(s), s.scan));
         breakdown(&scene[scene.len() - scene.len().div_ceil(10)..])
@@ -241,7 +248,9 @@ pub(super) fn report(text: &str) -> Result<Value> {
         "moving_cadence": scans.iter().any(|s| s.moving.is_some()).then(|| cadence(&scans, true)),
         "all": breakdown(&scans.iter().collect::<Vec<_>>()),
         "hud_only": breakdown(&hud),
+        "after_hud": breakdown(&after_hud),
         "scene": breakdown(&scene),
+        "by_resolution": {"full": breakdown(&full), "fast": breakdown(&fast)},
         "slowest_tenth_of_scene": {"process": process, "result": result, "delivered": age},
     }))
 }
@@ -290,7 +299,7 @@ mod tests {
         let mut log = String::new();
         for i in 5..16 {
             let row = json!({
-                "scan": i, "hud_only": i == 5, "fast": false, "tracking": false, "prefetched": false,
+                "scan": i, "hud_only": i == 5, "fast": i == 15, "tracking": false, "prefetched": false,
                 "start": 10, "checked": 11, "delivered": 8, "acquired": 12, "read": 14,
                 "begin": 15, "hud": 16, "view": 17, "submitted": 18, "fish": 21,
                 "shore_start": 17, "prepared": 18, "inferred": 19, "shore": if i == 15 {25} else {20},
@@ -302,6 +311,11 @@ mod tests {
         let profile = report(&log).unwrap();
         assert_eq!(profile["discarded"], 5);
         assert_eq!(profile["scene"]["frames"], 10);
+        assert_eq!(profile["after_hud"]["frames"], 1);
+        let groups = &profile["by_resolution"];
+        assert_eq!(groups["full"]["frames"], 9);
+        assert_eq!(groups["full"]["us"]["models"]["mean"], 4);
+        assert_eq!(groups["fast"]["us"]["models"]["sum"], 8);
         let tail = &profile["slowest_tenth_of_scene"]["result"];
         assert_eq!(tail["frames"], 1);
         assert_eq!(tail["path_us"]["shore_wait"]["sum"], 4);
