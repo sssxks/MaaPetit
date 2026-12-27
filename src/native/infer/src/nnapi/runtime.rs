@@ -1,6 +1,6 @@
 use super::{MAGIC, Plan};
 use anyhow::{Context, Result, ensure};
-use std::{ffi::c_void, ptr};
+use std::{ffi::c_void, ptr, sync::LazyLock};
 
 type Handle = *mut c_void;
 
@@ -73,9 +73,13 @@ fn check(status: i32) -> Result<()> {
     Ok(())
 }
 
+// Android binder workers can outlive the last model. Keep the library and
+// its dispatch table loaded for the process lifetime, including between runs.
+static API: LazyLock<Result<Api>> = LazyLock::new(Api::load);
+
 /// A synchronous single-image execution on non-CPU Android devices.
 pub struct Accelerator {
-    api: Api,
+    api: &'static Api,
     model: Handle,
     compilation: Handle,
     // NNAPI may borrow large constant buffers until the model is freed.
@@ -131,7 +135,7 @@ impl Accelerator {
             .context("image too large")?;
         ensure!((1..=16_777_216).contains(&len));
         let mut session = Self {
-            api: Api::load()?,
+            api: API.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?,
             model: ptr::null_mut(),
             compilation: ptr::null_mut(),
             plan,
@@ -143,7 +147,7 @@ impl Accelerator {
     }
 
     fn compile(&mut self, relax: bool) -> Result<()> {
-        let api = &self.api;
+        let api = self.api;
         // SAFETY: indices and lengths describe live plan slices. The driver
         // validates the graph. Device pointers are borrowed from the system.
         unsafe {
@@ -235,7 +239,7 @@ impl Accelerator {
     }
 
     pub fn run(&mut self) -> Result<&[f32]> {
-        let api = &self.api;
+        let api = self.api;
         let mut execution = ptr::null_mut();
         // SAFETY: both disjoint buffers remain live until synchronous compute
         // returns and the execution is freed, including on binding failures.

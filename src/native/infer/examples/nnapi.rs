@@ -9,9 +9,25 @@ fn main() -> anyhow::Result<()> {
     );
     let runs: usize = args[3].parse()?;
     let frames = fs::read(&args[2])?;
+    let model = fs::read(&args[1])?;
+    let load = || petit_infer::Accelerator::load(&model, [1, 3, 192, 320], args.len() == 5);
+    // Exercise teardown with the process and its binder workers still alive.
+    let cycles = std::env::var("PETIT_REOPEN").map_or(Ok(0), |v| v.parse::<usize>())?;
+    for _ in 0..cycles {
+        let mut probe = load()?;
+        let input = bytemuck::cast_slice_mut(probe.input_mut());
+        input.copy_from_slice(
+            frames
+                .get(..input.len())
+                .ok_or_else(|| anyhow::anyhow!("incomplete frame"))?,
+        );
+        probe.run()?;
+    }
+    if cycles > 0 {
+        eprintln!("reopened {cycles} times");
+    }
     let start = Instant::now();
-    let mut session =
-        petit_infer::Accelerator::load(&fs::read(&args[1])?, [1, 3, 192, 320], args.len() == 5)?;
+    let mut session = load()?;
     let bytes = session.input_mut().len() * 4;
     let n = frames.len() / bytes;
     anyhow::ensure!(n > 0 && frames.len() % bytes == 0 && runs >= n);
