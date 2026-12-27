@@ -147,6 +147,17 @@ pub struct Edge {
 }
 
 pub fn boundaries(mask: &[u8]) -> (Option<Coast>, Option<Edge>) {
+    shoreline(mask, None)
+}
+
+/// The distant strip above a ramp can be grass misclassified as ocean.
+/// Check it in the original 1280x576 BGRA capture before steering.
+pub fn touch_boundaries(mask: &[u8], pixels: &[u8]) -> (Option<Coast>, Option<Edge>) {
+    let image = (pixels.len() == 1280 * 576 * 4).then(|| pixels.as_chunks::<4>().0);
+    shoreline(mask, image)
+}
+
+fn shoreline(mask: &[u8], image: Option<&[[u8; 4]]>) -> (Option<Coast>, Option<Edge>) {
     if mask.len() != AREA {
         return (None, None);
     }
@@ -205,7 +216,7 @@ pub fn boundaries(mask: &[u8]) -> (Option<Coast>, Option<Edge>) {
         // Walking around a long ramp can leave the sea in the upper
         // corner, entirely outside the local steering disk.
         let distant = if edge.is_none() && closest > 64 * 64 {
-            distant_coast(mask)
+            distant_coast(mask, image)
         } else {
             None
         };
@@ -229,7 +240,8 @@ pub fn boundaries(mask: &[u8]) -> (Option<Coast>, Option<Edge>) {
 
 /// Only accept a substantial, one-sided stretch of distant water. Do not
 /// infer a coast from isolated specks, opposing corners or an old bearing.
-fn distant_coast(mask: &[u8]) -> Option<Coast> {
+fn distant_coast(mask: &[u8], image: Option<&[[u8; 4]]>) -> Option<Coast> {
+    let (mut grass, mut blue) = (0, 0);
     let (mut x, mut y, mut count, mut closest) = (0, 0, 0, i32::MAX);
     for row in (0_i32..186).step_by(2) {
         for col in (22_i32..298).step_by(2) {
@@ -238,12 +250,25 @@ fn distant_coast(mask: &[u8]) -> Option<Coast> {
                 x += dx;
                 y += dy;
                 count += 1;
+                if let Some(image) = image {
+                    // The model sees the center 1024x576. Sample the center
+                    // of the same cell without constructing another view.
+                    let u = 128 + (col as usize * 16 + 8) / 5;
+                    let v = 3 * row as usize + 1;
+                    let [b, g, r, _] = image[v * 1280 + u].map(i16::from);
+                    grass += i32::from(g - b >= 18 && g - r >= 24);
+                    blue += i32::from(b + 10 >= g && b - r >= 32 && g - r >= 15);
+                }
                 closest = closest.min(dx * dx + dy * dy);
             }
         }
     }
     let len = (x as f32).hypot(y as f32);
-    (count >= 175 && len > 86. * count as f32).then(|| Coast {
+    // Keep the original area requirement for neutral lighting. The narrow
+    // view just past a deck needs corroborating blue pixels, and a green
+    // majority vetoes even a large mask.
+    let enough = count >= 175 || (count >= 100 && blue * 4 >= count * 3);
+    (enough && grass * 2 < count && len > 86. * count as f32).then(|| Coast {
         normal: [x as f32 / len, y as f32 / len],
         distance: (closest as f32).sqrt() / HEIGHT as f32,
         pier_offset: None,
@@ -380,6 +405,37 @@ mod tests {
             row[30..40].fill(1);
         }
         assert!(measure(&mask).is_none());
+    }
+
+    #[test]
+    fn distinguish_a_strip_beyond_a_ramp_from_grass_during_a_sweep() {
+        let mut mask = vec![0; AREA];
+        for row in &mut mask.as_chunks_mut::<WIDTH>().0[..10] {
+            row[154..176].fill(1);
+            row[202..224].fill(1);
+        }
+        let mut frame = vec![0; 1280 * 576 * 4];
+        let paint = |pixels: &mut [u8], color: [u8; 4]| {
+            pixels.as_chunks_mut::<{ 1280 * 4 }>().0[..72]
+                .iter_mut()
+                .for_each(|row| row.as_chunks_mut::<4>().0.fill(color));
+        };
+        assert!(measure(&mask).is_none());
+        assert!(touch_boundaries(&mask, &frame).0.is_none());
+        paint(&mut frame, [138, 102, 28, 255]);
+        let coast = touch_boundaries(&mask, &frame).0.unwrap();
+        assert!(coast.normal[0] > 0. && coast.normal[1] < -0.85);
+        assert!(coast.distance > 0.5);
+        mask.fill(0);
+        for row in &mut mask.as_chunks_mut::<WIDTH>().0[..16] {
+            row[82..140].fill(1);
+        }
+        assert!(measure(&mask).is_some());
+        paint(&mut frame, [87, 122, 36, 255]);
+        assert!(touch_boundaries(&mask, &frame).0.is_none());
+        // A low-saturation sunset by itself is not evidence of grass.
+        paint(&mut frame, [146, 145, 161, 255]);
+        assert!(touch_boundaries(&mask, &frame).0.is_some());
     }
 
     #[test]

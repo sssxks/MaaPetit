@@ -221,7 +221,7 @@ impl Session {
         // even during real movement. Compare over a movement window.
         let baseline = self.walk_start;
         let sample = baseline.is_none_or(|(t, _)| !self.continuous || now.saturating_sub(t) >= 900);
-        let (coast, edge) = petit_hud::boundaries(mask);
+        let (coast, edge) = petit_hud::touch_boundaries(mask, pixels);
         // Smooth sand can have the same brightness even after a full step.
         // A large change in distance to open water over that same window
         // is independent evidence of motion. Never compare across a ramp.
