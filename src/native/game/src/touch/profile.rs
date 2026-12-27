@@ -1,5 +1,6 @@
 //! Attribute intervals between decisions to the last issued command.
 //! These are wall-clock exposures, not CPU times or distances travelled.
+mod passes;
 use super::{Session, approach::Sighting};
 use petit_hud::OutOfReach;
 use petit_task::{Command, Gear};
@@ -49,6 +50,8 @@ struct Patrol {
     rearmed: u64,
     hidden_stops: u64,
     landing_hidden_ms: u64,
+    #[serde(flatten)]
+    passes: passes::Passes,
 }
 
 #[derive(Default, Serialize)]
@@ -107,6 +110,7 @@ impl Search {
                 self.missing = None;
             }
         }
+        p.passes.observe(now, fish, mask);
         p.available_frames += 1;
         p.approaches += u64::from(matches!(command, Command::Face(_)));
         let Some(&nearest) = fish.first() else { return };
