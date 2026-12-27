@@ -43,6 +43,7 @@ mod runtime;
 mod search;
 mod shore;
 mod species;
+mod survey;
 mod terrain;
 mod tongs;
 mod tracking;

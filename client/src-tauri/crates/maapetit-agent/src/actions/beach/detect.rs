@@ -115,11 +115,12 @@ impl<H: Host> Run<H> {
             }
         })
     }
-    fn survey_boxes(
+    pub fn survey_boxes(
         &mut self,
         f: &Image<H>,
         min: f64,
         focus: Option<Point>,
+        probe_center: bool,
     ) -> Result<Vec<Detection>> {
         if self.opts.patrol_only {
             return self.infer(f, None, min);
@@ -138,9 +139,7 @@ impl<H: Host> Run<H> {
         }
         let focus = focus.or(hint);
         if focus.is_none()
-            && (self.opts.continuous
-                || self.now() < self.next_crop
-                || hits.iter().any(|d| d.id <= 10))
+            && (!probe_center || self.now() < self.next_crop || hits.iter().any(|d| d.id <= 10))
         {
             return Ok(hits);
         }
@@ -187,7 +186,7 @@ impl<H: Host> Run<H> {
     pub fn detect(&mut self, f: &Image<H>, s: Scan) -> Result<Vec<Detection>> {
         let min = s.confidence.unwrap_or(self.opts.confidence);
         let mut hits = if s.survey {
-            self.survey_boxes(f, min, s.focus)?
+            self.survey_boxes(f, min, s.focus, !self.opts.continuous)?
         } else if let Some(until) = s.watch {
             self.watching(f, min, until)?
         } else {
