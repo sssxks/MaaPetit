@@ -19,8 +19,9 @@ pub use pc::flick::{
     FlickModel, FlickMotion, FlickObservation, FlickReport, FlickSample, FlickSkip, FlickTrial,
 };
 pub use pc::pond::{
-    POND_MAX_INTERVAL, POND_MAX_SPEED, PondCurve, PondDisplacement, PondError, PondFrame,
-    PondMotion, PondResponse, PondStep, REST_SECONDS, SWIM_SECONDS, remaining_fraction,
+    POND_MAX_INTERVAL, POND_MAX_SPEED, PondControl, PondCurve, PondDisplacement, PondError,
+    PondFeedback, PondFrame, PondMotion, PondResponse, PondStep, REST_SECONDS, SWIM_SECONDS,
+    pond_packet_size, remaining_fraction,
 };
 pub use pc::response::AxisResponse;
 pub use pc::servo::{

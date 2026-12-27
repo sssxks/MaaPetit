@@ -12,6 +12,7 @@ from maapetit._native import (
     ReticleCalibration,
     ReticleControl,
     bank_probe_move,
+    pond_sweep,
     split_reticle_move as _split_reticle_move,
 )
 from maapetit.agent.adaptive_flick import (
@@ -273,12 +274,6 @@ class _ReticleServo:
     def limits(self, x: int, y: int) -> tuple[int, int]:
         return self._control().limits(x, y)
 
-    def passive_x(self, ret: CastReticle, dy: int) -> float:
-        if not self.trial:
-            return 0.0
-        p = self.trial.perspective(ret.cx, self.aim_x, dy, self._vertical_scale)
-        return self.trial.frozen[0].coupling * p
-
     @property
     def full_pond_move(self) -> bool:
         return (self.trial is not None and self.trial.pond_motion is not None
@@ -302,25 +297,12 @@ class _ReticleServo:
             base = self.trial.gain(1)
             self.gain_y *= base / self._base_y
             self._base_y = base
-        if self.full_pond_move:
-            # The aim point already includes safe fish travel. Cover it in one
-            # observation interval, scaling both axes together only for time.
-            dy = round(ey * self.gain_y)
-            dx = round((ex - self.passive_x(ret, dy)) * self.gain_x)
-            motion = self.trial.pond_motion if self.trial else None
-            if motion and motion.device and self.trial and self.calibrated:
-                # Acceleration acts on each relative input, not the total sweep.
-                y_shape = self.trial.gain(1) * self.trial.frozen[1].predict(0)[0] / self._vertical_scale
-                # Perspective is a function of vertical image travel, independent
-                # of how many accelerated mouse counts produce that travel.
-                passive = self.passive_x(ret, round(ey * self.trial.gain(1) / self._vertical_scale))
-                adjusted = motion.device.command(
-                    ex - passive, ey * y_shape, self.gain_x, self.gain_y / y_shape, int(self.chunk_budget),
-                )
-                if adjusted is not None:
-                    return adjusted
-            scale = max(1.0, abs(dx) / (460 * self.chunk_budget), abs(dy) / (260 * self.chunk_budget))
-            return round(dx / scale), round(dy / scale)
+        if self.full_pond_move and self.trial and self.trial.pond_motion:
+            return pond_sweep(
+                self.trial, (ret.cx, ret.cy), (aim_x, aim_y), (self.gain_x, self.gain_y),
+                self._vertical_scale, int(self.chunk_budget),
+                self.trial.pond_motion.device if self.calibrated else None,
+            )
         perspective = None
         if self.trial and all(axis.weight for axis in self.trial.frozen):
             relative_x = (ret.cx + aim_x) / (2 * self.trial.frame_w) - 0.5

@@ -231,7 +231,9 @@ impl PondResponse {
     }
 }
 
+mod control;
 mod motion;
+pub use control::{PondControl, PondFeedback, pond_packet_size};
 pub use motion::{
     POND_MAX_INTERVAL, POND_MAX_SPEED, PondDisplacement, PondFrame, PondMotion, PondStep,
     REST_SECONDS, SWIM_SECONDS, remaining_fraction,

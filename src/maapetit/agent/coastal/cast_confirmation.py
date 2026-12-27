@@ -10,8 +10,9 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from maapetit import _native
+from maapetit._native import pond_packet_size as _pond_packet_size
 from maapetit.agent.img_types import Frame
-from maapetit.agent.flick_calibration import FlickObservation, FlickTrial, plan_z
+from maapetit.agent.flick_calibration import FlickObservation, FlickTrial
 from maapetit.agent import debug_hud
 
 from .models import PLAYER_SCREEN_CENTER, FishShadow, match_fish_shadow, CastReticle, AimResult
@@ -439,10 +440,6 @@ class _DirectHitSlipped:
 _DirectHitOutcome = _DirectHitConfirmed | _DirectHitSlipped
 
 
-def _pond_packet_size(dx: int, dy: int) -> float:
-    return math.hypot(dx, dy) / max(1, math.ceil(abs(dx) / 460), math.ceil(abs(dy) / 260))
-
-
 def _observe_pond_response(
     trial: FlickTrial, obs: FlickObservation | None, shift: tuple[float, float], now: float,
 ) -> None:
@@ -452,26 +449,8 @@ def _observe_pond_response(
     before = move.before
     if before.captured_at == motion.first_at and now > before.captured_at:
         motion.first_feedback = now - before.captured_at
-    if (not obs or now <= before.captured_at or not before.association_valid or not obs.association_valid
-            or before.track_epoch != obs.track_epoch or obs.frame_id != before.frame_id + 1
-            or before.reticle_state == "red" or obs.reticle_state not in ("hit", "miss")):
-        return
-    device = motion.device
-    device.record_lock((obs.reticle_xy[0] - obs.fish_xy[0], obs.reticle_xy[1] - obs.fish_xy[1]),
-                       obs.reticle_state == "hit")
-    # A stationary ring relative to the world supplies no sensitivity evidence.
-    # Fish position is used for association only. Never absorb swimming into gain.
-    dx = obs.reticle_xy[0] - before.reticle_xy[0] - shift[0]
-    dy = obs.reticle_xy[1] - before.reticle_xy[1] - shift[1]
-    packet = _pond_packet_size(*move.sent)
-    z = plan_z(before.reticle_xy[1], before.reticle_xy[1] + dy, move.frame_h)
-    if trial.confidence(0):
-        shear = trial.frozen[0].coupling * ((before.reticle_xy[0] + dx / 2) / trial.frame_w - 0.5)
-        device.observe_axis(0, packet, move.sent[0], dx - shear * dy)
-    if trial.confidence(1):
-        y_axis = trial.frozen[1]
-        travel = dy / move.vertical_scale * y_axis.predict(0)[0] / y_axis.predict(z)[0]
-        device.observe_axis(1, packet, move.sent[1], travel)
+    if obs and now > before.captured_at:
+        motion.device._observe(trial, move, obs, shift)
 
 
 def _observe_flick(

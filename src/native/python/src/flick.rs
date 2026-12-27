@@ -259,7 +259,7 @@ pub(super) struct Observation {
     track_epoch: i64,
     reticle_xy: [f64; 2],
     fish_xy: [f64; 2],
-    reticle_state: String,
+    pub(super) reticle_state: String,
     association_valid: bool,
 }
 impl From<Observation> for FlickObservation {
@@ -276,7 +276,7 @@ impl From<Observation> for FlickObservation {
     }
 }
 #[derive(FromPyObject)]
-struct Motion {
+pub(super) struct Motion {
     before: Observation,
     sent: [i64; 2],
     aim_y: f64,
@@ -288,6 +288,24 @@ struct Motion {
     retry: bool,
     speed: [f64; 2],
     perspective: f64,
+}
+
+impl From<Motion> for FlickMotion {
+    fn from(m: Motion) -> Self {
+        Self {
+            before: m.before.into(),
+            sent: m.sent,
+            aim_y: m.aim_y,
+            frame_h: m.frame_h,
+            vertical_scale: m.vertical_scale,
+            expected: m.expected,
+            direct: m.direct,
+            probing: m.probing,
+            retry: m.retry,
+            speed: m.speed,
+            perspective: m.perspective,
+        }
+    }
 }
 
 #[pyfunction]
@@ -302,19 +320,7 @@ fn flick_settle(
         best: best.map(|s| s.map(sample)),
         ..Default::default()
     };
-    let motion = FlickMotion {
-        before: m.before.into(),
-        sent: m.sent,
-        aim_y: m.aim_y,
-        frame_h: m.frame_h,
-        vertical_scale: m.vertical_scale,
-        expected: m.expected,
-        direct: m.direct,
-        probing: m.probing,
-        retry: m.retry,
-        speed: m.speed,
-        perspective: m.perspective,
-    };
+    let motion = m.into();
     match trial.settle(&motion, &after.into()) {
         Err(FlickSkip::Discontinuous) => Ok((Some("匹配歧义或目标不连续"), [None; 2])),
         Err(FlickSkip::RedOrProbe) => Ok((Some("红圈/微扫/重试"), [None; 2])),

@@ -1,6 +1,6 @@
 use crate::flick::{Axis, Observation, axis};
 use petit_game::{
-    FlickTrial, POND_MAX_INTERVAL, POND_MAX_SPEED, PondMotion, PondStep, REST_SECONDS,
+    FlickTrial, POND_MAX_INTERVAL, POND_MAX_SPEED, PondControl, PondMotion, PondStep, REST_SECONDS,
     SWIM_SECONDS, remaining_fraction,
 };
 
@@ -175,6 +175,38 @@ impl Response {
         Ok(())
     }
 
+    fn _observe(
+        &mut self,
+        trial: &Bound<'_, PyAny>,
+        input: crate::flick::Motion,
+        obs: Observation,
+        shift: [f64; 2],
+    ) -> PyResult<()> {
+        let py = trial.py();
+        let hit = match obs.reticle_state.as_str() {
+            "hit" => true,
+            "miss" => false,
+            _ => return Ok(()),
+        };
+        let (fit, (width, _)) = calibration(trial)?;
+        let input = petit_game::FlickMotion::from(input);
+        let control = PondControl {
+            trial: &fit,
+            width,
+            vertical: input.vertical_scale,
+            z: trial.getattr(pyo3::intern!(py, "z"))?.extract()?,
+        };
+        if let Some(feedback) = control.feedback(&input, &obs.into(), shift) {
+            self.record_lock(py, feedback.offset, hit)?;
+            for (i, travel) in feedback.travel.into_iter().enumerate() {
+                if let Some(pixels) = travel {
+                    self.observe_axis(py, i as i64, feedback.packet, input.sent[i], pixels)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn _curve(&mut self, py: Python<'_>, axis: i64) -> PyResult<Option<(f64, f64, f64, f64)>> {
         let axis = direction(axis)?;
         self.sync_axis(py, axis)?;
@@ -204,6 +236,59 @@ impl Response {
 }
 
 type XY = (f64, f64);
+
+fn calibration(trial: &Bound<'_, PyAny>) -> PyResult<(FlickTrial, XY)> {
+    let (frozen, uncertain, size): ([Axis; 2], [bool; 2], XY) = trial
+        .call_method0(pyo3::intern!(trial.py(), "_pond_state"))?
+        .extract()?;
+    Ok((
+        FlickTrial {
+            frozen: frozen.map(axis),
+            uncertain,
+            ..Default::default()
+        },
+        size,
+    ))
+}
+
+#[pyfunction]
+fn pond_packet_size(dx: i64, dy: i64) -> f64 {
+    petit_game::pond_packet_size([dx, dy])
+}
+
+#[pyfunction]
+fn pond_sweep(
+    trial: &Bound<'_, PyAny>,
+    origin: [f64; 2],
+    aim: [f64; 2],
+    gains: [f64; 2],
+    vertical: f64,
+    budget: i32,
+    mut device: Option<PyRefMut<'_, Response>>,
+) -> PyResult<(i64, i64)> {
+    let py = trial.py();
+    let (fit, (width, _)) = calibration(trial)?;
+    let control = PondControl {
+        trial: &fit,
+        width,
+        vertical,
+        z: trial.getattr(pyo3::intern!(py, "z"))?.extract()?,
+    };
+    if let Some(d) = &mut device {
+        d.sync_axis(py, FlickDirection::X)?;
+        d.sync_axis(py, FlickDirection::Y)?;
+    }
+    control
+        .sweep(
+            origin,
+            aim,
+            gains,
+            budget,
+            device.as_ref().map(|d| &d.inner),
+        )
+        .map(Into::into)
+        .map_err(error)
+}
 
 #[pyfunction]
 fn pond_remaining_fraction(ranges: Vec<[f64; 2]>, elapsed: f64, horizon: f64) -> PyResult<f64> {
@@ -491,14 +576,7 @@ impl Motion {
         let Some(movement) = self.inner.measure(step, min_speed, response, pending_at) else {
             return Ok(());
         };
-        let (frozen, uncertain, size): ([Axis; 2], [bool; 2], XY) = trial
-            .call_method0(pyo3::intern!(py, "_pond_state"))?
-            .extract()?;
-        let calibration = FlickTrial {
-            frozen: frozen.map(axis),
-            uncertain,
-            ..Default::default()
-        };
+        let (calibration, size) = calibration(trial)?;
         let response = device
             .as_mut()
             .map(|d| d.timing(py, step.opening))
@@ -513,6 +591,8 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Response>()?;
     m.add_class::<Motion>()?;
     m.add_function(wrap_pyfunction!(pond_remaining_fraction, m)?)?;
+    m.add_function(wrap_pyfunction!(pond_packet_size, m)?)?;
+    m.add_function(wrap_pyfunction!(pond_sweep, m)?)?;
     m.add("POND_MAX_SPEED", POND_MAX_SPEED)?;
     m.add("POND_MAX_INTERVAL", POND_MAX_INTERVAL)?;
     let ranges = |[a, b, c]: [[f64; 2]; 3]| (XY::from(a), XY::from(b), XY::from(c));
