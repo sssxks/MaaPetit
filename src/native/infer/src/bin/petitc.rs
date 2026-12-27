@@ -61,6 +61,11 @@ fn main() -> Result<()> {
             }
             return Ok(());
         }
+        ("nnapi", [_, input, out]) => {
+            let plan = petit_infer::compile_nnapi(&std::fs::read(input)?)?;
+            std::fs::write(out, plan)?;
+            return Ok(());
+        }
         ("build", [_, input, out]) => (petit_infer::compile(&std::fs::read(input)?)?, out),
         ("quantize", [_, input, data, out]) => (
             quantize(Calibrator::new(&std::fs::read(input)?)?, data)?,

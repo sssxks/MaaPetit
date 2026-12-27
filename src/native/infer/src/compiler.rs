@@ -10,7 +10,12 @@ mod quantize;
 mod reference;
 mod search;
 mod text;
-pub(crate) use reference::Reference;
+pub(crate) use reference::{Activation, Reference};
+
+/// Lower a floating point image model to an Android accelerator plan.
+pub fn compile_nnapi(blob: &[u8]) -> anyhow::Result<Vec<u8>> {
+    crate::nnapi::encode(lower::reference(&graph(blob)?)?)
+}
 
 /// Compile a static, channels-last INT8 graph into a portable execution plan.
 pub fn compile(blob: &[u8]) -> anyhow::Result<crate::Model> {

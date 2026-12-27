@@ -1,0 +1,37 @@
+//! Android standalone benchmark. Pass a planar f32 frame or concatenated validation frames.
+#[cfg(target_os = "android")]
+fn main() -> anyhow::Result<()> {
+    use std::{fs, io::Write, time::Instant};
+    let args: Vec<_> = std::env::args().collect();
+    anyhow::ensure!(args.len() == 5, "nnapi PLAN FRAMES.f32 RUNS OUTPUT.f32");
+    let runs: usize = args[3].parse()?;
+    let frames = fs::read(&args[2])?;
+    let start = Instant::now();
+    let mut session = petit_infer::Accelerator::load(&fs::read(&args[1])?, [1, 3, 192, 320], true)?;
+    let bytes = session.input_mut().len() * 4;
+    let n = frames.len() / bytes;
+    anyhow::ensure!(n > 0 && frames.len() % bytes == 0 && runs >= n);
+    eprintln!("load {:?}", start.elapsed());
+    let mut out = fs::File::create(&args[4])?;
+    let mut times = Vec::new();
+    for i in 0..runs + 8 {
+        let base = i.saturating_sub(8) % n * bytes;
+        bytemuck::cast_slice_mut(session.input_mut()).copy_from_slice(&frames[base..base + bytes]);
+        let t = Instant::now();
+        let logits = session.run()?;
+        if i >= 8 {
+            times.push(t.elapsed());
+        }
+        if (8..8 + n).contains(&i) {
+            out.write_all(bytemuck::cast_slice(logits))?;
+        }
+    }
+    times.sort_unstable();
+    eprintln!("p50={:?} p95={:?}", times[runs / 2], times[runs * 95 / 100]);
+    Ok(())
+}
+
+#[cfg(not(target_os = "android"))]
+fn main() {
+    eprintln!("requires Android");
+}

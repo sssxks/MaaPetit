@@ -4589,6 +4589,7 @@ dependencies = [
  "anyhow",
  "bytemuck",
  "half",
+ "libloading 0.8.9",
  "libm",
  "matrixmultiply",
  "onnx-rs",

@@ -25,3 +25,6 @@ required-features = ["compiler"]
 [[example]]
 name = "calibration"
 required-features = ["compiler"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+libloading = "0.8"
