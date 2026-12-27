@@ -110,6 +110,14 @@ impl Patrol {
         }
     }
 
+    pub(crate) fn relocated(&mut self) {
+        *self = Self {
+            circle: self.circle,
+            moving_camera: self.moving_camera,
+            ..Self::default()
+        };
+    }
+
     pub(crate) fn sightings(&self) -> &TargetLock {
         &self.target
     }

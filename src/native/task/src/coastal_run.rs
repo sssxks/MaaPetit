@@ -219,6 +219,23 @@ impl Run {
         &self.report
     }
 
+    /// A successful trip home invalidates every local observation. Keep
+    /// the catch ledger, meal guard, configured route and original deadline.
+    /// Only a failed search or a safe boundary between casts can resume.
+    pub fn relocated(&mut self) -> bool {
+        if self.mode != Mode::Patrol
+            || self.stationary.is_some()
+            || !(self.request() == Request::Scan
+                || matches!(self.phase, Phase::Stopped(End::LostCoast)))
+        {
+            return false;
+        }
+        self.patrol.relocated();
+        self.target = Target::new(false, Reporting::Summary);
+        self.phase = Phase::Searching;
+        true
+    }
+
     /// A bad landing or a later loss of the shadow can both leave an
     /// empty line. Match the original release time so a late observation
     /// cannot retract the next cast. Single casts always wait for a bite.
@@ -739,6 +756,42 @@ mod tests {
         let point = [0.6, 0.45];
         assert_eq!(see(Some(point)), Some(Command::Settle));
         assert_eq!(see(Some(point)), Some(Command::Face(point)));
+    }
+
+    #[test]
+    fn a_visit_starts_a_fresh_search_without_losing_catches_or_resetting_the_deadline() {
+        let mut run = Run::timed_island(0, 60).unwrap();
+        assert_eq!(scan(&mut run, 0), Command::Settle);
+        assert!(run.relocated());
+        face(&mut run, 100);
+        assert!(!run.relocated());
+        hook(&mut run, 200);
+        assert!(!run.relocated());
+        assert_eq!(
+            run.landed(5100, Some("黄脚立".into())),
+            Some(Command::Settle)
+        );
+        for time in (6000..12000).step_by(200) {
+            if run.scan(
+                time,
+                Scan {
+                    gear: Gear::Ready,
+                    shore: None,
+                    target: None,
+                    stalled: false,
+                },
+            ) == Some(Command::Stop)
+            {
+                break;
+            }
+        }
+        assert_eq!(run.summary().unwrap().0, End::LostCoast);
+        assert!(run.relocated());
+        assert_eq!(scan(&mut run, 59900), Command::Settle);
+        assert_eq!(scan(&mut run, 60000), Command::Stop);
+        assert_eq!(run.summary().unwrap().0, End::Deadline);
+        assert_eq!(run.report().catches, ["黄脚立"]);
+        assert!(!run.relocated());
     }
 
     #[test]
