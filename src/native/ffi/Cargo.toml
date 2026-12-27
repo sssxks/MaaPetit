@@ -9,6 +9,7 @@ crate-type = ["cdylib"]
 
 [features]
 infer = ["dep:petit-infer"]
+playback = ["dep:jni", "dep:petit-audio"]
 
 [dependencies]
 petit-infer = { workspace = true, optional = true }
@@ -20,8 +21,8 @@ petit-task.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
-jni = "0.21.1"
-petit-audio.workspace = true
+jni = { version = "0.21.1", optional = true }
+petit-audio = { workspace = true, optional = true }
 
 [dev-dependencies]
 anyhow.workspace = true

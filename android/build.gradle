@@ -95,7 +95,7 @@ if (lookupModels.present) {
 tasks.register('buildAgent', Exec) {
     workingDir workspace
     commandLine 'cargo', 'build', '--locked', '--release', '-p', 'petit-agent',
-            '--target', 'aarch64-linux-android', '--target-dir', 'target'
+            '--target', 'aarch64-linux-android', '--target-dir', 'target', '--features', 'playback'
     if (petitModels.present || compiledShore || compiledReticle || compiledRec) args '--features', 'infer'
     doFirst {
         if (!ndkClang.present) throw new GradleException('Set ANDROID_NDK_HOME to the unpacked NDK directory.')

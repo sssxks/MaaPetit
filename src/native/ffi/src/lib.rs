@@ -1,4 +1,4 @@
-#[cfg(target_os = "android")]
+#[cfg(all(target_os = "android", feature = "playback"))]
 mod audio;
 mod catch;
 mod coastal;
