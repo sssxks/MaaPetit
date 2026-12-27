@@ -37,6 +37,7 @@ mod recording;
 mod replay;
 mod reward;
 mod runtime;
+mod search;
 mod species;
 mod terrain;
 mod tongs;
