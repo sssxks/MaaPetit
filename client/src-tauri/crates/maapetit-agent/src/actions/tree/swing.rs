@@ -1,5 +1,6 @@
 use super::{Host, Prompt, Result, Stop};
 
+#[derive(Clone, Copy)]
 pub(super) enum Swing {
     Held(f64),
     Taps { hits: u32, interval: f64 },

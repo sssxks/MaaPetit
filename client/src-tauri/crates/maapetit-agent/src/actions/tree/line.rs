@@ -683,3 +683,241 @@ fn replay_line() {
         }
     }
 }
+
+mod route;
+mod track;
+
+use super::{
+    light::Sun,
+    model::Model,
+    swing::Chop,
+    yaw::{self, Yaw},
+    Host, Result, Stop,
+};
+
+trait Reader<F> {
+    fn read(&mut self, f: &F, tiles: bool) -> View;
+    fn skew(&mut self, f: &F, turn: bool) -> Option<f64> {
+        let _ = turn;
+        self.read(f, false).skew
+    }
+}
+
+struct Vision {
+    light: Sun,
+    line: Option<Model>,
+    tiles: Option<Model>,
+}
+impl Vision {
+    fn scene(&mut self, bgr: &[u8]) -> (Scene, Vec<u8>) {
+        let scene = Scene::segment(bgr, self.light.now());
+        let line = if let Some(mut net) = self.line.as_mut().and_then(|m| m.white(bgr)) {
+            for (v, &p) in net.iter_mut().zip(&scene.line) {
+                *v |= p;
+            }
+            clean(net)
+        } else {
+            scene.line.clone()
+        };
+        (scene, line)
+    }
+}
+
+impl Reader<super::super::vision::Frame<'_>> for Vision {
+    fn read(&mut self, f: &super::super::vision::Frame<'_>, tiles: bool) -> View {
+        let bgr = f.bgr();
+        let (scene, line) = self.scene(bgr);
+        let spots = if tiles && line.contains(&255) {
+            self.tiles.as_mut().and_then(|m| m.tiles(bgr))
+        } else {
+            None
+        };
+        scene.observe(line, tiles, spots)
+    }
+    fn skew(&mut self, f: &super::super::vision::Frame<'_>, turn: bool) -> Option<f64> {
+        let (scene, line) = self.scene(f.bgr());
+        let simple = || {
+            let v = scene.observe(line.clone(), false, None);
+            v.skew.filter(|_| v.rows >= 60)
+        };
+        let edges = || yaw::edges(&line, &scene.soil);
+        if turn {
+            edges().or_else(simple)
+        } else {
+            simple().or_else(edges)
+        }
+    }
+}
+
+fn key(side: i32) -> &'static str {
+    if side < 0 {
+        "left"
+    } else {
+        "right"
+    }
+}
+
+fn settled<H: Host>(
+    h: &H,
+    reader: &mut impl Reader<H::Frame>,
+    tiles: bool,
+    polls: u32,
+) -> Result<Option<(H::Frame, View)>> {
+    let Some(mut f) = h.capture() else {
+        return Ok(None);
+    };
+    let mut v = reader.read(&f, tiles);
+    for _ in 1..polls {
+        let Some(x) = v.rail else { break };
+        h.wait(0.07)?;
+        let Some(next) = h.capture() else { break };
+        let view = reader.read(&next, tiles);
+        let Some(new) = view.rail else { break };
+        v = view;
+        f = next;
+        if (new - x).abs() <= 4. {
+            break;
+        }
+    }
+    Ok(Some((f, v)))
+}
+
+fn center<H: Host>(
+    h: &H,
+    reader: &mut impl Reader<H::Frame>,
+    tol: f64,
+    turn: f64,
+) -> Result<(Option<f64>, i32)> {
+    let mut read =
+        || -> Result<Option<f64>> { Ok(settled(h, reader, false, 2)?.and_then(|(_, v)| v.rail)) };
+    let Some(mut rail) = read()? else {
+        return Ok((None, 0));
+    };
+    let mut side = 0;
+    for _ in 0..2 {
+        let dx = rail - 640.;
+        let dir = dx.signum() as i32;
+        if dx.abs() <= tol || side == -dir {
+            break;
+        }
+        let duration =
+            if side == 0 { turn } else { 0. } + ((dx.abs() - 25.) / 300.).clamp(0.05, 0.25);
+        side = dir;
+        h.hold(key(side), duration)?;
+        h.wait(0.10)?;
+        let Some(x) = read()? else { break };
+        rail = x;
+    }
+    Ok((Some(rail), side))
+}
+
+impl View {
+    fn near(&self, t: Tile, dy: f64, tol: f64) -> Option<Tile> {
+        self.tiles
+            .iter()
+            .copied()
+            .filter(|p| t.side == p.side && (p.dy - dy).abs() <= tol)
+            .min_by(|a, b| (a.dy - dy).abs().total_cmp(&(b.dy - dy).abs()))
+    }
+    fn start(&self) -> Option<i32> {
+        let on = self.rail.is_some_and(|x| (x - 640.).abs() <= 70.);
+        if on && (self.ahead >= 40 || self.resume.is_some()) {
+            return Some(0);
+        }
+        self.here(0)
+            .map(|b| b.side)
+            .or_else(|| (on && self.behind >= 40).then_some(2))
+    }
+    fn here(&self, skip: i32) -> Option<Branch> {
+        self.branches
+            .iter()
+            .rev()
+            .copied()
+            .filter(|b| b.side != skip && b.dy.abs() <= 40.)
+            .max_by_key(|b| b.reach)
+    }
+}
+
+fn station<H: Host>(
+    h: &H,
+    reader: &mut impl Reader<H::Frame>,
+    mut f: H::Frame,
+    mut tile: Tile,
+    mut facing: i32,
+    refresh: bool,
+    speed: f64,
+    chop: &Chop,
+    eaten: &mut u32,
+) -> Result<(Tile, Result)> {
+    if refresh {
+        h.wait(0.08)?;
+        if let Some((next, v)) = settled(h, reader, true, 2)? {
+            if let Some(t) = v.near(tile, tile.dy, 60.) {
+                tile = t;
+                f = next;
+            }
+        }
+    }
+    for _ in 0..3 {
+        if (-20.0..=30.).contains(&tile.dy) {
+            break;
+        }
+        facing = 0;
+        let expected = if tile.dy < 0. {
+            let duration = (0.08 + (tile.dy.abs() - 33.).max(0.) / speed).clamp(0.08, 0.22);
+            h.hold("forward", duration)?;
+            tile.dy + 33. + speed * (duration - 0.08)
+        } else {
+            let duration = (0.135 + (tile.dy - 6.) / speed).clamp(0.14, 0.45);
+            h.hold("backward", duration)?;
+            tile.dy - speed * (duration - 0.135)
+        };
+        h.wait(0.05)?;
+        let Some((next, v)) = settled(h, reader, true, 3)? else {
+            break;
+        };
+        f = next;
+        let Some(t) = v.near(tile, expected, 60.) else {
+            break;
+        };
+        tile = t;
+    }
+    let turn = if facing == -tile.side { 0.10 } else { 0. };
+    let dur = (turn + (tile.dx.abs() - 25.).max(0.) / 300. + 0.04).clamp(0.12, 0.70);
+    let face = key(tile.side);
+    h.hold(face, dur)?;
+    let offset = |v: View| v.rail.map(|x| (640. - x) * f64::from(tile.side));
+    let mut off = None;
+    for attempt in 0..2 {
+        h.wait(0.12)?;
+        let Some(next) = h.capture() else { break };
+        f = next;
+        off = offset(reader.read(&f, false));
+        let Some(px) = off else { break };
+        if px >= 46. || attempt == 1 {
+            break;
+        }
+        h.hold(face, ((63. - px) / 300. + 0.06).clamp(0.06, 0.25))?;
+    }
+    h.log(&format!(
+        "进站 {face}，砖 dx {:+.0} dy {:+.0}，横移 {dur:.2}s。",
+        tile.dx, tile.dy
+    ));
+    let mut empty = |img: &H::Frame| {
+        off.is_some_and(|before| {
+            before >= 46.
+                && offset(reader.read(img, false))
+                    .is_some_and(|after| after >= 85. && after - before >= 20.)
+        })
+    };
+    let outcome = Chop {
+        face,
+        facing: true,
+        ..*chop
+    }
+    .execute(h, f, eaten, Some(&mut empty))
+    .map(drop);
+    Ok((tile, outcome))
+}
+
+pub(super) use route::Plan;

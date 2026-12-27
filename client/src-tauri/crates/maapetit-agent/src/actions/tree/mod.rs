@@ -12,6 +12,7 @@ enum Stop {
     MissingFrame,
     NoStartLine,
     LineLost,
+    NeedsCamera,
     Budget,
 }
 type Result<T = ()> = std::result::Result<T, Stop>;
@@ -75,3 +76,6 @@ mod mask;
 mod model;
 mod pitch;
 mod ridge;
+mod yaw;
+
+use low::Progress;
