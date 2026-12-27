@@ -210,41 +210,13 @@ fn replay_tracking() {
     let dir = std::path::Path::new(&path).parent().unwrap();
     let cases: Vec<(i32, usize, String, String, Vec<Sample>)> =
         serde_json::from_slice(&std::fs::read(dir.join("track.json")).unwrap()).unwrap();
-    let mut boundaries = Vec::new();
     for (dir_sign, i, y, k, samples) in cases {
         let frame = std::fs::read(dir.join(format!("side{i}.bgr"))).unwrap();
-        let mut road = super::road::Scene::new(&frame).see().unwrap();
-        // The 95 px cutoff is sensitive to the last bit of the LAPACK fit.
-        // Feed the exact Python fit into this tracker unit test. The road
-        // replay independently validates both fits on these same frames.
+        let road = super::road::Scene::new(&frame).see().unwrap();
         assert!((road.y - y.parse::<f64>().unwrap()).abs() < 1e-6);
         assert!((road.k - k.parse::<f64>().unwrap()).abs() < 1e-6);
-        let raw = road.clone();
-        let mut native = Track::new(dir_sign);
-        road.y = y.parse().unwrap();
-        road.k = k.parse().unwrap();
         let mut track = Track::new(dir_sign);
         for (j, (m, pos, tiles, end, tgt)) in samples.into_iter().enumerate() {
-            native.moved(m);
-            native.observe(&raw, j as u32);
-            let halt = native.stop();
-            let aim = native.target(halt);
-            if (native.pos - pos).abs() > 1e-6 {
-                assert_eq!(m.abs(), 95., "unexpected drift on {dir_sign}/{i}/{j}");
-                boundaries.push((dir_sign, i, native.pos, pos));
-            } else {
-                assert_eq!(
-                    aim,
-                    tgt.and_then(|x| tiles.iter().position(|p| (p.0 - x).abs() < 1e-6))
-                );
-                assert_eq!(halt.is_some(), end.is_some());
-            }
-            if let Some(index) = aim.filter(|_| j == 2) {
-                native.tiles[index].done = true;
-            }
-            if let Some(index) = halt.filter(|_| j == 4) {
-                native.veto(index);
-            }
             track.moved(m);
             track.observe(&road, j as u32);
             let stop = track.stop();
@@ -270,5 +242,4 @@ fn replay_tracking() {
             }
         }
     }
-    eprintln!("Native road fit differing at the exact 95 px cutoff: {boundaries:?}");
 }
