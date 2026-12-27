@@ -186,5 +186,7 @@ fn picker(dir: &Path, state: Value) -> Result {
 mod harvest;
 mod ledger;
 
+mod map;
 mod motion;
 mod navigation;
+mod register;
