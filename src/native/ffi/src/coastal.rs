@@ -1,6 +1,18 @@
 use petit_task::{Cast, CastAction, CastObservation};
 use std::{panic::catch_unwind, slice};
 
+/// Moving, untracked scans only. Keep full resolution when detection fits
+/// in a quarter of a 30 Hz frame. Ignore a lone cold or preempted frame.
+#[unsafe(no_mangle)]
+pub extern "C" fn maapetit_coastal_quick_scan_v1(
+    age_ns: u64,
+    last_full_ns: u64,
+    previous_full_ns: u64,
+) -> i32 {
+    const BUDGET: u64 = 1_000_000_000 / 30 / 4;
+    i32::from(age_ns < 300_000_000 && last_full_ns.min(previous_full_ns) > BUDGET)
+}
+
 /// # Safety
 /// Supply len readable image bytes and capacity writable aligned floats.
 /// The two buffers must be live, disjoint and exclusively held for this call.

@@ -43,6 +43,11 @@ int32_t maapetit_coastal_view_v1(const uint8_t *bgra, uint32_t len,
  * len counts bytes, capacity counts floats. Returns 0 or -1. */
 int32_t maapetit_coastal_input_v1(const uint8_t *bgra, uint32_t len, int32_t cx,
                                  int32_t cy, float *out, uint32_t capacity);
+/* Moving search only. Time since the last full scan started and the two
+ * latest full detector durations, in ns. Use zero for missing samples.
+ * Nonzero permits a reduced-resolution scan. Always confirm at full size. */
+int32_t maapetit_coastal_quick_scan_v1(uint64_t age_ns, uint64_t last_full_ns,
+                                      uint64_t previous_full_ns);
 
 /* Available with the infer feature. Load one compiled model and keep the
  * handle exclusive until freed. Use 1..32 threads. Nonzero profile enables

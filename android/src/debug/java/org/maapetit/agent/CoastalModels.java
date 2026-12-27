@@ -28,6 +28,7 @@ import org.json.JSONObject;
 public final class CoastalModels implements AutoCloseable {
     private static final int W = 1280, H = 720;
     interface Agent extends Library {
+        int maapetit_coastal_quick_scan_v1(long ageNs, long lastFullNs, long previousFullNs);
         int maapetit_fish_boxes_v1(float[] input, int length, float[] out, int capacity);
         int maapetit_fish_heading_v1(int[] bgra, int length, int width, int height);
         int maapetit_reticle_decide_v1(int state, int label, double confidence);
@@ -45,7 +46,7 @@ public final class CoastalModels implements AutoCloseable {
     private final Fish fish, search;
     private final ReticleClassifier reticle;
     private final Search policy;
-    private long lastFullScan;
+    private long fullStartNs, lastFullNs, previousFullNs;
     private final CoastalCore.Finder finder;
     private final ExecutorService aimWorker;
     private final IntBuffer aimPixels;
@@ -277,12 +278,8 @@ public final class CoastalModels implements AutoCloseable {
             long view = android.os.SystemClock.elapsedRealtimeNanos();
             var pending = mask.segment(pixels);
             long start = android.os.SystemClock.elapsedRealtimeNanos();
-            // Small silhouettes can disappear at half resolution. Refresh the
-            // full view periodically and on every stationary confirmation.
-            long now = android.os.SystemClock.uptimeMillis();
             boolean fast = moving && search != null && (policy == Search.FAST
-                    || (lastFullScan != 0 && now - lastFullScan < 300));
-            if (!fast) lastFullScan = now;
+                    || API.maapetit_coastal_quick_scan_v1(start - fullStartNs, lastFullNs, previousFullNs) != 0);
             Detection detection;
             long detectNs;
             CoastMask.Result result;
@@ -295,6 +292,11 @@ public final class CoastalModels implements AutoCloseable {
                 // Never overwrite the viewport while the worker is reading it,
                 // even if fish detection fails or the caller is interrupted.
                 result = pending.join();
+            }
+            if (!fast) {
+                fullStartNs = start;
+                previousFullNs = lastFullNs;
+                lastFullNs = detectNs;
             }
             return new Scan(result.mask(), detection, view, start, result.completedNs(), detectNs, fast);
         } finally {
