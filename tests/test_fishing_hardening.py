@@ -24,7 +24,7 @@ from maapetit.agent.bazaar_fishing_vision import BazaarOtherCastHit
 from maapetit.agent.cast_aim_prediction import MovingSpeedStore
 from maapetit.agent.coastal_ai import FishDetection
 from maapetit.agent import coastal_vision as cv_mod
-from maapetit.agent.coastal_vision import CastReticle, FishShadow, _has_nearby_bullseye_beacon, _split_reticle_move
+from maapetit.agent.coastal_vision import CastReticle, FishShadow, _split_reticle_move
 from maapetit.agent.daily.runtime import Runtime
 from maapetit.agent import fishing_shared as fsh_mod
 from maapetit.agent import fishing_stats as fs_mod
@@ -173,21 +173,6 @@ class TestFishingVisionHardening(unittest.TestCase):
 
 
 class TestBullseyeBeaconFilter(unittest.TestCase):
-    def test_has_nearby_bullseye_beacon_direct(self) -> None:
-        bgr = np.full((300, 300, 3), (170, 120, 20), dtype=np.uint8)
-        _draw_bullseye_beacon(bgr, 120, 120, outer_r=16)
-        hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
-        hh, ss, vv = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
-
-        self.assertTrue(_has_nearby_bullseye_beacon(hh, ss, vv, 148.0, 120.0))
-        self.assertFalse(_has_nearby_bullseye_beacon(hh, ss, vv, 240.0, 240.0))
-
-        no_cyan = np.full((300, 300, 3), (170, 120, 20), dtype=np.uint8)
-        cv2.circle(no_cyan, (120, 120), 9, (55, 52, 48), -1)
-        cv2.circle(no_cyan, (120, 120), 3, (245, 245, 245), -1)
-        hsv2 = cv2.cvtColor(no_cyan, cv2.COLOR_BGR2HSV)
-        self.assertFalse(_has_nearby_bullseye_beacon(hsv2[:, :, 0], hsv2[:, :, 1], hsv2[:, :, 2], 148.0, 120.0))
-
     def test_detect_fish_shadows_filters_compact_ai_gold_arrow_but_keeps_real_fish(self) -> None:
         frame = np.full((720, 1280, 3), (175, 125, 20), dtype=np.uint8)
         _draw_bullseye_beacon(frame, 420, 300, outer_r=16)

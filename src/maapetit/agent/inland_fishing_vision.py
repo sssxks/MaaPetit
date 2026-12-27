@@ -18,6 +18,7 @@ import math
 import cv2
 import numpy as np
 
+from maapetit._native import near_beacon
 from maapetit.agent import video_annotations
 from maapetit.agent.adaptive_flick import bank_offset
 from maapetit.agent.coastal_ai import get_fish_detector
@@ -25,7 +26,6 @@ from maapetit.agent.coastal_vision import (
     PLAYER_SCREEN_CENTER,
     FishShadow,
     _fish_hud_mask,
-    _has_nearby_bullseye_beacon,
     select_fish_shadows,
 )
 from maapetit.agent.img_types import Frame
@@ -239,21 +239,9 @@ def detect_inland_fish_shadows(
     if not ai_hits:
         return []
 
-    hsv_ai = (
-        cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
-        if any(d.is_gold and max(d.box[2], d.box[3]) <= 45 for d in ai_hits)
-        else None
-    )
     filtered: list[FishShadow] = []
     for d in ai_hits:
-        if (
-            d.is_gold
-            and hsv_ai is not None
-            and max(d.box[2], d.box[3]) <= 45
-            and _has_nearby_bullseye_beacon(
-                hsv_ai[:, :, 0], hsv_ai[:, :, 1], hsv_ai[:, :, 2], d.cx, d.cy
-            )
-        ):
+        if d.is_gold and max(d.box[2:]) <= 45 and near_beacon(bgr, d.cx, d.cy):
             continue
         filtered.append(
             FishShadow(

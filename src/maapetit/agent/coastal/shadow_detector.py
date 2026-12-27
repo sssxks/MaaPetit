@@ -8,6 +8,7 @@ import math
 import cv2
 import numpy as np
 
+from maapetit._native import near_beacon
 from maapetit.agent.img_types import Frame, MaskBool
 from maapetit.agent.coastal_ai import get_fish_detector
 from maapetit.agent import video_annotations
@@ -16,11 +17,6 @@ from maapetit.agent.time_budget import timed_fn
 from .models import PLAYER_SCREEN_CENTER, coastal_reference_frame, FishShadow
 from .adaptive_tracker import CoastalAdaptiveTracker
 from .ocean_mask import _fish_hud_mask, segment_coastal_scene
-
-
-_BEACON_THETAS = np.linspace(0.0, 2.0 * np.pi, 16, endpoint=False, dtype=np.float32)
-_BEACON_COS = np.cos(_BEACON_THETAS)
-_BEACON_SIN = np.sin(_BEACON_THETAS)
 
 
 def _masked_local_means(
@@ -58,85 +54,6 @@ def _masked_local_mean(
 ) -> Frame:
     """Compute a smooth masked local Gaussian mean via 1/scale downsampling (~10x faster)."""
     return _masked_local_means((field,), weight, sigma=sigma, scale=scale)[0]
-
-
-def _has_nearby_bullseye_beacon(
-    hh: Frame,
-    ss: Frame,
-    vv: Frame,
-    cx: float,
-    cy: float,
-    *,
-    search_radius: int = 68,
-    min_max_dist: float = 36.0,
-    dist_scale: float = 2.45,
-) -> bool:
-    """Detect whether (cx, cy) sits next to a floating 「寻找友邻」 cyan bullseye beacon (`◎`).
-
-    `◎` has a unique scale-invariant 3-layer concentric profile (white center dot ->
-    dark charcoal ring -> vivid bright cyan outer ring) that natural water/fish never match.
-    Used to reject the attached solid yellow off-screen arrow (`▸`) in both AI and CV gold-fish
-    branches without masking real dark fish swimming nearby.
-    """
-    h, w = vv.shape[:2]
-    x0 = max(0, int(round(cx)) - search_radius)
-    x1 = min(w, int(round(cx)) + search_radius + 1)
-    y0 = max(0, int(round(cy)) - search_radius)
-    y1 = min(h, int(round(cy)) + search_radius + 1)
-    if x1 - x0 < 16 or y1 - y0 < 16:
-        return False
-    ph = hh[y0:y1, x0:x1]
-    ps = ss[y0:y1, x0:x1]
-    pv = vv[y0:y1, x0:x1]
-    dk = ((pv <= 105.0) & (ps <= 95.0)).astype(np.uint8)
-    if int(np.count_nonzero(dk)) < 25:
-        return False
-    n, _, stats, _ = cv2.connectedComponentsWithStats(dk)
-    pw, ph_h = pv.shape[1], pv.shape[0]
-    for lbl in range(1, n):
-        bx, by, bw, bh, area = stats[lbl]
-        if area < 35 or area > 480 or bw < 8 or bh < 8 or bw > 28 or bh > 28:
-            continue
-        if max(bw, bh) / max(1, min(bw, bh)) > 1.45:
-            continue
-        pcx = bx + bw * 0.5
-        pcy = by + bh * 0.5
-        pr = max(bw, bh) * 0.5
-        beacon_r = pr * 1.85
-        if math.hypot((x0 + pcx) - cx, (y0 + pcy) - cy) > max(min_max_dist, beacon_r * dist_scale):
-            continue
-        cx_i, cy_i = int(round(pcx)), int(round(pcy))
-        center_v = float(
-            np.max(pv[max(0, cy_i - 2) : min(ph_h, cy_i + 3), max(0, cx_i - 2) : min(pw, cx_i + 3)])
-        )
-        if center_v < 155.0:
-            continue
-        rd = max(3.0, pr * 0.68)
-        rxd = np.round(pcx + rd * _BEACON_COS).astype(int)
-        ryd = np.round(pcy + rd * _BEACON_SIN).astype(int)
-        okd = (rxd >= 0) & (rxd < pw) & (ryd >= 0) & (ryd < ph_h)
-        if int(okd.sum()) < 14:
-            continue
-        if float(np.mean((pv[ryd[okd], rxd[okd]] <= 115.0) & (ps[ryd[okd], rxd[okd]] <= 105.0))) < 0.75:
-            continue
-        for sc in (1.32, 1.50):
-            rc = max(6.5, pr * sc)
-            rxc = np.round(pcx + rc * _BEACON_COS).astype(int)
-            ryc = np.round(pcy + rc * _BEACON_SIN).astype(int)
-            okc = (rxc >= 0) & (rxc < pw) & (ryc >= 0) & (ryc < ph_h)
-            if int(okc.sum()) < 14:
-                continue
-            frac = float(
-                np.mean(
-                    (ph[ryc[okc], rxc[okc]] >= 80.0)
-                    & (ph[ryc[okc], rxc[okc]] <= 108.0)
-                    & (ps[ryc[okc], rxc[okc]] >= 90.0)
-                    & (pv[ryc[okc], rxc[okc]] >= 195.0)
-                )
-            )
-            if frac >= 0.80:
-                return True
-    return False
 
 
 @timed_fn("recognition")
@@ -195,24 +112,9 @@ def detect_fish_shadows(
                 pier_mask=pier_mask,
                 player_xy=player_xy,
             )
-            # Lazily convert HSV only when compact AI gold candidates exist, filtering out the
-            # yellow off-screen arrow `▸` attached to a floating 「寻找友邻」 cyan bullseye beacon (`◎`)
-            # without suppressing larger real gold fish swimming nearby.
-            hsv_ai = (
-                cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
-                if any(d.is_gold and max(d.box[2], d.box[3]) <= 45 for d in ai_hits)
-                else None
-            )
             filtered_ai: list[FishShadow] = []
             for d in ai_hits:
-                if (
-                    d.is_gold
-                    and hsv_ai is not None
-                    and max(d.box[2], d.box[3]) <= 45
-                    and _has_nearby_bullseye_beacon(
-                        hsv_ai[:, :, 0], hsv_ai[:, :, 1], hsv_ai[:, :, 2], d.cx, d.cy
-                    )
-                ):
+                if d.is_gold and max(d.box[2:]) <= 45 and near_beacon(bgr, d.cx, d.cy):
                     continue
                 filtered_ai.append(
                     FishShadow(
@@ -629,7 +531,7 @@ def detect_fish_shadows(
             if not (ok_classic or ok_bright_chartreuse) or peak_gb < peak_gold - 6.0:
                 continue
             raw_span = max(int(xs.max() - xs.min() + 1), int(ys.max() - ys.min() + 1))
-            if raw_px <= 280 and raw_span <= 38 and _has_nearby_bullseye_beacon(hh, ss, vv, cx, cy):
+            if raw_px <= 280 and raw_span <= 38 and near_beacon(bgr, cx, cy):
                 continue
             pad_r = max(30, int(max(bw, bh) * 0.58) + 14)
             rxs = np.clip(np.round(cx + pad_r * ring_cos).astype(int), 0, w - 1)

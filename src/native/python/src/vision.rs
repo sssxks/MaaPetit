@@ -178,7 +178,20 @@ fn flower_card_boxes(
         .collect())
 }
 
+#[pyfunction]
+fn near_beacon(frame: &Bound<'_, PyAny>, x: f64, y: f64) -> PyResult<bool> {
+    let center = (x.round_ties_even() as i32, y.round_ties_even() as i32);
+    let crop = Patch::read(frame, center, petit_hud::BEACON_RADIUS)?;
+    let (left, top) = crop.origin;
+    Ok(petit_hud::near_beacon(
+        crop.pixels.as_chunks::<3>().0,
+        crop.width,
+        [x - f64::from(left), y - f64::from(top)],
+    ))
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(near_beacon, m)?)?;
     m.add_function(wrap_pyfunction!(flower_card_boxes, m)?)?;
     m.add_class::<FlowerAtlas>()?;
     m.add_class::<FlowerDigits>()?;

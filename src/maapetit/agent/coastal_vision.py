@@ -153,12 +153,8 @@ from .coastal.reticle_detector import (
     detect_runtime_reticle as detect_runtime_reticle,
 )
 from .coastal.shadow_detector import (
-    _BEACON_THETAS as _BEACON_THETAS,
-    _BEACON_COS as _BEACON_COS,
-    _BEACON_SIN as _BEACON_SIN,
     _masked_local_means as _masked_local_means,
     _masked_local_mean as _masked_local_mean,
-    _has_nearby_bullseye_beacon as _has_nearby_bullseye_beacon,
     detect_fish_shadows as detect_fish_shadows,
 )
 from .coastal.contour_planner import (
