@@ -27,6 +27,7 @@ mod options;
 #[cfg(test)]
 mod replay;
 mod reward;
+mod runtime;
 mod species;
 mod terrain;
 mod tongs;
