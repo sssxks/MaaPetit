@@ -22,6 +22,7 @@ impl Detection {
 }
 
 mod desktop;
+mod detect;
 mod equip;
 mod frame;
 mod guard;

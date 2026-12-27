@@ -24,6 +24,8 @@ pub(super) enum Stop {
     Stopped,
     Rescan,
     Caught,
+    Prompt,
+    Lost,
     Abort(&'static str),
 }
 impl From<&'static str> for Stop {

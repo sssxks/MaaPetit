@@ -15,7 +15,7 @@ pub(super) fn snow(frame: &[u8], x: usize, y: usize, w: usize, h: usize) -> f64 
     }
     white as f64 / (w.div_ceil(4) * h.div_ceil(4)) as f64
 }
-fn on_snow(frame: &[u8], (x, y): Point) -> bool {
+pub(super) fn on_snow(frame: &[u8], (x, y): Point) -> bool {
     let (x, y) = (x.round_ties_even() as usize, y.round_ties_even() as usize);
     (72..=1208).contains(&x)
         && (108..=680).contains(&y)
