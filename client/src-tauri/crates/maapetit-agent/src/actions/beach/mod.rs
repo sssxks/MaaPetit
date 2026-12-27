@@ -36,6 +36,7 @@ mod landmarks;
 mod lane;
 mod motion;
 mod options;
+mod orbit;
 mod overlay;
 mod path;
 mod pier;
