@@ -63,7 +63,7 @@ impl Cv {
     // Private headers never escape the synchronous call below. Shared slice
     // headers are passed only as const inputs. Outputs are fresh allocations.
     fn header<T>(&self, data: *mut T, len: usize, w: usize, channels: usize, depth: i32) -> Mat {
-        assert!((1..=4096).contains(&w) && matches!(channels, 1 | 3));
+        assert!((1..=4096).contains(&w) && matches!(channels, 1..=3));
         let h = len / (w * channels);
         assert!((1..=4096).contains(&h) && len == w * h * channels);
         let mut m = MaybeUninit::zeroed();
@@ -208,49 +208,6 @@ pub(super) fn peak(scores: Vec<f32>, width: usize) -> (f64, usize, usize) {
 }
 
 impl Cv {
-    pub fn ellipse(
-        &self,
-        mask: &[u8],
-        w: usize,
-        radius: i32,
-        iterations: i32,
-        erode: bool,
-    ) -> Option<Vec<u8>> {
-        type Make = unsafe extern "C" fn(i32, i32, i32, i32, i32, *const i32) -> *mut c_void;
-        type Apply = unsafe extern "C" fn(*const Mat, *mut Mat, *mut c_void, i32);
-        type Free = unsafe extern "C" fn(*mut *mut c_void);
-        assert!((1..=64).contains(&radius) && (1..=16).contains(&iterations));
-        let src = self.header(mask.as_ptr().cast_mut(), mask.len(), w, 1, 0);
-        let mut out = vec![0u8; mask.len()];
-        let mut dst = self.header(out.as_mut_ptr(), out.len(), w, 1, 0);
-        // SAFETY: imgproc_c.h, matching CV_8UC1 buffers and a centred CV_SHAPE_ELLIPSE.
-        // Resolve every symbol before allocating the owned kernel.
-        unsafe {
-            let make = std::mem::transmute::<*const c_void, Make>(
-                self._library
-                    .GetProcAddress("cvCreateStructuringElementEx")
-                    .ok()?,
-            );
-            let apply = std::mem::transmute::<*const c_void, Apply>(
-                self._library
-                    .GetProcAddress(if erode { "cvErode" } else { "cvDilate" })
-                    .ok()?,
-            );
-            let free = std::mem::transmute::<*const c_void, Free>(
-                self._library
-                    .GetProcAddress("cvReleaseStructuringElement")
-                    .ok()?,
-            );
-            let s = radius * 2 + 1;
-            let mut k = make(s, s, radius, radius, 2, std::ptr::null());
-            if k.is_null() {
-                return None;
-            }
-            apply(&src, &mut dst, k, iterations);
-            free(&mut k);
-        }
-        Some(out)
-    }
     pub fn distance(&self, mask: &[u8], w: usize) -> Option<Vec<f32>> {
         type Distance =
             unsafe extern "C" fn(*const Mat, *mut Mat, i32, i32, *const f32, *mut Mat, i32);
@@ -347,5 +304,22 @@ impl Cv {
             free(&mut mem);
         }
         Some(result)
+    }
+}
+
+impl Cv {
+    pub fn complex_dft(&self, data: &mut [f32], w: usize, inverse: bool) -> Option<()> {
+        type Dft = unsafe extern "C" fn(*const Mat, *mut Mat, i32, i32);
+        let mut mat = self.header(data.as_mut_ptr(), data.len(), w, 2, 5);
+        // SAFETY: cvDFT supports in-place CV_32FC2 transforms. The caller
+        // exclusively borrows the packed complex pairs for the whole call.
+        unsafe {
+            let dft = std::mem::transmute::<*const c_void, Dft>(
+                self._library.GetProcAddress("cvDFT").ok()?,
+            );
+            let p = &raw mut mat;
+            dft(p, p, if inverse { 3 } else { 0 }, 0)
+        }
+        Some(())
     }
 }
