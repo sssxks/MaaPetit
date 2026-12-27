@@ -8,6 +8,8 @@ mod food;
 #[cfg(feature = "infer")]
 mod infer;
 mod patrol;
+#[cfg(target_os = "android")]
+mod placement;
 mod reticle;
 mod run;
 mod touch;

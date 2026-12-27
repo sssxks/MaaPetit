@@ -1,6 +1,3 @@
-#[cfg(target_os = "android")]
-mod placement;
-
 use petit_task::{Cast, CastAction, CastObservation};
 use std::{panic::catch_unwind, slice};
 
@@ -190,7 +187,7 @@ pub unsafe extern "C" fn maapetit_coastal_view_v1(
     };
     match catch_unwind(std::panic::AssertUnwindSafe(|| {
         #[cfg(target_os = "android")]
-        let _placement = placement::viewport();
+        let _placement = crate::placement::viewport();
         petit_hud::desktop_view(input, output)
     })) {
         Ok(Some(())) => 0,

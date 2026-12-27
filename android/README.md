@@ -266,6 +266,7 @@ gradle -p android assembleDebug "-PpetitModels=$models/fish" "-PcoastModel=$mode
 
 - 编译版全图鱼影在巡逻和路线测试中默认使用 `-e fishProvider auto`。Android 11 起会用空画面试跑 NNAPI。旧模型、旧系统或初始化失败时使用 CPU。设备执行失败时用同一帧重试，之后保持 CPU。强制 `nnapi` 时初始化失败会报错。离线回放和基准默认使用 `cpu`，日志中的 `fish=` 和 `search=` 分别表示全图和快速模型的实际后端。
 - `-e search auto` 优先全图。连续两次完整检测都超过 30 Hz 帧预算的一半（约 16.67 ms）时，移动搜索才临时改用小图，每 300 ms 重试全图。全图鱼影和岸线可以在加速器上重叠执行，小图在 CPU 上运行，偶发的加速器延迟不必触发切换。复核目标、靠近和瞄准始终用全图。
+- 创建编译模型的多线程 CPU 会话时，如果当前允许的高容量核心数多于推理线程数，工作线程会继承高容量核心集合。创建完毕后立即恢复调用线程的原有范围。不会指定固定核号，也不改变游戏线程的调度。
 - 复现巡逻配置时用 `-e mode replay -e format png -e scan yes -e threads 3 -e fishProvider auto -e shoreProvider auto -e search auto`。分别用 `full` 和 `fast` 固定检测分辨率。用 `-e operators yes` 另采算子耗时。用 `-e masks yes` 可导出逐帧的 320×192 分割类别。
 - 同一张图里，海岸与鱼影的推理可能并发。`scanUs` 从读位图开始到两路结果齐备，`shoreUs` 从 HUD 完成量到分割结束，包括视口变换和提交。`viewUs`、`submitUs` 单列这两段。海岸路径可依次看 `shoreStartUs`（视口完成到开始准备输入）、`shoreInputUs`、`shoreQueueUs`（输入就绪到推理开始）、`shoreInferUs` 和 `shoreMaskUs`。提交与工作线程可能重叠。回放不计真实截屏和触控。
 - 用无线调试长测时，让 `am instrument` 在手机端把标准输出重定向到自己的测试日志，结束后再取回。逐帧把日志送回电脑可能在网络不稳时阻塞巡逻。

@@ -222,7 +222,11 @@ pub unsafe extern "C" fn maapetit_model_new_v1(
                 profile,
             })));
         }
-        let session = Session::parallel(model, Cpu::detect(), threads as usize).ok()?;
+        let session = {
+            #[cfg(target_os = "android")]
+            let _placement = crate::placement::workers(threads);
+            Session::parallel(model, Cpu::detect(), threads as usize).ok()?
+        };
         let session = Engine::Cpu(session);
         Some(Box::into_raw(Box::new(ImageModel { session, profile })))
     })

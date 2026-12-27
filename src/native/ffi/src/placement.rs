@@ -1,5 +1,4 @@
-//! Android can resume a sleeping patrol thread on an efficiency core.
-//! Borrow faster cores for the resize only, respecting the caller's mask.
+//! Local Android CPU placement. Always respect the caller's allowed CPUs.
 use libc::cpu_set_t;
 use std::{fs, marker::PhantomData, sync::LazyLock};
 
@@ -36,12 +35,29 @@ impl Drop for Restore {
     }
 }
 
+/// Move a cold thread for one resize. In steady state the scheduler
+/// usually already has it on a high-capacity core.
 pub(super) fn viewport() -> Option<Restore> {
+    borrow(1)
+}
+
+/// New CPU helpers inherit their creator's mask. Restrict just the pool
+/// being created, and only when there is room for the whole team plus
+/// another runnable thread. The caller resumes with its original mask.
+#[cfg(feature = "infer")]
+pub(super) fn workers(threads: u32) -> Option<Restore> {
+    if threads <= 1 {
+        return None;
+    }
+    borrow(threads)
+}
+
+fn borrow(threads: u32) -> Option<Restore> {
     let cluster = CLUSTER.as_ref()?;
     // SAFETY: CPU indices are bounded by cpu_set_t, and all masks live
     // through their syscalls. PID zero always selects the calling thread.
     unsafe {
-        if *cluster.get(libc::sched_getcpu() as usize)? {
+        if threads == 1 && *cluster.get(libc::sched_getcpu() as usize)? {
             return None;
         }
         let mut original: cpu_set_t = std::mem::zeroed();
@@ -54,7 +70,10 @@ pub(super) fn viewport() -> Option<Restore> {
                 libc::CPU_SET(cpu, &mut selected);
             }
         }
-        if libc::CPU_COUNT(&selected) < 2 || libc::sched_setaffinity(0, BYTES, &selected) != 0 {
+        if libc::CPU_COUNT(&selected) as u32 <= threads
+            || libc::CPU_COUNT(&selected) == libc::CPU_COUNT(&original)
+            || libc::sched_setaffinity(0, BYTES, &selected) != 0
+        {
             return None;
         }
         Some(Restore(original, PhantomData))
