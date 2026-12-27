@@ -235,7 +235,7 @@ adb shell am instrument -w -e mode replay -e scan yes -e threads 2 -e operators 
 
 ### 巡逻帧延迟
 
-`patrol`、`survey`、`benchmark` 可改用 `-e timings stages`。每次只在内存里保留最近 16384 次扫描的时间戳、标志和采样统计（约 2.7 MiB），不输出每帧场景。任务结束后原子替换应用缓存中的一个 JSONL 文件，不保存像素。只取日志中出现 `scans=… retained=… cache/coastal-scans.jsonl` 的本次结果。以下只读基准需要游戏在前台，不操作角色。
+`patrol`、`survey`、`benchmark` 可改用 `-e timings stages`。每次只在内存里保留最近 16384 次扫描的时间戳、标志和采样统计（约 2.8 MiB），不输出每帧场景。任务结束后原子替换应用缓存中的一个 JSONL 文件，不保存像素。只取日志中出现 `scans=… retained=… cache/coastal-scans.jsonl` 的本次结果。以下只读基准需要游戏在前台，不操作角色。
 
 ```powershell
 adb shell am instrument -w -e mode benchmark -e capture mirror -e frames 300 -e threads 3 -e fishProvider auto -e shoreProvider auto -e search auto -e timings stages $runner
@@ -247,7 +247,8 @@ cargo run --locked -p petit-agent --example patrol -- scans.jsonl
 - `cadence` 在原始顺序中比较相邻场景帧，不跨过只检查 HUD 的帧或上次动作结束到下次取帧超过 150 毫秒的空档。`decision_hz` 为这些区间的决策频率，`changed_hz` 只计画面中间 288 个采样点有变化的区间。静止画面可能被判为重复，水面动画也会引起变化，不能直接当成游戏帧率。镜像额外记录回调序号和图像自身的纳秒时间戳，后者只用来求相邻图像间隔，不能直接与 `elapsedRealtime` 相减。
 - `moving_cadence` 仅统计执行行走或转向后到下一次场景决策的间隔。按动作区分补给等主动停顿，保留行走过程中的长尾。只读基准和没有动作字段的旧数据不提供这一项。
 - `result` 从取帧请求算到决策，`process` 从处理开始算到决策。`delivered_to_decision` 从镜像交付算起，可能早于取帧请求，不代表游戏实际渲染时间。`delivered_to_dispatch` 量到调用动作分发前，`dispatch_including_delay` 包括动作后的主动等待。
-- `slowest_tenth_of_scene` 按处理、请求、交付三种耗时分别取最慢的一成场景帧。对照同一组帧的 `path_us` 各段均值或总和，不相加各段 P90。`shore_wait` 只计鱼影结束后仍需等待的分割时间。`submit` 包含海岸输入转换，串行模式还包含整段分割。`shore_us` 展示分割各阶段的耗时，与主路径重叠。
+- `slowest_tenth_of_scene` 按处理、请求、交付三种耗时分别取最慢的一成场景帧。对照同一组帧的 `path_us` 各段均值或总和，不相加各段 P90。`shore_wait` 只计鱼影结束后仍需等待的分割时间。`shore_us` 展示分割各阶段的耗时，与主路径重叠。
+- 两个模型分别调用时，`submit` 包含海岸输入转换，串行模式还包含整段分割。两个编译模型都用 NNAPI 且允许并行时，优先调用 `maapetit_coastal_pair_v1`。Rust 先异步提交鱼影，再准备海岸输入、推理及生成掩码，最后等待鱼影并解码。`pair_us` 的四段时间在同一线程上划分 `path_us.fish`，`wait` 只计掩码完成后剩余的等待。算子报告里的 `NNAPI_overlap` 包含并行的海岸工作，不等于设备执行时间。无法异步提交时仍可分别调用。
 
 ### Rust INT8 推理
 

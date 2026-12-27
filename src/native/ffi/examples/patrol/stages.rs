@@ -26,6 +26,7 @@ struct Scan {
     view: u64,
     submitted: u64,
     fish: u64,
+    fish_resolved: Option<u64>,
     shore_start: u64,
     prepared: u64,
     infer_start: Option<u64>,
@@ -74,7 +75,19 @@ impl Scan {
                     self.shore,
                     self.joined
                 ]
-                .is_sorted(),
+                .is_sorted()
+                && self.fish_resolved.is_none_or(|resolved| {
+                    !self.hud_only
+                        && !self.fast
+                        && [
+                            self.submitted,
+                            self.shore_start,
+                            self.shore,
+                            resolved,
+                            self.fish,
+                        ]
+                        .is_sorted()
+                }),
             "inconsistent scan timestamps at {}",
             self.scan
         );
@@ -144,6 +157,12 @@ fn cadence(scans: &[Scan], moving_only: bool) -> Value {
 
 fn breakdown(rows: &[&Scan]) -> Value {
     let us = |duration: fn(&Scan) -> u64| stats(rows.iter().map(|s| duration(s)));
+    let pair = |duration: fn(&Scan, u64) -> u64| {
+        stats(
+            rows.iter()
+                .filter_map(|s| s.fish_resolved.map(|t| duration(s, t))),
+        )
+    };
     json!({
         "frames": rows.len(),
         "shore_last": rows.iter().filter(|s| s.shore > s.fish).count(),
@@ -179,6 +198,14 @@ fn breakdown(rows: &[&Scan]) -> Value {
             "queue": us(|s| s.infer_start.unwrap_or(s.prepared) - s.prepared),
             "infer": us(|s| s.inferred - s.infer_start.unwrap_or(s.prepared)),
             "mask": us(|s| s.shore - s.inferred),
+        },
+        // For a paired scan, these disjoint intervals partition "fish".
+        // A late wait includes only time still exposed after the mask.
+        "pair_us": {
+            "input_and_submit": pair(|s, _| s.shore_start - s.submitted),
+            "segment": pair(|s, _| s.shore - s.shore_start),
+            "wait": pair(|s, resolved| resolved - s.shore),
+            "decode_and_return": pair(|s, resolved| s.fish - resolved),
         },
     })
 }
@@ -287,5 +314,25 @@ mod tests {
             .sum();
         assert_eq!(path, 17);
         assert!(report(&log.replace("\"joined\":26", "\"joined\":24")).is_err());
+    }
+
+    #[test]
+    fn paired_wait_begins_after_the_shore_mask() {
+        let mut sample = json!({
+            "scan": 0, "hud_only": false, "fast": false, "tracking": false, "prefetched": false,
+            "start": 10, "checked": 11, "delivered": 8, "acquired": 12, "read": 14,
+            "begin": 15, "hud": 16, "view": 17, "submitted": 18,
+            "shore_start": 21, "prepared": 25, "inferred": 36, "shore": 40,
+            "fish_resolved": 43, "fish": 47, "joined": 48, "decision": 49,
+            "dispatch": 50, "finished": 53,
+        });
+        let profile = report(&sample.to_string()).unwrap();
+        let pair = &profile["scene"]["pair_us"];
+        assert_eq!(pair["input_and_submit"]["sum"], 3);
+        assert_eq!(pair["segment"]["sum"], 19);
+        assert_eq!(pair["wait"]["sum"], 3);
+        assert_eq!(pair["decode_and_return"]["sum"], 4);
+        sample["fish_resolved"] = json!(39);
+        assert!(report(&sample.to_string()).is_err());
     }
 }

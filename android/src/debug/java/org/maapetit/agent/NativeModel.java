@@ -18,6 +18,8 @@ class NativeModel implements AutoCloseable {
         Pointer maapetit_model_input_v1(Pointer session, int count);
         Pointer maapetit_model_run_v1(Pointer session, int count);
         int maapetit_fish_detect_v1(Pointer session, IntBuffer pixels, int length, float[] boxes, int capacity);
+        int maapetit_coastal_pair_v1(Pointer fish, Pointer coast, IntBuffer view, int bytes,
+                float[] boxes, int capacity, byte[] mask, int maskLength, long[] times);
         int maapetit_model_profile_v1(Pointer session, byte[] data, int capacity);
         void maapetit_model_free_v1(Pointer session);
     }

@@ -269,7 +269,7 @@ public final class CoastalModels implements AutoCloseable {
 
     // Segmentation and fish detection consume the exact same viewport.
     record Scan(CoastMask.Result shore, Detection detection, long viewAtNs, long submittedAtNs,
-                long detectNs, boolean fast) {
+                long detectNs, boolean fast, long resolvedNs) {
         byte[] mask() { return shore.mask(); }
         long segmentedAtNs() { return shore.completedNs(); }
     }
@@ -280,32 +280,53 @@ public final class CoastalModels implements AutoCloseable {
         try {
             core.desktopView(pixels);
             long view = android.os.SystemClock.elapsedRealtimeNanos();
-            var pending = mask.segment(pixels);
-            long start = android.os.SystemClock.elapsedRealtimeNanos();
             boolean fast = moving && search != null && (policy == Search.FAST
-                    || API.maapetit_coastal_quick_scan_v1(start - fullStartNs, lastFullNs, previousFullNs) != 0);
-            Detection detection;
-            long detectNs;
-            CoastMask.Result result;
-            android.os.Trace.beginSection(fast ? "MaaPetit.search" : "MaaPetit.fish");
-            try {
-                detection = new Detection(detectFish(fast ? search : fish), null, 0);
-            } finally {
-                android.os.Trace.endSection();
-                detectNs = android.os.SystemClock.elapsedRealtimeNanos() - start;
-                // Drain the worker before reusing the session's input, even
-                // if fish detection fails or the caller is interrupted.
-                result = pending.join();
-            }
+                    || API.maapetit_coastal_quick_scan_v1(view - fullStartNs, lastFullNs, previousFullNs) != 0);
+            Scan scan = !fast && fish instanceof NativeFish model ? paired(mask, model, view) : null;
+            if (scan == null) scan = independent(mask, fast, view);
             if (!fast) {
-                fullStartNs = start;
+                fullStartNs = scan.submittedAtNs();
                 previousFullNs = lastFullNs;
-                lastFullNs = detectNs;
+                lastFullNs = scan.detectNs();
             }
-            return new Scan(result, detection, view, start, detectNs, fast);
+            return scan;
         } finally {
             android.os.Trace.endSection();
         }
+    }
+
+    private Scan paired(CoastMask mask, NativeFish model, long view) {
+        while (true) {
+            int capacity = boxes.length / BOX_FIELDS;
+            var pair = mask.paired(model, pixels, boxes, capacity);
+            if (pair == null) return null;
+            if (pair.count() > capacity) {
+                boxes = new float[pair.count() * BOX_FIELDS];
+                continue;
+            }
+            var detection = new Detection(readBoxes(pair.count()), null, 0);
+            long duration = android.os.SystemClock.elapsedRealtimeNanos() - pair.startedNs();
+            return new Scan(pair.shore(), detection, view, pair.startedNs(), duration, false, pair.resolvedNs());
+        }
+    }
+
+    private Scan independent(CoastMask mask, boolean fast, long view) {
+        var pending = mask.segment(pixels);
+        long start = android.os.SystemClock.elapsedRealtimeNanos();
+        Detection detection;
+        long detectNs;
+        CoastMask.Result result;
+        android.os.Trace.beginSection(fast ? "MaaPetit.search" : "MaaPetit.fish");
+        try {
+            detection = new Detection(detectFish(fast ? search : fish), null, 0);
+        } finally {
+            android.os.Trace.endSection();
+            detectNs = android.os.SystemClock.elapsedRealtimeNanos() - start;
+            // Drain the worker before reusing the session's input, even
+            // if fish detection fails or the caller is interrupted.
+            result = pending.join();
+        }
+        return new Scan(result, detection, view, start, detectNs, fast, 0);
     }
 
     String finishProfile() throws IOException {
@@ -337,6 +358,10 @@ public final class CoastalModels implements AutoCloseable {
             if (count <= capacity) break;
             boxes = new float[count * BOX_FIELDS];
         }
+        return readBoxes(count);
+    }
+
+    private List<Box> readBoxes(int count) {
         ArrayList<Box> kept = new ArrayList<>(count);
         for (int i = 0; i < count * BOX_FIELDS; i += BOX_FIELDS) {
             kept.add(new Box(boxes[i], boxes[i + 1], boxes[i + 2], boxes[i + 3],

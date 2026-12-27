@@ -94,6 +94,30 @@ final class CoastMask implements AutoCloseable {
                   long inferredNs, long completedNs) {}
 
     private CompletableFuture<Result> pending;
+    private boolean pairUnavailable;
+    private final long[] pairTimes = new long[5];
+    record Pair(Result shore, int count, long startedNs, long resolvedNs) {}
+
+    /** Rust owns both sessions for the duration of the call, including the fence. */
+    synchronized Pair paired(NativeFish fish, IntBuffer view, float[] boxes, int capacity) {
+        if (closed) throw new IllegalStateException("CoastMask is closed");
+        if (pairUnavailable || compiled == null || provider == ScanOptions.Shore.CPU || worker == null)
+            return null;
+        if (pending != null && !pending.isDone()) throw new IllegalStateException("Coast input in use");
+        byte[] mask = new byte[AREA];
+        long start = SystemClock.elapsedRealtimeNanos();
+        int count = NativeModel.API.maapetit_coastal_pair_v1(fish.handle(), compiled.handle(),
+                view, view.capacity() * Integer.BYTES, boxes, capacity, mask, mask.length, pairTimes);
+        if (count == -2) {
+            pairUnavailable = true;
+            return null;
+        }
+        if (count < 0) throw new IllegalStateException("Paired coastal scan failed");
+        long prepared = start + pairTimes[1];
+        var shore = new Result(mask, start + pairTimes[0], prepared, prepared,
+                start + pairTimes[2], start + pairTimes[3]);
+        return new Pair(shore, count, start, start + pairTimes[4]);
+    }
 
     synchronized CompletableFuture<Result> segment(IntBuffer view) {
         if (closed) throw new IllegalStateException("CoastMask is closed");

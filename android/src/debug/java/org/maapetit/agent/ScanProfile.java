@@ -13,7 +13,7 @@ final class ScanProfile {
     private static final String[] CLOCKS = {
         "start", "checked", "delivered", "acquired", "read", "begin", "hud",
         "view", "submitted", "fish", "shore_start", "prepared", "infer_start", "inferred", "shore",
-        "joined", "decision", "dispatch", "finished"
+        "joined", "decision", "dispatch", "finished", "fish_resolved"
     };
     private final long[] times = new long[LIMIT * CLOCKS.length];
     private final byte[] flags = new byte[LIMIT];
@@ -66,7 +66,8 @@ final class ScanProfile {
         times[i++] = joined;
         times[i++] = decision;
         times[i++] = dispatch;
-        times[i] = finished;
+        times[i++] = finished;
+        times[i] = scan == null ? 0 : scan.resolvedNs();
     }
 
     String save(File cache) throws IOException {
@@ -92,6 +93,7 @@ final class ScanProfile {
                         .append(",\"image_ns\":").append(sources[slot]);
                 }
                 for (int j = 0; j < CLOCKS.length; j++) {
+                    if (j == CLOCKS.length - 1 && times[slot * CLOCKS.length + j] == 0) continue;
                     line.append(",\"").append(CLOCKS[j]).append("\":")
                         .append(times[slot * CLOCKS.length + j] / 1000);
                 }
