@@ -1,0 +1,127 @@
+use super::{HEIGHT, Pixel, WIDTH, white};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolCue {
+    Unknown,
+    Other,
+    RodInMenu,
+}
+
+/// Positive evidence for a tool change on the mobile HUD. A covered
+/// selector, an unfamiliar action and a closed menu authorize no taps.
+pub fn tool_cue(bgra: &[u8]) -> ToolCue {
+    if bgra.len() != WIDTH * HEIGHT * 4 {
+        return ToolCue::Unknown;
+    }
+    let frame = bgra.as_chunks::<4>().0;
+    for offset in [0, 23] {
+        let view = &frame[offset..];
+        if rod_in_menu(view) {
+            return ToolCue::RodInMenu;
+        }
+        if other_tool(view) {
+            return ToolCue::Other;
+        }
+    }
+    ToolCue::Unknown
+}
+
+fn cream([b, g, r, _]: Pixel) -> bool {
+    r.abs_diff(231) <= 15 && g.abs_diff(226) <= 15 && b.abs_diff(204) <= 16
+}
+
+fn other_tool(frame: &[Pixel]) -> bool {
+    if ![(1135, 286), (1162, 258), (1190, 286), (1162, 312)]
+        .iter()
+        .all(|&(x, y)| cream(frame[y * WIDTH + x]))
+    {
+        return false;
+    }
+    // 8×8 silhouette of the white action, one bit per 8×8 tile with
+    // at least 36% coverage. Row-major, top left is the low bit.
+    const TOOLS: [u64; 6] = [
+        0x4020_1109_060f_1e08, // insect net
+        0x0010_7038_1c1f_1e18, // shellfish tongs
+        0x0080_cc66_3e0e_1c10, // mattock
+        0x3f1f_3c3c_3820_6060, // shovel
+        0x001c_3e3e_7b81_0000, // watering bucket
+        0x0644_48e8_fc7e_1e08, // paint roller
+    ];
+    let mut icon = 0_u64;
+    for i in 0..64 {
+        let start = (389 + i / 8 * 8) * WIDTH + 1106 + i % 8 * 8;
+        let mut count = 0;
+        for y in 0..8 {
+            let row = start + y * WIDTH;
+            count += frame[row..row + 8].iter().filter(|&&p| white(p)).count();
+        }
+        if count >= 24 {
+            icon |= 1 << i;
+        }
+    }
+    TOOLS.iter().any(|bits| (icon ^ bits).count_ones() <= 4)
+}
+
+fn rod_in_menu(frame: &[Pixel]) -> bool {
+    // Two cream rows separated by a gap. Match the rod and its line
+    // at the left of the first row, independently of the text and tick.
+    let at = |x: usize, y: usize| frame[y * WIDTH + x];
+    if ![(1044, 29), (1100, 62), (1024, 69), (1100, 91), (1044, 127)]
+        .iter()
+        .all(|&(x, y)| cream(at(x, y)))
+        || cream(at(1033, 78)) && cream(at(1100, 80))
+    {
+        return false;
+    }
+    let ink = |[b, g, r, _]: Pixel| {
+        (72..=171).contains(&r) && r.saturating_sub(g) > 7 && g.saturating_sub(b) > 9
+    };
+    let rod = [
+        (997, 57),
+        (999, 52),
+        (1000, 49),
+        (1005, 43),
+        (1008, 40),
+        (1011, 37),
+        (1016, 34),
+        (1020, 28),
+    ];
+    rod.iter().filter(|&&(x, y)| ink(at(x, y))).count() >= 6
+        && [(988, 51), (1015, 49), (1019, 58), (1003, 63)]
+            .iter()
+            .all(|&(x, y)| !ink(at(x, y)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_covered_selector_or_unknown_silhouette_cannot_open_the_menu() {
+        let mut pixels = vec![[0; 4]; WIDTH * HEIGHT];
+        let mut draw = |bits: u64, shift: usize, visible: bool| {
+            pixels.fill([0; 4]);
+            if visible {
+                for (x, y) in [(1135, 286), (1162, 258), (1190, 286), (1162, 312)] {
+                    pixels[y * WIDTH + x + shift] = [200, 229, 233, 255];
+                }
+            }
+            for y in 0..64 {
+                for x in 0..64 {
+                    if bits & (1 << (y / 8 * 8 + x / 8)) != 0 {
+                        pixels[(389 + y) * WIDTH + 1106 + x + shift] = [255; 4];
+                    }
+                }
+            }
+            let cue = tool_cue(pixels.as_flattened());
+            assert!(!super::super::ready(&pixels[shift..]));
+            cue
+        };
+        let shovel = 0x3f1f_3c3c_3820_6060;
+        assert_eq!(draw(shovel, 0, true), ToolCue::Other);
+        assert_eq!(draw(shovel, 23, true), ToolCue::Other);
+        assert_eq!(draw(shovel, 0, false), ToolCue::Unknown);
+        assert_eq!(draw(u64::MAX, 0, true), ToolCue::Unknown);
+        assert_eq!(draw(0, 0, true), ToolCue::Unknown);
+    }
+}

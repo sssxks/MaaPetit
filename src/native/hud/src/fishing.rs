@@ -1,4 +1,7 @@
 //! Fishing cues on the mobile BGRA and desktop BGR HUDs.
+mod equipment;
+
+pub use equipment::{ToolCue, tool_cue};
 
 type Pixel = [u8; 4];
 const WIDTH: usize = 1280;
@@ -139,7 +142,19 @@ fn selector(frame: &[Pixel]) -> usize {
 }
 
 fn ready(frame: &[Pixel]) -> bool {
-    rod(frame) >= 4 && selector(frame) >= 3
+    // The shovel fills four of the five rod samples too. The curve of
+    // the rod leaves clear space on both sides, even on a bright beach.
+    let gaps = [
+        (1143, 452),
+        (1147, 440),
+        (1151, 428),
+        (1122, 428),
+        (1132, 419),
+        (1147, 420),
+        (1138, 438),
+        (1127, 449),
+    ];
+    rod(frame) >= 4 && selector(frame) >= 3 && white_count(frame, &gaps) <= 1
 }
 
 fn line_out(frame: &[Pixel]) -> bool {

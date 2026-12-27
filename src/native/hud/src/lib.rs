@@ -41,8 +41,8 @@ pub use detection::{
     reticle as classify_reticle,
 };
 pub use fishing::{
-    DesktopFishing, HookSample, Observation as FishingObservation, exhausted,
-    observe as observe_fishing, observe_hook,
+    DesktopFishing, HookSample, Observation as FishingObservation, ToolCue, exhausted,
+    observe as observe_fishing, observe_hook, tool_cue,
 };
 pub use flower::{
     BOTTOM_SHADE_Y, DRAG_BOTTOM, DRAG_SIDE, DRAG_TOP, DragArea, HEADER_BOTTOM, clear_of_controls,
