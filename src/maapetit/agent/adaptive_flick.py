@@ -1,7 +1,6 @@
 """Per-axis calibration for the experimental cast strategy, independent of Flick Cast."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
 import math
 from statistics import median
 from typing import Literal
@@ -10,8 +9,8 @@ import cv2
 import numpy as np
 
 from maapetit import _native
-from maapetit._native import SwimTrack as SwimTrack
-from maapetit.agent.flick_calibration import ADAPTIVE_GAIN_MAX, AdaptiveCalibration
+from maapetit._native import AxisResponse as AxisResponse, SwimTrack as SwimTrack
+from maapetit.agent.flick_calibration import AdaptiveCalibration
 from maapetit.agent.img_types import Frame
 from maapetit.agent.protocols import RuntimeProtocol
 
@@ -122,82 +121,6 @@ def raw_size(runtime: RuntimeProtocol) -> tuple[int, int] | None:
     return (w, h) if type(w) is int and type(h) is int and w > 0 and h > 0 else None
 
 
-@dataclass
-class AxisResponse:
-    """Mouse units per normalized pixel. Confirm large changes with independent samples."""
-
-    gain: float = 3.2
-    confirmed: bool = False
-    candidate: float | None = None
-    previous: float | None = None
-    # Limit long sweeps when calibration relies on a potentially swimming landmark.
-    relative_only: bool = False
-    # One bounded, session-only spatial model per axis. The global value survives restarts.
-    cells: dict[tuple[int, int], tuple[float, ...]] = field(default_factory=dict)
-
-    @property
-    def ready(self) -> bool:
-        return self.confirmed and self.candidate is None
-
-    def observe(self, sent: int, travel: float, scale: float, *, relative: bool = False) -> bool:
-        # A small reliable displacement is meaningful on a high-resolution device.
-        if abs(sent) < 60 or abs(travel) < (6 if abs(sent) >= 240 else 10):
-            return False
-        value = sent * scale / travel
-        if not 0.5 <= value <= ADAPTIVE_GAIN_MAX:
-            return False
-        if self.confirmed and abs(value - self.gain) <= 0.22 * self.gain:
-            weight = 0.125 if relative else 0.25
-            self.gain = round((1 - weight) * self.gain + weight * value, 4)
-        else:
-            # Keep a second candidate so one noisy sample between two clean ones
-            # cannot continually reset the slow axis.
-            match = next((v for v in (self.candidate, self.previous)
-                          if v is not None and abs(value - v) <= 0.15 * v), None)
-            if match is None:
-                self.previous, self.candidate = self.candidate, value
-                return False
-            self.gain = round((value + match) / 2, 4)
-            self.cells.clear()
-        self.relative_only = relative
-        self.confirmed = True
-        self.candidate = self.previous = None
-        return True
-
-    @property
-    def working_gain(self) -> float:
-        if self.candidate is None:
-            return self.gain
-        # Slow down immediately after overshoot. Limit any increase until confirmed.
-        return min(self.candidate, 1.6 * self.gain)
-
-    def record_region(self, xy: tuple[int, int], value: float) -> None:
-        if not self.ready or abs(value - self.gain) > 0.25 * self.gain:
-            return
-        key = (xy[0] * 3 // 1280, xy[1] // 240)
-        self.cells[key] = (*self.cells.get(key, ())[-4:], value)
-
-    def gain_at(self, x: int, y: int) -> float:
-        if not self.ready or len(self.cells) < 2:
-            return self.working_gain
-        # Require repeated measurements in at least two regions and meaningful
-        # spatial variation. Blend conservatively and never extrapolate far away.
-        points = []
-        for (i, j), values in self.cells.items():
-            if len(values) < 3 or max(values) > min(values) * 1.15:
-                continue
-            distance = math.hypot(x - (i + 0.5) * 1280 / 3, y - (j + 0.5) * 240)
-            points.append((distance, median(values)))
-        if len(points) < 2 or min(points)[0] > 260:
-            return self.gain
-        values = [v for _, v in points]
-        if max(values) < min(values) * 1.15:
-            return self.gain
-        weights = [(1 / max(d, 80) ** 2, v) for d, v in points]
-        local = sum(w * v for w, v in weights) / sum(w for w, _ in weights)
-        return max(0.85 * self.gain, min(1.15 * self.gain, (self.gain + local) / 2))
-
-
 class AdaptiveProfile:
     """Isolate attempts until a verified cast. Unknown raw sizes use only session memory."""
 
@@ -216,7 +139,7 @@ class AdaptiveProfile:
         self.landing_offsets: list[tuple[float, float]] = []
 
     def begin(self) -> tuple[AxisResponse, AxisResponse]:
-        return replace(self.x, cells=self.x.cells.copy()), replace(self.y, cells=self.y.cells.copy())
+        return self.x.copy(), self.y.copy()
 
     def commit(self, runtime: RuntimeProtocol, x: AxisResponse, y: AxisResponse) -> None:
         if runtime.stopped or raw_size(runtime) != self.size:

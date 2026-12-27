@@ -17,7 +17,7 @@ XY = tuple[float, float]
 _CACHE_VERSION = 5
 # Adaptive v2 keyed on resized captures and v3 could learn camera-follow speed.
 _ADAPTIVE_VERSION = 4
-ADAPTIVE_GAIN_MAX = 40.0
+ADAPTIVE_GAIN_MAX = _native.ADAPTIVE_GAIN_MAX
 GainPair = tuple[float | None, float | None]
 
 

@@ -1,5 +1,9 @@
 use petit_game::CastWater;
-use pyo3::{buffer::PyBuffer, prelude::*};
+use pyo3::{
+    buffer::PyBuffer,
+    prelude::*,
+    types::{PyDict, PyTuple},
+};
 use std::sync::atomic::{AtomicU8, Ordering};
 
 type Point = (f64, f64);
@@ -86,7 +90,86 @@ impl Swim {
     }
 }
 
+#[pyclass(name = "AxisResponse", module = "maapetit._native")]
+#[derive(Clone)]
+struct Axis(petit_game::AxisResponse);
+
+#[pymethods]
+impl Axis {
+    #[new]
+    #[pyo3(signature=(gain=3.2,confirmed=false,candidate=None,previous=None,relative_only=false))]
+    fn new(
+        gain: f64,
+        confirmed: bool,
+        candidate: Option<f64>,
+        previous: Option<f64>,
+        relative_only: bool,
+    ) -> Self {
+        let mut axis = petit_game::AxisResponse::new(gain, confirmed, relative_only);
+        axis.candidate = candidate;
+        axis.previous = previous;
+        Self(axis)
+    }
+
+    fn copy(&self) -> Self {
+        self.clone()
+    }
+
+    #[getter]
+    fn gain(&self) -> f64 {
+        self.0.gain
+    }
+    #[getter]
+    fn confirmed(&self) -> bool {
+        self.0.confirmed
+    }
+    #[getter]
+    fn candidate(&self) -> Option<f64> {
+        self.0.candidate
+    }
+    #[setter]
+    fn set_candidate(&mut self, value: Option<f64>) {
+        self.0.candidate = value;
+    }
+    #[getter]
+    fn previous(&self) -> Option<f64> {
+        self.0.previous
+    }
+    #[getter]
+    fn relative_only(&self) -> bool {
+        self.0.relative_only
+    }
+    #[getter]
+    fn ready(&self) -> bool {
+        self.0.ready()
+    }
+    #[getter]
+    fn working_gain(&self) -> f64 {
+        self.0.working_gain()
+    }
+    #[getter]
+    fn cells<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let cells = PyDict::new(py);
+        for ([x, y], samples) in self.0.regions() {
+            cells.set_item((x, y), PyTuple::new(py, samples.iter().copied())?)?;
+        }
+        Ok(cells)
+    }
+    #[pyo3(signature=(sent,travel,scale,*,relative=false))]
+    fn observe(&mut self, sent: i32, travel: f64, scale: f64, relative: bool) -> bool {
+        self.0.observe(sent, travel, scale, relative)
+    }
+    fn record_region(&mut self, xy: (i32, i32), value: f64) {
+        self.0.record_region(xy.into(), value);
+    }
+    fn gain_at(&self, x: i32, y: i32) -> f64 {
+        self.0.gain_at([x, y])
+    }
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("ADAPTIVE_GAIN_MAX", petit_game::AxisResponse::MAX_GAIN)?;
+    m.add_class::<Axis>()?;
     m.add_class::<Swim>()?;
     m.add_function(wrap_pyfunction!(bank_offset, m)?)?;
     m.add_function(wrap_pyfunction!(safe_lead, m)?)
