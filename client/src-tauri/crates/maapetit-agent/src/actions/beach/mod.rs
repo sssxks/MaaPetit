@@ -30,6 +30,7 @@ mod lane;
 mod motion;
 mod options;
 mod overlay;
+mod pursuit;
 mod recording;
 #[cfg(test)]
 mod replay;
