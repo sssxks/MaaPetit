@@ -196,7 +196,12 @@ impl Accelerator {
                 &mut self.compilation,
             ))
             .context("device selection")?;
-            check((api.Compilation_setPreference)(self.compilation, 2))?;
+            // Match the short, latency-sensitive scans used during patrol.
+            const FAST_SINGLE_ANSWER: i32 = 1;
+            check((api.Compilation_setPreference)(
+                self.compilation,
+                FAST_SINGLE_ANSWER,
+            ))?;
             check((api.Compilation_finish)(self.compilation)).context("compilation")?;
         }
         Ok(())

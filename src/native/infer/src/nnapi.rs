@@ -36,6 +36,10 @@ pub(crate) fn encode(model: crate::Model) -> anyhow::Result<Vec<u8>> {
         op::{Binary, Op},
     };
     use anyhow::{bail, ensure};
+    ensure!(
+        model.input_shape() == model.output_shape(),
+        "expected same-size image logits"
+    );
     let mut plan = Plan::default();
     let mut ids = Vec::<u32>::new();
     for (step, shape) in model.steps.iter().zip(&model.shapes) {

@@ -15,7 +15,7 @@ pub struct ImageModel {
 enum Engine {
     Cpu(Session),
     #[cfg(target_os = "android")]
-    Nnapi(Box<petit_infer::Accelerator>),
+    Nnapi(petit_infer::Accelerator),
 }
 
 impl Engine {
@@ -128,7 +128,7 @@ pub unsafe extern "C" fn maapetit_model_new_v1(
         if matches!(kind, 5 | 6) {
             let nn = petit_infer::Accelerator::load(bytes, [1, 3, 192, 320], kind == 6).ok()?;
             return Some(Box::into_raw(Box::new(ImageModel {
-                session: Engine::Nnapi(Box::new(nn)),
+                session: Engine::Nnapi(nn),
                 profile,
             })));
         }

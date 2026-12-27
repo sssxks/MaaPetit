@@ -44,7 +44,7 @@ fn main() -> Result<()> {
         .and_then(|p| p.to_str())
         .unwrap_or("")
         .to_owned();
-    let fused_resize = cmd != "inspect"
+    let fused_resize = !matches!(cmd.as_str(), "inspect" | "nnapi")
         && args
             .last()
             .is_some_and(|s| s.as_os_str() == "--fused-resize");
@@ -80,7 +80,7 @@ fn main() -> Result<()> {
             out,
         ),
         _ => bail!(
-            "usage: petitc inspect MODEL.onnx ... | petitc build MODEL.onnx OUTPUT.petit [--fused-resize] | petitc quantize[-search|-rec] MODEL.onnx <CALIBRATION.f32|-> OUTPUT.petit [--fused-resize]"
+            "usage: petitc inspect MODEL.onnx ... | petitc nnapi MODEL.onnx OUTPUT.nn | petitc build MODEL.onnx OUTPUT.petit [--fused-resize] | petitc quantize[-search|-rec] MODEL.onnx <CALIBRATION.f32|-> OUTPUT.petit [--fused-resize]"
         ),
     };
     if fused_resize {
