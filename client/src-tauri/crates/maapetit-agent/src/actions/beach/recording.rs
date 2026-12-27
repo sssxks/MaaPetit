@@ -35,9 +35,14 @@ fn save(path: &Path, bgr: &[u8]) -> Option<()> {
     let dir = path.parent()?;
     fs::create_dir_all(dir).ok()?;
     let mut file = NamedTempFile::new_in(dir).ok()?;
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut file, 92)
-        .encode(&rgb, 1280, 720, image::ExtendedColorType::Rgb8)
-        .ok()?;
+    use image::ImageEncoder;
+    image::codecs::png::PngEncoder::new_with_quality(
+        &mut file,
+        image::codecs::png::CompressionType::Fast,
+        image::codecs::png::FilterType::Sub,
+    )
+    .write_image(&rgb, 1280, 720, image::ExtendedColorType::Rgb8)
+    .ok()?;
     file.persist(path).ok()?;
     Some(())
 }
@@ -46,7 +51,7 @@ fn trim(current: &Path) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
-    let names = regex::Regex::new(r"^[0-9]{8}-[0-9]{6}-[0-9]{6}\.jpg$").unwrap();
+    let names = regex::Regex::new(r"^[0-9]{8}-[0-9]{6}-[0-9]{6}\.png$").unwrap();
     let mut paths: Vec<_> = entries
         .flatten()
         .filter(|e| {
@@ -105,7 +110,7 @@ impl<H: Host> Run<H> {
             summary: Some(summary),
             path: root
                 .join("debug/beachcombing")
-                .join(Local::now().format("%Y%m%d-%H%M%S-%6f.jpg").to_string()),
+                .join(Local::now().format("%Y%m%d-%H%M%S-%6f.png").to_string()),
             next: 0.,
             saved: None,
             observed: 0.,
@@ -135,7 +140,7 @@ impl<H: Host> Run<H> {
         self.count.next_loss = self.now() + 60.;
         if let Some(e) = &self.evidence {
             let path = e.path.with_file_name(format!(
-                "{}-loss-{}.jpg",
+                "{}-loss-{}.png",
                 e.path.file_stem().unwrap().to_string_lossy(),
                 self.count.losses
             ));
