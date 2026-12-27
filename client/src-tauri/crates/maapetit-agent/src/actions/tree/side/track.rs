@@ -48,38 +48,12 @@ impl Track {
         (x - self.pos) * self.dir as f64
     }
     fn align(&self, seen: &[f64]) -> f64 {
-        let known = || self.tiles.iter().filter(|r| !r.inferred || r.hits > 2);
-        let mut best = (0, 0, f64::NEG_INFINITY, f64::NEG_INFINITY);
-        let mut correction = 0.;
-        for &s in seen {
-            for t in known().filter(|t| (t.at - s).abs() <= 95.) {
-                let d = ((t.at - s) * 10.).round_ties_even() / 10.;
-                let (mut n, mut votes, mut sum) = (0, 0, 0.);
-                for &x in seen {
-                    let err = |t: &Target| (t.at - (x + d)).abs();
-                    if let Some(r) = known()
-                        .min_by(|a, b| err(a).total_cmp(&err(b)))
-                        .filter(|r| err(r) <= 20.)
-                    {
-                        n += 1;
-                        votes += r.hits;
-                        sum += r.at - x;
-                    }
-                }
-                let rank = (n, votes, -d.abs(), -d);
-                if n > 0 && rank > best {
-                    best = rank;
-                    correction = if n >= 2 {
-                        sum / n as f64
-                    } else if votes >= 2 && sum.abs() <= 40. {
-                        sum * 0.5
-                    } else {
-                        0.
-                    };
-                }
-            }
-        }
-        correction
+        let known = self
+            .tiles
+            .iter()
+            .filter(|t| !t.inferred || t.hits > 2)
+            .map(|t| (t.at, t.hits));
+        petit_game::align_tree_tiles(known, seen)
     }
     fn record(&mut self, x: f64, turn: i32) {
         if x.abs() < 100. || self.veto.iter().any(|p| (p - x).abs() <= 60.) {

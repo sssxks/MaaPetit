@@ -27,7 +27,7 @@ pub use pc::shadow::ShadowSensitivity;
 pub use pc::steering::{
     Bend, Course, LandmarkMatch, Pace, Progress, StraightTicks, Turn, Water, motion_stall,
 };
-pub use pc::tree::{TreeRoadFit, fit_tree_road};
+pub use pc::tree::{TreeRoadFit, align_tree_tiles, fit_tree_road};
 pub use pc::verification::{CoastalReach, Escape, Verify};
 pub use pc::{Approach, Sightings};
 pub use shop::{

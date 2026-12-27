@@ -83,9 +83,80 @@ pub fn fit_tree_road(p: &[Point]) -> Option<TreeRoadFit> {
     })
 }
 
+/// Combine all visible tiles into one displacement along the current row.
+/// Unconfirmed inferred tiles must be removed before calling this function.
+pub fn align_tree_tiles(known: impl Iterator<Item = (f64, u32)> + Clone, seen: &[f64]) -> f64 {
+    let mut best = (0, 0, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    let mut correction = 0.;
+    for &position in seen {
+        for (at, _) in known.clone().filter(|(at, _)| (at - position).abs() <= 95.) {
+            let shift = tenth(at - position);
+            let (mut count, mut votes, mut sum) = (0, 0u64, 0.);
+            for &x in seen {
+                let error = |at: f64| (at - (x + shift)).abs();
+                if let Some((point, hits)) = known
+                    .clone()
+                    .min_by(|a, b| error(a.0).total_cmp(&error(b.0)))
+                    .filter(|&(point, _)| error(point) <= 20.)
+                {
+                    count += 1;
+                    votes += u64::from(hits);
+                    sum += point - x;
+                }
+            }
+            // The original candidates are sorted from negative to positive.
+            // Resolve ties in the same order without allocating or sorting.
+            let rank = (count, votes, -shift.abs(), -shift);
+            if count > 0 && rank > best {
+                best = rank;
+                correction = if count >= 2 {
+                    sum / f64::from(count)
+                } else if votes >= 2 && sum.abs() <= 40. {
+                    sum * 0.5
+                } else {
+                    0.
+                };
+            }
+        }
+    }
+    correction
+}
+
+fn tenth(x: f64) -> f64 {
+    let scaled = x * 10.;
+    // An inexact product can land on half a tenth. Keep the direction
+    // of the rounding error to match round(x, 1) on the input value.
+    let rounded = if scaled.fract().abs() == 0.5 {
+        let error = x.mul_add(10., -scaled);
+        if error > 0. {
+            scaled.ceil()
+        } else if error < 0. {
+            scaled.floor()
+        } else {
+            scaled.round_ties_even()
+        }
+    } else {
+        scaled.round_ties_even()
+    };
+    rounded / 10.
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aligned_pairs_can_shift_a_row_by_half_a_tile_but_one_hit_cannot() {
+        let both = [(100., 1), (300., 1)];
+        for drift in [-95., 95., 94.99, -94.99] {
+            let fix = align_tree_tiles(both.into_iter(), &[100. - drift, 300. - drift]);
+            assert!((fix - drift).abs() < 1e-12);
+        }
+        assert_eq!(align_tree_tiles(both.into_iter(), &[4.99, 204.99]), 0.);
+        assert_eq!(align_tree_tiles(both.into_iter(), &[110.]), 0.);
+        assert_eq!(align_tree_tiles([(100., 2)].into_iter(), &[110.]), -5.);
+        assert_eq!([1.15, -1.15, 0.25].map(tenth), [1.1, -1.1, 0.2]);
+    }
 
     #[test]
     fn reject_vertical_samples_and_keep_the_closest_point_per_column() {
