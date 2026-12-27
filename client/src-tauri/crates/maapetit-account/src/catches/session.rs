@@ -1,13 +1,15 @@
 use super::{store, Catch, CatchKind, FishingEvent, Rarity, SessionEnd};
-use crate::ledger::Ledger;
-use chrono::{DateTime, FixedOffset, SecondsFormat, TimeDelta, Timelike, Utc};
+use crate::{
+    calendar::{reset_at, server_zone, Stamp},
+    ledger::Ledger,
+};
+use chrono::{DateTime, SecondsFormat, TimeDelta, Timelike, Utc};
 use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
     time::Instant,
 };
 
-type Stamp = DateTime<FixedOffset>;
 type Result<T = ()> = std::result::Result<T, String>;
 
 impl CatchKind {
@@ -46,34 +48,6 @@ impl CatchKind {
             "radiant_species"
         }
     }
-}
-fn server_zone(root: &Path) -> Result<FixedOffset> {
-    let config = maapetit_storage::read_json(&root.join("config/mxu-MaaPetit.json"))
-        .map_err(|_| "无法读取服务器时间设置。")?
-        .unwrap_or_default();
-    let settings = &config["settings"];
-    let server = settings["gameServer"]
-        .as_str()
-        .filter(|s| matches!(*s, "cn" | "asia" | "cht" | "us" | "eu"))
-        .or_else(|| {
-            settings["aggregatorSource"]
-                .as_str()?
-                .strip_prefix("gameta_")
-        });
-    let hours = match server {
-        Some("us") => -5,
-        Some("eu") => 1,
-        _ => 8,
-    };
-    Ok(FixedOffset::east_opt(hours * 3600).unwrap())
-}
-fn reset_at(now: Stamp) -> Stamp {
-    (now - TimeDelta::hours(6))
-        .date_naive()
-        .and_hms_opt(6, 0, 0)
-        .unwrap()
-        .and_local_timezone(*now.offset())
-        .unwrap()
 }
 /// Resolve the same 06:00 game day used for writes, independent of the host timezone.
 pub fn catch_day(root: &Path, now: DateTime<Utc>) -> Result<String> {

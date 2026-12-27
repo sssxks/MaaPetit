@@ -4,6 +4,7 @@ mod account_state;
 mod backpack;
 mod backpack_counts;
 mod bot_stats;
+mod calendar;
 mod catches;
 mod cuisine;
 mod fishing_report;
