@@ -166,18 +166,45 @@ impl<'s> Controller<'_, 's> {
         }
         Ok(())
     }
+    fn open(&self, bgr: &[u8]) -> bool {
+        map::open(bgr, self.h.view.get())
+    }
+    fn panel(&self, f: Frame<'s>) -> Result<Frame<'s>> {
+        let v = self.h.view.get().panel();
+        if v == super::super::view::View::STANDARD {
+            return Ok(f);
+        }
+        let bytes = v.normalize(f.bgr(), 1280).ok_or(DATA)?;
+        self.h.session.frame_bgr(&bytes, 1280, 720).ok_or(DATA)
+    }
     fn wait_map(&self, opening: bool) -> Result<Frame<'s>> {
         let (mut stable, mut previous) = (0, None);
         for _ in 0..32 {
             let f = self.capture()?;
-            let open = map::open(f.bgr());
+            let open = self.open(f.bgr());
             let ready = if opening {
                 open
             } else {
                 !open && self.h.idle(&f)
             };
             stable = if ready { stable + 1 } else { 0 };
+            let panel = if opening
+                && ready
+                && self.h.view.get().panel() != super::super::view::View::STANDARD
+            {
+                let bytes = self
+                    .h
+                    .view
+                    .get()
+                    .panel()
+                    .normalize(f.bgr(), 1280)
+                    .ok_or(DATA)?;
+                Some(self.h.session.frame_bgr(&bytes, 1280, 720).ok_or(DATA)?)
+            } else {
+                None
+            };
             if opening && ready {
+                let f = panel.as_ref().unwrap_or(&f);
                 let mark = map::player(f.bgr(), None).ok();
                 if previous.is_some() != mark.is_some()
                     || mark.zip(previous).is_some_and(|(p, q)| p.dist(q) > 1.5)
@@ -197,19 +224,19 @@ impl<'s> Controller<'_, 's> {
                     }
                     self.checked.set(true);
                 }
-                return Ok(f);
+                return Ok(panel.unwrap_or(f));
             }
             self.wait(0.085)?;
         }
         Err("地图切换超时，停止输入")
     }
     fn drag(&self, from: (i32, i32), to: (i32, i32), spiral: bool) -> Result {
-        if !map::open(self.capture()?.bgr()) {
+        if !self.open(self.capture()?.bgr()) {
             return Err("地图已关闭，停止拖动");
         }
         if !self.h.session.swipe(
-            from,
-            to,
+            self.h.view.get().raw(self.h.view.get().map(from)),
+            self.h.view.get().raw(self.h.view.get().map(to)),
             Duration::from_millis(if spiral { 320 } else { 275 }),
         ) {
             return Err("地图拖动失败");
@@ -265,9 +292,10 @@ impl<'s> Controller<'_, 's> {
             let (a, b) = directions[i];
             self.drag(a, b, true)?;
             f = self.capture()?;
-            if !map::open(f.bgr()) {
+            if !self.open(f.bgr()) {
                 return Err("拖动后地图不可见");
             }
+            f = self.panel(f)?;
             if map::player(f.bgr(), None).is_ok() {
                 return Ok(f);
             }
@@ -275,7 +303,7 @@ impl<'s> Controller<'_, 's> {
         Err("当前视野找不到角色，请打开地图重新定位")
     }
     fn map(&self, scan: bool) -> Result<Frame<'s>> {
-        if !map::open(self.capture()?.bgr()) {
+        if !self.open(self.capture()?.bgr()) {
             self.hud()?;
             self.h.hold("map", 0.14).map_err(|_| STOP)?;
             self.wait(0.12)?;
@@ -286,7 +314,7 @@ impl<'s> Controller<'_, 's> {
             }
             Ok(f)
         });
-        if self.guard().is_ok() && map::open(self.capture()?.bgr()) {
+        if self.guard().is_ok() && self.open(self.capture()?.bgr()) {
             self.h.hold("map", 0.14).map_err(|_| STOP)?;
             self.wait(0.10)?;
             self.wait_map(false)?;
@@ -309,10 +337,10 @@ impl<'s> Controller<'_, 's> {
                     false,
                 )?;
                 let frame = self.capture()?;
-                if !map::open(frame.bgr()) {
+                if !self.open(frame.bgr()) {
                     return Err("拖动后地图不可见");
                 }
-                atlas.add(frame.bgr());
+                atlas.add(self.panel(frame)?.bgr());
                 n += 1;
                 if n % 4 == 0 {
                     self.h.log(&format!(

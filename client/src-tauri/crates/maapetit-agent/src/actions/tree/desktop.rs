@@ -20,6 +20,7 @@ use std::{
 
 pub(super) struct Desktop<'a> {
     pub(super) session: &'a Session<'a>,
+    pub(super) view: Cell<super::view::View>,
     start: Instant,
     axe: Axe,
     pickup: Option<Pickup>,
@@ -45,6 +46,7 @@ impl<'a> Desktop<'a> {
         let root = Path::new("resource/image");
         Some(Self {
             session,
+            view: Cell::new(super::view::View::STANDARD),
             start: Instant::now(),
             axe: Axe::load(root)?,
             pickup: Pickup::load(&root.join("exploration")),
@@ -75,6 +77,7 @@ impl<'a> Desktop<'a> {
             }
         }
         let (controller, _) = self.session.foreground().ok_or(Stop::Stopped)?;
+        let (x, y) = self.view.get().raw((x, y));
         // SAFETY: the foreground controller stays borrowed through completion of this move.
         let id =
             unsafe { maa_framework::sys::MaaControllerPostTouchMove(controller.raw(), 0, x, y, 0) };
@@ -134,9 +137,14 @@ impl<'a> Host for Desktop<'a> {
         self.lock_pitch(u)
     }
     fn capture(&self) -> Option<Frame<'a>> {
-        self.session
-            .capture()
-            .filter(|f| (f.width(), f.height()) == (1280, 720))
+        let f = self.session.capture()?;
+        let view = super::view::View::parse(f.bgr(), f.width(), f.height())?;
+        self.view.set(view);
+        if f.width() == 1280 {
+            return Some(f);
+        }
+        let data = view.normalize(f.bgr(), f.width())?;
+        self.session.frame_bgr(&data, 1280, 720)
     }
     fn log(&self, text: &str) {
         message::write("MaaPetit_TreeChopping", text)
@@ -194,7 +202,8 @@ impl<'a> Host for Desktop<'a> {
                     || self.axe.slot(f.bgr()).is_some()
             };
             if frame.as_ref().is_some_and(opened) {
-                success(self.session.click(x, y))?;
+                let (cx, cy) = self.view.get().raw((x, y));
+                success(self.session.click(cx, cy))?;
                 self.wait(0.42)?;
                 frame = self.capture();
                 if frame.as_ref().is_some_and(opened) {

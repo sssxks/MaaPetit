@@ -8,17 +8,25 @@ use image::{codecs::png::PngEncoder, ExtendedColorType, ImageEncoder};
 pub(super) fn inside(x: usize, y: usize) -> bool {
     (78..560).contains(&y) && (84..1172).contains(&x) && (y < 475 || x >= 470)
 }
-pub(super) fn open(f: &[u8]) -> bool {
-    let count = |x: usize, y: usize, w: usize, h: usize, pred: fn(&[u8]) -> bool| {
-        (y..y + h)
+pub(super) fn open(f: &[u8], view: super::super::view::View) -> bool {
+    let (sx, sy) = view.scale();
+    let x = |n: f64| (n * sx).round_ties_even() as usize;
+    let y = |n: f64| (n * sy).round_ties_even() as usize;
+    let orange = |p: &[u8]| p[2] > 180 && p[1] > 110 && p[0] < 150;
+    let white = |p: &[u8]| p.iter().all(|&v| v > 200);
+    let ratio = |l: usize, t: usize, r: usize, b: usize, pred: fn(&[u8]) -> bool| {
+        let hits = (t..b)
             .map(|j| {
-                let i = 3 * (j * 1280 + x);
-                f[i..i + 3 * w].chunks_exact(3).filter(|p| pred(p)).count()
+                f[(j * 1280 + l) * 3..(j * 1280 + r) * 3]
+                    .chunks_exact(3)
+                    .filter(|p| pred(p))
+                    .count()
             })
-            .sum::<usize>()
+            .sum::<usize>();
+        hits as f64 / ((b - t) * (r - l)) as f64
     };
-    count(50, 609, 330, 45, |p| p[2] > 180 && p[1] > 110 && p[0] < 150) > 594
-        && count(1180, 10, 70, 62, |p| p.iter().all(|&v| v > 200)) >= 70
+    ratio(x(50.), 720 - y(111.), x(380.), 720 - y(66.), orange) > 0.04
+        && ratio(1280 - x(100.), y(10.), 1280 - x(30.), y(72.), white) > 0.016
 }
 fn plates(frame: &[u8], bottom: bool) -> Vec<Region> {
     let mut data = vec![0; mask::SIZE];

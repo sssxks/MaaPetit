@@ -77,6 +77,7 @@ mod mask;
 mod model;
 mod pitch;
 mod ridge;
+mod view;
 mod yaw;
 
 use low::Progress;
