@@ -43,6 +43,7 @@ mod pier;
 mod progress;
 mod pursuit;
 mod recording;
+mod recovery;
 mod reef;
 #[cfg(test)]
 mod replay;
