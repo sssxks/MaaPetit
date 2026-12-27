@@ -252,12 +252,26 @@ unsafe fn observe(data: *const u8, len: u32, scan: bool, tools: bool) -> i32 {
                 None => 0,
             };
         }
-        if tools && result & !8 == 0 {
-            result |= match petit_hud::tool_cue(bgra) {
-                petit_hud::ToolCue::Other => crate::run::OTHER_TOOL as i32,
-                petit_hud::ToolCue::RodInMenu => crate::run::ROD_IN_MENU as i32,
-                petit_hud::ToolCue::Unknown => 0,
-            };
+        if tools
+            && !o.ready
+            && !o.reel
+            && !o.line_out
+            && !o.bite
+            && result & (crate::run::CATCH_PROMPT | crate::run::CATCH_STORY) as i32 == 0
+        {
+            match petit_hud::tool_cue(bgra) {
+                // On the shifted layout a cream menu row fills the wheel
+                // samples. Glare is a pause hint for an active fight, never
+                // a wheel. A confirmed menu can still be selected.
+                petit_hud::ToolCue::RodInMenu => {
+                    result &= !(crate::run::REEL_GLARE as i32);
+                    result |= crate::run::ROD_IN_MENU as i32;
+                }
+                petit_hud::ToolCue::Other if !o.reel_glare => {
+                    result |= crate::run::OTHER_TOOL as i32
+                }
+                _ => {}
+            }
         }
         result
     })
@@ -339,5 +353,44 @@ pub unsafe extern "C" fn maapetit_rod_button_v1(point: *mut i32) {
     if !point.is_null() {
         // SAFETY: caller provides aligned storage for a physical touch point.
         unsafe { point.cast::<[i32; 2]>().write(petit_hud::ROD_BUTTON) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::run::{REEL_GLARE, ROD_IN_MENU};
+
+    #[test]
+    fn shifted_menu_masks_glare_but_never_a_real_wheel() {
+        let mut frame = vec![[0u8; 4]; 1280 * 576];
+        let sample = |x: usize, y: usize| y * 1280 + x + 23;
+        for (x, y) in [(1044, 29), (1100, 62), (1024, 69), (1100, 91), (1044, 127)] {
+            frame[sample(x, y)] = [199, 223, 227, 255];
+        }
+        for (x, y) in [
+            (997, 57),
+            (999, 52),
+            (1000, 49),
+            (1005, 43),
+            (1008, 40),
+            (1011, 37),
+        ] {
+            frame[sample(x, y)] = [50, 70, 105, 255];
+        }
+        for y in 400..=436 {
+            frame[sample(1116, y)..=sample(1160, y)].fill([255; 4]);
+        }
+        let cues = |pixels: &[[u8; 4]], gear| {
+            let bytes = pixels.as_flattened();
+            // SAFETY: the whole image remains readable during observation.
+            unsafe { observe(bytes.as_ptr(), bytes.len() as u32, true, gear) as u32 }
+        };
+        assert_eq!(cues(&frame, false), REEL_GLARE);
+        assert_eq!(cues(&frame, true), ROD_IN_MENU);
+        for y in 416..=428 {
+            frame[sample(1130, y)..=sample(1148, y)].fill([0; 4]);
+        }
+        assert_eq!(cues(&frame, true), 1 << 2);
     }
 }
