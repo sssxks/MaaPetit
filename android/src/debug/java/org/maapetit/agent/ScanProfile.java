@@ -11,7 +11,7 @@ final class ScanProfile {
     private static final int LIMIT = 16384;
     private static final String[] CLOCKS = {
         "start", "checked", "delivered", "acquired", "read", "begin", "hud",
-        "view", "submitted", "fish", "shore_start", "prepared", "inferred", "shore",
+        "view", "submitted", "fish", "shore_start", "prepared", "infer_start", "inferred", "shore",
         "joined", "decision", "dispatch", "finished"
     };
     private final long[] times = new long[LIMIT * CLOCKS.length];
@@ -38,6 +38,7 @@ final class ScanProfile {
         times[i++] = scan == null ? hud : scan.submittedAtNs() + scan.detectNs();
         times[i++] = scan == null ? hud : scan.shore().startedNs();
         times[i++] = scan == null ? hud : scan.shore().preparedNs();
+        times[i++] = scan == null ? hud : scan.shore().inferenceStartNs();
         times[i++] = scan == null ? hud : scan.shore().inferredNs();
         times[i++] = scan == null ? hud : scan.segmentedAtNs();
         times[i++] = joined;

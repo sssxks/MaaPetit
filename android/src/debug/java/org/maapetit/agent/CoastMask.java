@@ -48,7 +48,8 @@ final class CoastMask implements AutoCloseable {
                 // Some drivers defer compilation until the first run. Probe once
                 // before the joystick is down, never switch models mid-gesture.
                 try {
-                    mask.infer(SystemClock.elapsedRealtimeNanos());
+                    long now = SystemClock.elapsedRealtimeNanos();
+                    mask.infer(now, now);
                     return mask;
                 } catch (RuntimeException | Error error) {
                     mask.close();
@@ -89,21 +90,25 @@ final class CoastMask implements AutoCloseable {
                 .order(ByteOrder.nativeOrder()).asFloatBuffer();
     }
 
-    record Result(byte[] mask, long startedNs, long preparedNs, long inferredNs, long completedNs) {}
+    record Result(byte[] mask, long startedNs, long preparedNs, long inferenceStartNs,
+                  long inferredNs, long completedNs) {}
 
-    CompletableFuture<Result> segment(IntBuffer view) {
-        return worker == null ? CompletableFuture.completedFuture(segmentFrame(view))
-                : CompletableFuture.supplyAsync(() -> segmentFrame(view), worker);
-    }
+    private CompletableFuture<Result> pending;
 
-    private synchronized Result segmentFrame(IntBuffer view) {
+    synchronized CompletableFuture<Result> segment(IntBuffer view) {
         if (closed) throw new IllegalStateException("CoastMask is closed");
+        if (pending != null && !pending.isDone()) throw new IllegalStateException("Coast input in use");
+        // The thread that just produced the viewport is already running.
+        // Resizing on a cold worker can take longer than both models combined.
         long started = SystemClock.elapsedRealtimeNanos();
         Pointer data = compiled == null ? Native.getDirectBufferPointer(input) : compiled.input(3 * AREA);
         if (API.maapetit_coast_input_v1(view, view.capacity() * Integer.BYTES, data, 3 * AREA) != 0) {
             throw new IllegalStateException("Invalid coast input buffers");
         }
-        return infer(started);
+        long prepared = SystemClock.elapsedRealtimeNanos();
+        pending = worker == null ? CompletableFuture.completedFuture(infer(started, prepared))
+                : CompletableFuture.supplyAsync(() -> infer(started, prepared), worker);
+        return pending;
     }
 
     private Pointer run() {
@@ -114,18 +119,18 @@ final class CoastMask implements AutoCloseable {
         return Native.getDirectBufferPointer(logits);
     }
 
-    private synchronized Result infer(long started) {
+    private synchronized Result infer(long started, long prepared) {
         if (closed) throw new IllegalStateException("CoastMask closed");
         android.os.Trace.beginSection("MaaPetit.segment");
         try {
-            long prepared = SystemClock.elapsedRealtimeNanos();
+            long inferenceStart = SystemClock.elapsedRealtimeNanos();
             Pointer scores = run();
             long inferred = SystemClock.elapsedRealtimeNanos();
             byte[] mask = new byte[AREA];
             if (API.maapetit_coast_mask_v1(scores, 3 * AREA, mask, mask.length) != 0) {
                 throw new IllegalStateException("Invalid coast output buffers");
             }
-            return new Result(mask, started, prepared, inferred, SystemClock.elapsedRealtimeNanos());
+            return new Result(mask, started, prepared, inferenceStart, inferred, SystemClock.elapsedRealtimeNanos());
         } finally {
             android.os.Trace.endSection();
         }

@@ -205,7 +205,8 @@ public final class CoastalRun extends Instrumentation {
                         var shore = scan.shore();
                         result.put("shoreStartUs", (shore.startedNs() - scan.viewAtNs()) / 1000);
                         result.put("shoreInputUs", (shore.preparedNs() - shore.startedNs()) / 1000);
-                        result.put("shoreInferUs", (shore.inferredNs() - shore.preparedNs()) / 1000);
+                        result.put("shoreQueueUs", (shore.inferenceStartNs() - shore.preparedNs()) / 1000);
+                        result.put("shoreInferUs", (shore.inferredNs() - shore.inferenceStartNs()) / 1000);
                         result.put("shoreMaskUs", (shore.completedNs() - shore.inferredNs()) / 1000);
                         result.put("shoreUs", (coast - hud) / 1000);
                         result.put("scanUs", (end - start) / 1000);

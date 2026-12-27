@@ -292,8 +292,8 @@ public final class CoastalModels implements AutoCloseable {
             } finally {
                 android.os.Trace.endSection();
                 detectNs = android.os.SystemClock.elapsedRealtimeNanos() - start;
-                // Never overwrite the viewport while the worker is reading it,
-                // even if fish detection fails or the caller is interrupted.
+                // Drain the worker before reusing the session's input, even
+                // if fish detection fails or the caller is interrupted.
                 result = pending.join();
             }
             if (!fast) {

@@ -24,6 +24,7 @@ struct Scan {
     fish: u64,
     shore_start: u64,
     prepared: u64,
+    infer_start: Option<u64>,
     inferred: u64,
     shore: u64,
     joined: u64,
@@ -58,6 +59,7 @@ impl Scan {
                     self.view,
                     self.shore_start,
                     self.prepared,
+                    self.infer_start.unwrap_or(self.prepared),
                     self.inferred,
                     self.shore,
                     self.joined
@@ -114,7 +116,8 @@ fn breakdown(rows: &[&Scan]) -> Value {
         "shore_us": {
             "start": us(|s| s.shore_start - s.view),
             "input": us(|s| s.prepared - s.shore_start),
-            "infer": us(|s| s.inferred - s.prepared),
+            "queue": us(|s| s.infer_start.unwrap_or(s.prepared) - s.prepared),
+            "infer": us(|s| s.inferred - s.infer_start.unwrap_or(s.prepared)),
             "mask": us(|s| s.shore - s.inferred),
         },
     })

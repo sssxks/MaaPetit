@@ -211,7 +211,7 @@ adb shell am instrument -w -e mode replay -e scan yes -e threads 2 -e operators 
 
 ### 巡逻帧延迟
 
-`patrol`、`survey`、`benchmark` 可改用 `-e timings stages`。每次只在内存里保留最近 16384 次扫描的时间戳和标志（约 2.27 MiB），不输出每帧场景。任务结束后原子替换应用缓存中的一个 JSONL 文件，不保存像素。只取日志中出现 `scans=… retained=… cache/coastal-scans.jsonl` 的本次结果。以下只读基准需要游戏在前台，不操作角色。
+`patrol`、`survey`、`benchmark` 可改用 `-e timings stages`。每次只在内存里保留最近 16384 次扫描的时间戳和标志（约 2.4 MiB），不输出每帧场景。任务结束后原子替换应用缓存中的一个 JSONL 文件，不保存像素。只取日志中出现 `scans=… retained=… cache/coastal-scans.jsonl` 的本次结果。以下只读基准需要游戏在前台，不操作角色。
 
 ```powershell
 adb shell am instrument -w -e mode benchmark -e capture mirror -e frames 300 -e threads 3 -e fishProvider auto -e shoreProvider auto -e search auto -e timings stages $runner
@@ -221,7 +221,7 @@ cargo run --locked -p petit-agent --example patrol -- scans.jsonl
 
 - 时间戳按 `elapsedRealtime` 微秒记录。`all` 包含只检查 HUD 的帧，`scene` 只含运行模型的帧，`discarded` 表示已被覆盖的旧帧数。只读基准排除预热，结果齐备后没有任务决策和动作。
 - `result` 从取帧请求算到决策，`process` 从处理开始算到决策。`delivered_to_decision` 从镜像交付算起，可能早于取帧请求，不代表游戏实际渲染时间。`delivered_to_dispatch` 量到调用动作分发前，`dispatch_including_delay` 包括动作后的主动等待。
-- `slowest_tenth_of_scene` 按处理、请求、交付三种耗时分别取最慢的一成场景帧。对照同一组帧的 `path_us` 各段均值或总和，不相加各段 P90。`shore_wait` 只计鱼影结束后仍需等待的分割时间。串行模式下分割耗时已包含在 `submit` 里。`shore_us` 展示分割线程内部耗时，与主路径重叠。
+- `slowest_tenth_of_scene` 按处理、请求、交付三种耗时分别取最慢的一成场景帧。对照同一组帧的 `path_us` 各段均值或总和，不相加各段 P90。`shore_wait` 只计鱼影结束后仍需等待的分割时间。`submit` 包含海岸输入转换，串行模式还包含整段分割。`shore_us` 展示分割各阶段的耗时，与主路径重叠。
 
 ### Rust INT8 推理
 
@@ -238,7 +238,7 @@ gradle -p android assembleDebug "-PpetitModels=$models/fish" "-PcoastModel=$mode
 - 编译版全图鱼影在巡逻和路线测试中默认使用 `-e fishProvider auto`。Android 11 起会用空画面试跑 NNAPI。旧模型、旧系统或初始化失败时使用 CPU。设备执行失败时用同一帧重试，之后保持 CPU。强制 `nnapi` 时初始化失败会报错。离线回放和基准默认使用 `cpu`，日志中的 `fish=` 和 `search=` 分别表示全图和快速模型的实际后端。
 - `-e search auto` 优先全图。连续两次完整检测超过 30 Hz 帧预算的四分之一（约 8.33 ms）时，移动搜索才临时改用快速模型，每 300 ms 重试全图。复核目标、靠近和瞄准始终用全图。
 - 复现巡逻配置时用 `-e mode replay -e format png -e scan yes -e threads 3 -e fishProvider auto -e shoreProvider auto -e search auto`。分别用 `full` 和 `fast` 固定检测分辨率。用 `-e operators yes` 另采算子耗时。用 `-e masks yes` 可导出逐帧的 320×192 分割类别。
-- 同一张图里，海岸与鱼影的推理可能并发。`scanUs` 从读位图开始到两路结果齐备，`shoreUs` 从 HUD 完成量到分割结束，包括视口变换和提交。`viewUs`、`submitUs` 单列这两段。海岸路径可依次看 `shoreStartUs`（视口完成到分割线程开始）、`shoreInputUs`、`shoreInferUs` 和 `shoreMaskUs`。提交与工作线程可能重叠。回放不计真实截屏和触控。
+- 同一张图里，海岸与鱼影的推理可能并发。`scanUs` 从读位图开始到两路结果齐备，`shoreUs` 从 HUD 完成量到分割结束，包括视口变换和提交。`viewUs`、`submitUs` 单列这两段。海岸路径可依次看 `shoreStartUs`（视口完成到开始准备输入）、`shoreInputUs`、`shoreQueueUs`（输入就绪到推理开始）、`shoreInferUs` 和 `shoreMaskUs`。提交与工作线程可能重叠。回放不计真实截屏和触控。
 - 用无线调试长测时，让 `am instrument` 在手机端把标准输出重定向到自己的测试日志，结束后再取回。逐帧把日志送回电脑可能在网络不稳时阻塞巡逻。
 
 ### 不含 ONNX Runtime 的 Android 构建
