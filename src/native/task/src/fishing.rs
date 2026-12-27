@@ -1,6 +1,8 @@
 //! Waiting for a bite and landing one fish. The adapter owns the input clock and the final catch evidence.
 //! A disappearing reel can mean either a catch or an escape.
 
+use std::time::Duration;
+
 /// The idle tool HUD can linger briefly after release. Three later idle frames
 /// indicate a cancelled cast. A bite on the same frame always takes precedence.
 pub struct BiteWait {
@@ -195,6 +197,30 @@ impl Reel {
         }
     }
 
+    /// Decide the desired button state after checking the host's end cue.
+    /// While confirming the end, preserve the current state unless the line
+    /// turns red. In particular, never start a new cast from a tentative cue.
+    pub fn should_hold(
+        &mut self,
+        elapsed: Duration,
+        red: bool,
+        held: bool,
+        since_input: Duration,
+    ) -> bool {
+        if self.pending() {
+            return held && !red;
+        }
+        if !held {
+            return since_input >= Duration::from_millis(RELEASE_MS);
+        }
+        self.tension.sample(
+            elapsed.as_secs_f64(),
+            red,
+            since_input.as_secs_f64(),
+            Duration::from_millis(PULSE_MS).as_secs_f64(),
+        ) == Pull::Hold
+    }
+
     pub fn update(
         &mut self,
         elapsed: u64,
@@ -209,7 +235,7 @@ impl Reel {
             red,
             held,
             since_input,
-            std::time::Duration::from_secs(30),
+            Duration::from_secs(30),
         )
     }
 
@@ -220,43 +246,26 @@ impl Reel {
         red: bool,
         held: bool,
         since_input: u64,
-        limit: std::time::Duration,
+        limit: Duration,
     ) -> ReelAction {
-        if std::time::Duration::from_millis(elapsed) >= limit {
+        let time = Duration::from_millis(elapsed);
+        if time >= limit {
             return ReelAction::Timeout;
         }
         if visible {
             self.seen = true;
             self.resume();
         } else if self.seen {
-            // Wait for confirmation without cycling an existing touch.
-            // A red warning can still release it. Never start a new press.
             if self.confirm_end(EndCue::MissingWheel(elapsed)) {
                 return ReelAction::Finished;
             }
-            return if held && !red {
-                ReelAction::Hold
-            } else {
-                ReelAction::Rest
-            };
         } else if elapsed >= 2_000 {
             return ReelAction::NoReel;
         }
-        if !held {
-            return if since_input < RELEASE_MS {
-                ReelAction::Rest
-            } else {
-                ReelAction::Hold
-            };
-        }
-        match self.tension.sample(
-            elapsed as f64 / 1000.,
-            red,
-            since_input as f64 / 1000.,
-            PULSE_MS as f64 / 1000.,
-        ) {
-            Pull::Hold => ReelAction::Hold,
-            _ => ReelAction::Rest,
+        if self.should_hold(time, red, held, Duration::from_millis(since_input)) {
+            ReelAction::Hold
+        } else {
+            ReelAction::Rest
         }
     }
 }

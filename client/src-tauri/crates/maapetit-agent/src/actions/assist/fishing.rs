@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use maapetit_account::FishingEvent;
 use petit_hud::DesktopFishing;
-use petit_task::{Pull, Reel, PULSE_MS, RELEASE_MS};
+use petit_task::Reel;
 
 use super::super::{
     input::{GameWindow, HeldMouse, Session},
@@ -44,27 +44,11 @@ impl Lift {
         if self.reel.observe_idle(idle) {
             return Step::Finish;
         }
-        if idle {
-            return Step::Rest;
-        }
-        if !held {
-            return if since_input >= Duration::from_millis(RELEASE_MS) {
-                Step::Hold
-            } else {
-                Step::Rest
-            };
-        }
-        if elapsed < Duration::from_millis(1100) {
-            return Step::Hold;
-        }
-        match self.reel.tension_mut().sample(
-            elapsed.as_secs_f64(),
-            red,
-            since_input.as_secs_f64(),
-            PULSE_MS as f64 / 1000.,
-        ) {
-            Pull::Hold => Step::Hold,
-            _ => Step::Rest,
+        let red = elapsed >= Duration::from_millis(1100) && red;
+        if self.reel.should_hold(elapsed, red, held, since_input) {
+            Step::Hold
+        } else {
+            Step::Rest
         }
     }
 }
@@ -193,6 +177,26 @@ mod tests {
             frame[at..at + 3].copy_from_slice(&[45, 45, 255]);
         }
         assert!(DesktopFishing::new(&frame).unwrap().red_line());
+    }
+
+    #[test]
+    fn transient_idle_does_not_lift_or_start_a_new_press() {
+        let mut lift = Lift::default();
+        let mut step = |ms, held, idle| {
+            let time = Duration::from_millis(ms);
+            lift.step(time, held, time, idle, false)
+        };
+        assert_eq!(step(1300, true, false), Step::Hold);
+        assert_eq!(step(1340, true, true), Step::Hold);
+        assert_eq!(step(1380, true, false), Step::Hold);
+        assert_eq!(step(5000, true, true), Step::Hold);
+        assert_eq!(step(5040, true, true), Step::Finish);
+        let mut released = Lift::default();
+        let elapsed = Duration::from_millis(5050);
+        assert_eq!(
+            released.step(elapsed, false, Duration::from_millis(100), true, false),
+            Step::Rest
+        );
     }
 
     #[test]

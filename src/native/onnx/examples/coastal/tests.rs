@@ -7,8 +7,7 @@ use image::{
 use imageproc::drawing::{draw_hollow_circle_mut, draw_line_segment_mut};
 use petit_hud::{self as hud, Center, ROD_BUTTON, ReticleCandidate, ReticleState};
 use petit_task::{
-    BiteAction, BiteWait, Cast, CastAction as Action, CastObservation, PULSE_MS, Pull, RELEASE_MS,
-    Reel as PcReel,
+    BiteAction, BiteWait, Cast, CastAction as Action, CastObservation, RELEASE_MS, Reel as PcReel,
 };
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 use tokio::time::{Instant, advance};
@@ -345,38 +344,45 @@ fn desktop_and_touch_follow_the_same_hook_and_red_pulses() {
     assert_eq!(touch.step(3300, hook, false, 2100), Action::Hold);
     let mut reel = PcReel::default();
     for (elapsed, held, scene, expected) in [
-        (1300, 1300, Reel, Pull::Hold),
-        (1400, 1400, Red, Pull::RedEntry),
-        (1545, 100, Red, Pull::Hold),
-        (1605, 160, Red, Pull::RedPulse),
-        (1840, 190, Reel, Pull::Hold),
+        (1300, 1300, Reel, Action::Hold),
+        (1400, 1400, Red, Action::Rest),
+        (1545, 100, Red, Action::Hold),
+        (1605, 160, Red, Action::Rest),
+        (1840, 190, Reel, Action::Hold),
     ] {
         let obs = view(scene);
-        let pull = reel.tension_mut().sample(
-            elapsed as f64 / 1000.,
-            obs.red,
-            held as f64 / 1000.,
-            PULSE_MS as f64 / 1000.,
+        let red = obs.red;
+        let hold = reel.should_hold(
+            Duration::from_millis(elapsed),
+            red,
+            true,
+            Duration::from_millis(held),
         );
-        assert_eq!(pull, expected);
+        assert_eq!(hold, expected == Action::Hold);
         let now = 3300 + elapsed;
         let mobile = touch.step(now, obs, true, held);
-        assert_eq!(
-            mobile,
-            if pull == Pull::Hold {
-                Action::Hold
-            } else {
-                Action::Rest
-            }
-        );
+        assert_eq!(mobile, expected);
         if mobile == Action::Rest {
             for (delay, action) in [(RELEASE_MS - 1, Action::Rest), (RELEASE_MS, Action::Hold)] {
+                let resumed = reel.should_hold(
+                    Duration::from_millis(elapsed + delay),
+                    red,
+                    false,
+                    Duration::from_millis(delay),
+                );
+                assert_eq!(resumed, action == Action::Hold);
                 assert_eq!(touch.step(now + delay, view(scene), false, delay), action);
             }
         }
     }
     assert_eq!(reel.tension().events(), 1);
     assert!(!reel.observe_idle(true));
+    assert!(reel.should_hold(
+        Duration::from_secs(2),
+        false,
+        true,
+        Duration::from_millis(350)
+    ));
     assert_eq!(touch.step(5300, view(Ready), true, 350), Action::Hold);
     assert!(reel.observe_idle(true));
     assert_eq!(touch.step(5400, view(Ready), true, 450), Action::Finished);
