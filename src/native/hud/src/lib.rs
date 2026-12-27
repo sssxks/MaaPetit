@@ -9,6 +9,7 @@ mod flower;
 mod food;
 mod heading;
 mod inventory;
+mod landing;
 mod line;
 mod navigation;
 #[cfg(target_arch = "aarch64")]
@@ -43,6 +44,7 @@ pub use food::{
 };
 pub use heading::{Heading, fish_heading};
 pub use inventory::{Card, DOCK_TOP, boxes as inventory_boxes, card};
+pub use landing::landing_prompt;
 pub use line::{Alphabet, TextCrop, TextLine, ctc};
 pub use navigation::{
     Gesture, STICK, STICK_RADIUS, Terrain, eat, face, joystick_active, turn, walk,
