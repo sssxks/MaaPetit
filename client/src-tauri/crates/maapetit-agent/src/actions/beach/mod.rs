@@ -24,4 +24,5 @@ impl Detection {
 mod motion;
 #[cfg(test)]
 mod replay;
+mod species;
 mod tracking;
