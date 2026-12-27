@@ -521,3 +521,45 @@ fn translated_map_rejects_flat_or_ambiguous_frames() {
         .is_err());
     assert!(player(&base, None).is_err());
 }
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires local Python TREE_ORACLE replay data"]
+fn replay_map() {
+    let path = std::env::var_os("TREE_ORACLE").unwrap();
+    let root = std::path::Path::new(&path).parent().unwrap();
+    let file = |s: &str| std::fs::read(root.join(s)).unwrap();
+    type FrameCase = (Option<[f64; 2]>, Vec<[f64; 2]>);
+    let cases: Vec<FrameCase> = serde_json::from_slice(&file("maps.json")).unwrap();
+    for (i, (mark, points)) in cases.into_iter().enumerate() {
+        let f = file(&format!("map{i}.bgr"));
+        assert_eq!(player(&f, None).ok().map(Point::coords), mark, "player {i}");
+        let actual = candidates(&f);
+        assert_eq!(actual.len(), points.len(), "trees {i}");
+        for (p, want) in actual.into_iter().zip(points) {
+            assert_eq!(p.coords(), want, "tree {i}");
+        }
+    }
+    let base = file("base.bgr");
+    let drag = file("drag.bgr");
+    let registered = Features::extract(&base)
+        .register(&Features::extract(&drag))
+        .unwrap();
+    let p = registered.project(player(&drag, None).unwrap()).unwrap();
+    assert!(
+        p.dist(Point(641.0036484828432, 281.50588614413516)) < 1.,
+        "{p:?}"
+    );
+    // The task additionally requires nearby crowns for large displacements.
+    assert_eq!(
+        locate(&base, &drag, Some(Point(640., 281.))),
+        Err("拖图后附近的树冠参照不足")
+    );
+    let p = locate(
+        &file("trees_base.bgr"),
+        &file("trees_drag.bgr"),
+        Some(Point(640., 281.)),
+    )
+    .unwrap();
+    assert!(p.dist(Point(646.5, 281.5)) < 1., "{p:?}");
+}
