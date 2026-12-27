@@ -9,6 +9,7 @@ mod catches;
 mod cuisine;
 mod fishing_report;
 mod fishing_stats;
+mod footprints;
 mod harvest_stats;
 mod ingredient_groups;
 mod ledger;
@@ -30,6 +31,7 @@ pub use fishing_stats::{
     build_fishing_stats_readonly, build_fishing_stats_readonly_in_root, clear_fishing_stats, get_fishing_stats,
     get_bot_fishing_stats_readonly, get_fishing_stats_readonly, island_fishing_keys,
 };
+pub use footprints::{FootprintResult, FootprintSchedule, FootprintTiming, FootprintVisit};
 pub use harvest_stats::{
     build_harvest_stats_readonly, build_harvest_stats_response, clear_harvest_stats,
     get_harvest_stats, island_harvest_keys, island_harvest_session,
