@@ -184,13 +184,31 @@ impl Axe {
             let mut sum = 0.;
             let mut sq = 0.;
             let mut ink = Vec::new();
+            // Bound the weighted dot in each of 16 disjoint template regions.
+            // Flat areas of the wheel can pass the global foreground test.
+            const BLOCKS: usize = 4;
+            let mut weights = [[0u32; BLOCKS]; BLOCKS];
             for (x, y, v) in tpl.enumerate_pixels() {
                 let v = u32::from(v[0]);
                 if v > 0 {
+                    weights[y as usize * BLOCKS / h][x as usize * BLOCKS / w] += v;
                     ink.push((y as usize * W + x as usize, v));
                 }
                 sum += f64::from(v);
                 sq += f64::from(v * v);
+            }
+            let mut bounds = Vec::new();
+            for (j, row) in weights.iter().enumerate() {
+                for (i, &weight) in row.iter().enumerate() {
+                    if weight == 0 {
+                        continue;
+                    }
+                    let x = (i * w).div_ceil(BLOCKS);
+                    let y = (j * h).div_ceil(BLOCKS);
+                    let width = ((i + 1) * w).div_ceil(BLOCKS) - x;
+                    let bottom = ((j + 1) * h).div_ceil(BLOCKS);
+                    bounds.push((y * (W + 1) + x, bottom * (W + 1) + x, width, weight));
+                }
             }
             let var = n * sq - sum * sum;
             for y in 0..=H - h {
@@ -202,6 +220,18 @@ impl Axe {
                     // No overlap can contribute more than 255 per foreground pixel.
                     let bound = n * sum.min(255. * count) - count * sum;
                     if bound * bound <= best * best * norm {
+                        continue;
+                    }
+                    let upper = bounds
+                        .iter()
+                        .map(|&(top, bottom, width, weight)| {
+                            let (i, j) = (a + top, a + bottom);
+                            let lit = sums[j + width] + sums[i] - sums[j] - sums[i + width];
+                            weight.min(255 * lit)
+                        })
+                        .sum::<u32>();
+                    let bound = n * f64::from(upper) - count * sum;
+                    if bound <= 0. || bound * bound <= best * best * norm {
                         continue;
                     }
                     let dot = ink
