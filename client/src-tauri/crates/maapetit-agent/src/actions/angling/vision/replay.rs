@@ -107,8 +107,9 @@ fn hold_excludes_a_halo_only_after_reacquiring_the_target() {
 }
 
 #[test]
-#[ignore = "requires MAAFW_BINARY_PATH containing onnxruntime_maa.dll"]
+#[ignore = "requires MAAFW_BINARY_PATH containing the packaged MaaFramework and ONNX runtimes"]
 fn packaged_fishing_models() {
+    crate::test_support::load_runtime().unwrap();
     let mut v = Vision::open(&crate::test_support::resources()).unwrap();
     let sea = v.observe(Scene::Coast).unwrap();
     assert!(sea.points().is_empty());
