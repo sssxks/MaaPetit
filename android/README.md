@@ -221,9 +221,10 @@ gradle -p android assembleDebug "-PpetitModels=$models/fish" "-PcoastModel=$mode
 
 第一行构建命令只切换鱼影，巡逻仍优先让 NNAPI 处理海岸。第二行同时切换到共享的 INT8 海岸模型，巡逻时优先使用 NNAPI。可以单独用 `-PreticleModel=绝对路径/reticle_cls.petit` 指定已校准的准星分类器。未指定时继续用随仓库提供的 ONNX。加上 `"-PrecModel=$models/ocr/rec.petit"` 可切换收竿后的鱼名识别。鱼影、岸线、准星和咬钩判断不调用文字识别。未切换到编译模型的环节仍可用 ONNX Runtime。
 
-- 启用编译版鱼影时，移动中才使用快速搜索，至少每隔 300 ms 重新运行完整检测。在移动中复核目标、靠近和瞄准时都用完整模型。
-- 跑离线画面时用 `-e mode replay -e format png -e scan yes -e threads 3 -e shoreProvider auto -e search auto`。分别用 `full` 和 `fast` 固定检测分辨率。用 `-e operators yes` 另采算子耗时。用 `-e masks yes` 可导出逐帧的 320×192 分割类别。
-- 同一张图里，海岸与鱼影的推理可能并发。`scanUs` 从读位图开始到两路结果齐备，`shoreUs` 从 HUD 完成量到分割结束，包括视口变换和提交。`viewUs`、`submitUs` 单列这两段。各项存在重叠，不能相加得到总耗时。
+- 编译版全图鱼影在巡逻和路线测试中默认使用 `-e fishProvider auto`。Android 11 起会用空画面试跑 NNAPI。旧模型、旧系统或初始化失败时使用 CPU。设备执行失败时用同一帧重试，之后保持 CPU。强制 `nnapi` 时初始化失败会报错。离线回放和基准默认使用 `cpu`，日志中的 `fish=` 和 `search=` 分别表示全图和快速模型的实际后端。
+- `-e search auto` 优先全图。连续两次完整检测超过 30 Hz 帧预算的四分之一（约 8.33 ms）时，移动搜索才临时改用快速模型，每 300 ms 重试全图。复核目标、靠近和瞄准始终用全图。
+- 复现巡逻配置时用 `-e mode replay -e format png -e scan yes -e threads 3 -e fishProvider auto -e shoreProvider auto -e search auto`。分别用 `full` 和 `fast` 固定检测分辨率。用 `-e operators yes` 另采算子耗时。用 `-e masks yes` 可导出逐帧的 320×192 分割类别。
+- 同一张图里，海岸与鱼影的推理可能并发。`scanUs` 从读位图开始到两路结果齐备，`shoreUs` 从 HUD 完成量到分割结束，包括视口变换和提交。`viewUs`、`submitUs` 单列这两段。海岸路径可依次看 `shoreStartUs`（视口完成到分割线程开始）、`shoreInputUs`、`shoreInferUs` 和 `shoreMaskUs`。提交与工作线程可能重叠。回放不计真实截屏和触控。
 - 用无线调试长测时，让 `am instrument` 在手机端把标准输出重定向到自己的测试日志，结束后再取回。逐帧把日志送回电脑可能在网络不稳时阻塞巡逻。
 
 ### 不含 ONNX Runtime 的 Android 构建
@@ -236,11 +237,11 @@ gradle -p android assembleDebug "-PpetitModels=$models/fish" "-PcoastModel=$mode
     "-PreticleModel=$models/coastal/reticle_cls.petit" "-PrecModel=$models/ocr/rec.petit"
 ```
 
-巡逻默认使用 `auto`。Android 11 及以上先尝试系统 NNAPI，允许 FP16，排除 NNAPI 的 CPU 设备。启动时用一帧空输入验证驱动。系统版本过低或初始化失败时，改用 Rust CPU 串行扫描。运行中出错会结束这次任务，避免在触控过程中更换模型。显式指定 `-e shoreProvider nnapi16` 可以让错误直接暴露。用 `cpu` 强制测试 CPU 路径。这里的 `nnapi16` 允许浮点算子使用 FP16，卷积仍提交为 INT8。`nnapi` 禁止这种放宽，部分驱动无法编译。
+海岸分割默认使用 `-e shoreProvider auto`。Android 11 及以上先尝试系统 NNAPI，允许 FP16，排除 NNAPI 的 CPU 设备。启动时用一帧空输入验证驱动。系统版本过低或初始化失败时，改用 Rust CPU 串行扫描。运行中出错会结束这次任务，避免在触控过程中更换模型。显式指定 `-e shoreProvider nnapi16` 可以让错误直接暴露。用 `cpu` 强制测试 CPU 路径。这里的 `nnapi16` 允许浮点算子使用 FP16，卷积仍提交为 INT8。`nnapi` 禁止这种放宽，部分驱动无法编译。
 
 ```powershell
 $runner = 'org.maapetit.flower.preview/org.maapetit.agent.CoastalRun'
-adb shell am instrument -w -e mode replay -e scan yes -e threads 3 -e shoreProvider auto -e masks yes -e operators yes $runner
+adb shell am instrument -w -e mode replay -e scan yes -e threads 3 -e fishProvider auto -e shoreProvider auto -e masks yes -e operators yes $runner
 adb shell run-as org.maapetit.flower.preview sha256sum cache/coast-masks.bin
 adb shell run-as org.maapetit.flower.preview cat cache/shore-petit.json
 ```

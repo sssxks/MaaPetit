@@ -73,17 +73,21 @@ cargo build --release --locked -p petit-agent --features infer --example catches
 
 海岸模型只需一份 `coastal_seg.petit`。CPU 使用原有的 INT8 执行计划。Android 11 及以上可以用相同文件创建 NNAPI 会话。加载时将分块卷积核重排为 OHWI，恢复原始 int32 偏置，按输出通道设置对称权重比例。深度卷积沿用原有的逐通道布局。残差和反量化边界使用模型内的绝对比例，卷积之间按等效整数乘数换算。运行时无需 ONNX 解析器。
 
+重新校准生成的 `fish_det.petit` 附带各层量化比例。旧的 v2 文件仍能在 CPU 上运行。新版用同一份卷积权重建立两个后端。NNAPI 接收交错 RGB 字节，卷积使用 INT8，允许放宽精度时首层 SiLU 可以使用浮点运算。三个尺度的分类和框分布分别输出，再由 Rust 解码。设备执行失败时，`run_or_cpu` 直接从同一批 RGB 字节重试。原始输出保留所有坐标。`maapetit_fish_detect_v1` 只在模型保持各个位置独立时省略低分框的分布投影。
+
 两条路径共用权重，驱动对舍入、缩放插值和浮点边界的处理可能不同。对比时应同时检查类别掩码和标注 IoU。NNAPI 排除 CPU 设备，具体硬件由系统驱动选择。`petitc nnapi` 仍可从原浮点模型生成独立的 `.nn` 供对照实验，Android 构建不打包该文件。构建及回放参数见 [Android 说明](../../../android/README.md)。
 
 C++ 客户端可直接链接开启 `infer` 特性的 `libpetit_agent.so`。参考 [C 头文件](../ffi/petit_agent.h) 和 [C++20 示例](../ffi/examples/image_session.cpp)。可以继续使用原有的裁剪、色彩变换、坐标映射和解码。模型按会话独占，输入和输出都由库持有，下一次会话调用前必须消费完输出。多路并行时每一路使用独立会话。
 
-| 示例参数 | 模型文件 | float32 输入 | float32 输出 |
+| 示例参数 | 模型文件 | 输入 | float32 输出 |
 | --- | --- | --- | --- |
-| fish | fish_det.petit | 1×3×384×640 | 1×6×5040 |
-| coast | coastal_seg.petit | 1×3×192×320 | 1×3×192×320 |
-| nnapi | coastal_seg.petit | 1×3×192×320 | 1×3×192×320 |
+| fish | fish_det.petit | float32 1×3×384×640 | 1×6×5040 |
+| fish-rgb | fish_det.petit | uint8 1×384×640×3 | 1×6×5040 |
+| fish-nnapi | fish_det.petit | uint8 1×384×640×3 | 1×6×5040 |
+| coast | coastal_seg.petit | float32 1×3×192×320 | 1×3×192×320 |
+| nnapi | coastal_seg.petit | float32 1×3×192×320 | 1×3×192×320 |
 
-下面的命令在已经构建好 Android 原生库后运行。示例从文件读取连续的小端 float32 帧。集成时可以直接在 `maapetit_model_input_v1` 返回的缓冲区中预处理图像。
+下面的命令在已经构建好 Android 原生库后运行。示例从文件读取连续帧。集成时可直接填充 `maapetit_model_input_v1` 的平面浮点缓冲区，或 `maapetit_model_rgb_v1` 的交错字节缓冲区。调用 `maapetit_model_accelerated_v1` 可检查是否仍使用设备。
 
 ```powershell
 $lib = 'target/aarch64-linux-android/release'
@@ -92,3 +96,14 @@ $clang = "$env:ANDROID_NDK_HOME/toolchains/llvm/prebuilt/windows-x86_64/bin/clan
 ```
 
 在手机上将示例、动态库、模型和输入帧放在同一可执行目录，运行 `LD_LIBRARY_PATH=. ./image_session nnapi coastal_seg.petit coast.f32 logits.f32`。使用同一份预处理数据对比原始输出。已有的第三方 INT8 QDQ 图未必能直接导入，优先用原浮点权重和目标场景样本校准。
+
+### 区分硬件执行与调用开销
+
+将 `nnapi` 示例交叉编译后推送到手机。输入仍为平面小端 float32，鱼影输入转换在计时外，CPU 解码在总耗时内。使用设备报告的确切名称替换 `DRIVER`。
+
+```sh
+PETIT_DEVICE=DRIVER PETIT_TIMING=1 ./nnapi coastal_seg.petit coast.f32 100 coast.out
+PETIT_DEVICE=DRIVER PETIT_TIMING=1 PETIT_DETECTOR=1 PETIT_THREADS=3 ./nnapi fish_det.petit fish.f32 100 fish.out
+```
+
+`--strict` 关闭浮点精度放宽。省略 `PETIT_DEVICE` 和 `PETIT_TIMING` 可测试系统自动选设备。硬件时长包含在驱动时长内，驱动时长包含在同步计算时间内。部分驱动不提供这些计数。比较总延迟时关闭计数，再单独采样定位开销。
