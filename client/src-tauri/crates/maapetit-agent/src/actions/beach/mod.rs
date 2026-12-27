@@ -24,6 +24,7 @@ impl Detection {
 mod approach;
 mod associate;
 mod clamp;
+mod contour;
 mod desktop;
 mod detect;
 mod edge;
