@@ -21,6 +21,7 @@ impl Detection {
     }
 }
 
+mod desktop;
 mod motion;
 mod options;
 #[cfg(test)]
