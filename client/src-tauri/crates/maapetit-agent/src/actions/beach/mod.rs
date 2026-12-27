@@ -20,3 +20,6 @@ impl Detection {
         intersection / ((c - a) * (d - b) + (g - e) * (h - f) - intersection).max(1e-9)
     }
 }
+
+#[cfg(test)]
+mod replay;

@@ -2,6 +2,8 @@
 mod angling;
 #[cfg(windows)]
 mod assist;
+#[cfg(all(windows, test))]
+mod beach;
 mod claim;
 #[cfg(windows)]
 mod close_game;
