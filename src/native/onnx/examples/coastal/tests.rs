@@ -357,7 +357,6 @@ fn desktop_and_touch_follow_the_same_hook_and_red_pulses() {
             obs.red,
             held as f64 / 1000.,
             PULSE_MS as f64 / 1000.,
-            None,
         );
         assert_eq!(pull, expected);
         let now = 3300 + elapsed;

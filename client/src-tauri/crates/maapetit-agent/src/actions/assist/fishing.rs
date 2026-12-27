@@ -62,7 +62,6 @@ impl Lift {
             red,
             since_input.as_secs_f64(),
             PULSE_MS as f64 / 1000.,
-            None,
         ) {
             Pull::Hold => Step::Hold,
             _ => Step::Rest,

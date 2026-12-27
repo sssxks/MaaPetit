@@ -76,15 +76,12 @@ impl FishingReel {
         heartbeat: Option<f64>,
     ) -> &'static str {
         use petit_task::Pull;
-        match self
-            .0
-            .tension_mut()
-            .sample(now, red, held, pulse, heartbeat)
-        {
+        match self.0.tension_mut().sample(now, red, held, pulse) {
+            // Only the legacy desktop HDR guard requests blind releases.
+            Pull::Hold if !red && heartbeat.is_some_and(|limit| held >= limit) => "heartbeat",
             Pull::Hold => "hold",
             Pull::RedEntry => "entry",
             Pull::RedPulse => "pulse",
-            Pull::Heartbeat => "heartbeat",
         }
     }
 }

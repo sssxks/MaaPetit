@@ -100,7 +100,6 @@ pub enum Pull {
     Hold,
     RedEntry,
     RedPulse,
-    Heartbeat,
 }
 
 #[derive(Default)]
@@ -123,14 +122,7 @@ impl Tension {
     }
 
     /// All times in seconds. Only sample after the hookset and while the reel is active.
-    pub fn sample(
-        &mut self,
-        now: f64,
-        red: bool,
-        held: f64,
-        pulse: f64,
-        heartbeat: Option<f64>,
-    ) -> Pull {
+    pub fn sample(&mut self, now: f64, red: bool, held: f64, pulse: f64) -> Pull {
         let entry = red && !self.active;
         self.active = red;
         if red {
@@ -144,8 +136,6 @@ impl Tension {
             if held >= pulse {
                 return Pull::RedPulse;
             }
-        } else if heartbeat.is_some_and(|limit| held >= limit) {
-            return Pull::Heartbeat;
         }
         Pull::Hold
     }
@@ -264,7 +254,6 @@ impl Reel {
             red,
             since_input as f64 / 1000.,
             PULSE_MS as f64 / 1000.,
-            None,
         ) {
             Pull::Hold => ReelAction::Hold,
             _ => ReelAction::Rest,
@@ -298,14 +287,14 @@ mod tests {
     fn tension_entry_pulses_and_reentry_share_one_event() {
         use super::{Pull::*, Tension};
         let mut line = Tension::default();
-        assert_eq!(line.sample(1., true, 0.08, 0.16, None), RedEntry);
-        assert_eq!(line.sample(1.15, true, 0.10, 0.16, None), Hold);
-        assert_eq!(line.sample(1.21, true, 0.16, 0.16, None), RedPulse);
-        assert_eq!(line.sample(1.29, false, 0.48, 0.16, Some(0.48)), Heartbeat);
-        assert_eq!(line.sample(1.43, true, 0.09, 0.16, None), RedEntry);
+        assert_eq!(line.sample(1., true, 0.08, 0.16), RedEntry);
+        assert_eq!(line.sample(1.15, true, 0.10, 0.16), Hold);
+        assert_eq!(line.sample(1.21, true, 0.16, 0.16), RedPulse);
+        assert_eq!(line.sample(1.29, false, 0.48, 0.16), Hold);
+        assert_eq!(line.sample(1.43, true, 0.09, 0.16), RedEntry);
         assert_eq!(line.events(), 1);
         line.clear();
-        assert_eq!(line.sample(2., true, 0.04, 0.04, None), RedPulse);
+        assert_eq!(line.sample(2., true, 0.04, 0.04), RedPulse);
         assert_eq!(line.events(), 2);
     }
 
