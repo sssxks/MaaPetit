@@ -6,6 +6,45 @@ pub const BITE_SCALES: [f64; 8] = [0.72, 0.8, 0.88, 0.96, 1., 1.08, 1.18, 1.30];
 pub const BITE_CC_THRESHOLD: f64 = 0.78;
 pub const BITE_SQ_THRESHOLD: f64 = 0.70;
 
+/// Desktop reference rectangle (left, top, width, height).
+pub const BITE_SEARCH_ROI: [usize; 4] = [80, 40, 1120, 620];
+
+/// One cast. Recheck the original area on the first local miss and at
+/// least every 200 ms thereafter, timed from capture, even if the float
+/// has since been re-anchored.
+#[derive(Default)]
+pub struct BiteProbe {
+    next_full: f64,
+}
+
+impl BiteProbe {
+    pub fn local(center: [i32; 2]) -> Option<[usize; 4]> {
+        let [x, y] = center.map(|v| v as usize);
+        let [left, top, w, h] = BITE_SEARCH_ROI;
+        if !(left..left + w).contains(&x) || !(top..top + h).contains(&y) {
+            return None;
+        }
+        // The hook is above the float.
+        let x0 = left.max(x.saturating_sub(120));
+        let y0 = top.max(y.saturating_sub(160));
+        Some([
+            x0,
+            y0,
+            (left + w).min(x + 120) - x0,
+            (top + h).min(y + 80) - y0,
+        ])
+    }
+
+    /// Call after a local miss, or on every frame without a usable target.
+    pub fn check_full(&mut self, sampled_at: f64, tried_local: bool) -> bool {
+        if tried_local && sampled_at < self.next_full {
+            return false;
+        }
+        self.next_full = sampled_at + 0.2;
+        true
+    }
+}
+
 /// Either match each half-open full-resolution box or find the best
 /// half-resolution template peaks before refining just those boxes.
 #[derive(Debug, PartialEq)]
@@ -160,6 +199,20 @@ fn dilate(mask: &[bool], width: usize, height: usize) -> Vec<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pond_target_is_optional_and_cannot_hide_a_hook_outside_the_patch() {
+        assert_eq!(BiteProbe::local([80, 40]), Some([80, 40, 120, 80]));
+        assert_eq!(BiteProbe::local([1199, 659]), Some([1079, 499, 121, 161]));
+        assert_eq!(BiteProbe::local([1200, 410]), None);
+        assert_eq!(BiteProbe::local([-1, 170]), None);
+        let mut probe = BiteProbe::default();
+        assert!(probe.check_full(1., true));
+        assert!(!probe.check_full(1.08, true));
+        assert!(probe.check_full(1.20, true));
+        assert!(probe.check_full(1.23, false));
+        assert!(probe.check_full(1.26, false));
+    }
 
     #[test]
     fn small_glints_do_not_expand_into_candidates_and_close_boxes_merge() {
