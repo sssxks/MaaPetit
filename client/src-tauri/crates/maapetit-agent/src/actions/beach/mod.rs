@@ -35,6 +35,7 @@ mod guard;
 mod horizon;
 mod landmarks;
 mod lane;
+mod meal;
 mod motion;
 mod oblique;
 mod options;

@@ -47,6 +47,7 @@ pub(super) enum Key {
     Food,
     Skip,
     Jump,
+    Menu,
 }
 impl Key {
     pub fn name(self) -> &'static str {
@@ -61,6 +62,7 @@ impl Key {
             Self::Food => "food",
             Self::Skip => "skip",
             Self::Jump => "jump",
+            Self::Menu => "menu",
         }
     }
 }
@@ -83,6 +85,7 @@ pub(super) trait Host {
     fn capture(&mut self, cv: &Cv) -> Result<Rc<Self::Image>>;
     fn turn(&mut self, dx: i32, dy: i32) -> Result;
     fn point(&mut self, at: Point, click: bool) -> Result;
+    fn alt_click(&mut self, at: Point) -> Result;
     fn set(&mut self, k: Key, down: bool) -> Result;
     fn tap(&mut self, k: Key, s: f64) -> Result<bool>;
     fn release(&mut self);
@@ -194,6 +197,10 @@ impl<'a> Host for Desktop<'a> {
     }
     fn turn(&mut self, dx: i32, dy: i32) -> Result {
         self.success(self.session.turn(dx, dy))
+    }
+    fn alt_click(&mut self, at: Point) -> Result {
+        let (x, y) = self.view.input(at);
+        self.success(self.session.alt_click(x, y))
     }
     fn point(&mut self, at: Point, click: bool) -> Result {
         let (x, y) = self.view.input(at);

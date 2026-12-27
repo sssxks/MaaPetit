@@ -81,6 +81,10 @@ impl Host for Replay {
         self.events.push(json!(["tap", k.name()]));
         Ok(true)
     }
+    fn alt_click(&mut self, (x, y): Point) -> Result {
+        self.events.push(json!(["alt", x, y]));
+        Ok(())
+    }
     fn release(&mut self) {}
     fn log(&self, _: &str) {}
     fn classify(&mut self, _: &Frame, _: u8) -> Step {

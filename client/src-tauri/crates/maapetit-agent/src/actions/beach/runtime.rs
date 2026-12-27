@@ -55,6 +55,8 @@ pub(super) struct Run<H: Host> {
     pub next_popup: f64,
     pub popup: Option<super::overlay::Cue>,
     pub toast: Option<image::GrayImage>,
+    pub rejected: Option<image::GrayImage>,
+    pub bag: Option<super::meal::Bag>,
     pub next_status: f64,
     pub grace: f64,
     pub recoveries: u32,
@@ -107,6 +109,10 @@ impl<H: Host> Run<H> {
             io,
             dir: opts.dir,
             opts,
+            bag: super::meal::Bag::load(&cv, &images.join("exploration")),
+            rejected: image::open(images.join("exploration/food_ui_blocked.png"))
+                .ok()
+                .map(|v| v.into_luma8()),
             cv,
             detector: std::sync::Arc::new(std::sync::Mutex::new(detector)),
             segmenter,
