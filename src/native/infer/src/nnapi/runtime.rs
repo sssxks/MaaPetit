@@ -76,6 +76,11 @@ pub struct Accelerator {
     output: Vec<f32>,
 }
 
+// SAFETY: NNAPI models and compilations have no thread affinity. Only
+// finished handles leave load(), and no execution survives a synchronous run.
+// Moving the session preserves the backing allocations for borrowed constants.
+unsafe impl Send for Accelerator {}
+
 impl Drop for Accelerator {
     fn drop(&mut self) {
         // SAFETY: uniquely owned handles, including partially built sessions.

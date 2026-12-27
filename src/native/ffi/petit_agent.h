@@ -51,7 +51,8 @@ typedef struct petit_fish petit_fish;
 typedef petit_fish petit_model;
 enum petit_model_kind {
     PETIT_MODEL_FISH = 1, PETIT_MODEL_COAST = 2,
-    PETIT_MODEL_RETICLE = 3, PETIT_MODEL_TEXT_LINE = 4
+    PETIT_MODEL_RETICLE = 3, PETIT_MODEL_TEXT_LINE = 4,
+    PETIT_MODEL_COAST_NNAPI = 5, PETIT_MODEL_COAST_NNAPI_FP16 = 6
 };
 petit_model *maapetit_model_new_v1(const uint8_t *model, uint32_t len, uint32_t kind,
                                    uint32_t threads, int32_t profile);
