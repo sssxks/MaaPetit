@@ -22,6 +22,7 @@ impl Detection {
 }
 
 mod desktop;
+mod frame;
 mod motion;
 mod options;
 mod recording;
