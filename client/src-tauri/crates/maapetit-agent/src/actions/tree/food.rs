@@ -28,11 +28,11 @@ enum State {
     Recovered,
 }
 
-fn gray([b, g, r]: [u8; 3]) -> u8 {
+pub(super) fn gray([b, g, r]: [u8; 3]) -> u8 {
     ((u32::from(b) * 1868 + u32::from(g) * 9617 + u32::from(r) * 4899 + 8192) >> 14) as u8
 }
 
-fn correlation(a: &[u8], b: &[u8]) -> f64 {
+pub(super) fn correlation(a: &[u8], b: &[u8]) -> f64 {
     let (mut x, mut y, mut xx, mut yy, mut xy) = (0., 0., 0., 0., 0.);
     for (&p, &q) in a.iter().zip(b) {
         let (p, q) = (f64::from(p), f64::from(q));
