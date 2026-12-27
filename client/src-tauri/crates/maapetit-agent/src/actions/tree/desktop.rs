@@ -138,6 +138,9 @@ impl<'a> Host for Desktop<'a> {
     fn pitch(&self, u: f64) -> Result {
         self.lock_pitch(u)
     }
+    fn pixels<'f>(&self, f: &'f Self::Frame) -> Option<&'f [u8]> {
+        Some(f.bgr())
+    }
     fn patrol_frame(&self, low: bool) -> Result<Option<Frame<'a>>> {
         self.guarded(low)
     }

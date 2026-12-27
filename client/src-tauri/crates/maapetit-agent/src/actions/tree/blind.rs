@@ -1,4 +1,6 @@
+mod shift;
 use serde_json::Value;
+use shift::Background;
 
 #[derive(Debug)]
 pub(super) struct Layout {
@@ -146,6 +148,8 @@ impl Layout {
             "盲砍：{} 列 × {} 行，每棵挥斧 {} 秒，{plan}。",
             self.columns, self.rows, self.hold
         ));
+        let mut previous: Option<Background> = None;
+        let mut walk_ms = 0;
         for step in self.route() {
             h.check()?;
             match step {
@@ -155,6 +159,7 @@ impl Layout {
                 }
                 Step::Walk(key, ms) => {
                     h.hold(key, seconds(ms))?;
+                    walk_ms = ms;
                     h.wait(0.25)?;
                     if self.pickup_on_move {
                         h.check()?;
@@ -181,7 +186,29 @@ impl Layout {
                         wait: seconds(self.pickup_wait),
                         eat: self.eat,
                     };
-                    chop.execute(h, f, &mut eaten, None)?;
+                    let (column, row) = (done / self.rows + 1, done % self.rows);
+                    let start = h.pixels(&f).and_then(Background::read);
+                    if let (Some(last), Some(current)) = (&previous, &start) {
+                        if row > 0 {
+                            h.log(&format!(
+                                "盲砍测距 列{column} 第{row}→{}棵 回正及移动 {walk_ms}ms 背景 {}",
+                                row + 1,
+                                last.shift(current)
+                            ));
+                        }
+                    }
+                    let end = chop.execute(h, f, &mut eaten, None)?;
+                    previous = end
+                        .as_ref()
+                        .and_then(|f| h.pixels(f))
+                        .and_then(Background::read);
+                    if let (Some(first), Some(last)) = (&start, &previous) {
+                        h.log(&format!(
+                            "盲砍测距 列{column} 第{}棵 面树至本棵结束 背景 {}",
+                            row + 1,
+                            first.shift(last)
+                        ));
+                    }
                     h.check()?;
                     done += 1;
                     h.count(done, "actions");

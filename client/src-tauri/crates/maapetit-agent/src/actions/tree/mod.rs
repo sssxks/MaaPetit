@@ -34,6 +34,9 @@ trait Host {
     fn turn(&self, dx: i32, dy: i32) -> Result;
     fn pitch(&self, u: f64) -> Result;
     fn capture(&self) -> Option<Self::Frame>;
+    fn pixels<'a>(&self, _: &'a Self::Frame) -> Option<&'a [u8]> {
+        None
+    }
     fn patrol_frame(&self, _low: bool) -> Result<Option<Self::Frame>> {
         self.capture().map(Some).ok_or(Stop::MissingFrame)
     }
