@@ -207,7 +207,7 @@ impl<H: Host> Run<H> {
         }
         forced |= self.low_toast(f);
         let p = f.pixels().as_chunks::<3>().0;
-        let zero = self.food.key(p).is_some_and(|k| self.food.hungry(p, k));
+        let zero = self.food.key(p).is_some_and(|k| self.hungry(p, k));
         if !forced && (confirming || self.now() < self.grace || !zero) {
             return Ok(());
         }
@@ -236,7 +236,7 @@ impl<H: Host> Run<H> {
     fn slot(&self, f: &Image<H>) -> Option<(bool, bool)> {
         let p = f.pixels().as_chunks::<3>().0;
         let key = self.food.key(p)?;
-        Some((self.food.hungry(p, key), !self.food.empty(p, key)))
+        Some((self.hungry(p, key), !self.food.empty(p, key)))
     }
     fn restored(&self, f: &Image<H>, forced: bool) -> Result<bool> {
         Ok(self.tool_idle(f)

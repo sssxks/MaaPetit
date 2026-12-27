@@ -15,12 +15,19 @@ use super::{
 };
 use serde_json::{json, Value};
 use std::{env, fs, path::PathBuf, rc::Rc};
-struct Frame(Vec<u8>, bool);
+struct Frame(Vec<u8>, &'static str);
 impl Screen for Frame {
     fn read(&self, roi: Roi) -> claim::Result<Vec<TextHit>> {
-        if self.1 && roi == [64, 326, 450, 128] {
+        if !self.1.is_empty()
+            && roi
+                == if self.1 == "获得了青蟹" {
+                    [64, 326, 450, 128]
+                } else {
+                    [260, 110, 760, 250]
+                }
+        {
             return Ok(vec![TextHit {
-                text: "获得了青蟹".into(),
+                text: self.1.into(),
                 score: 1.,
                 rect: maa_framework::common::Rect {
                     x: 69,
@@ -35,8 +42,12 @@ impl Screen for Frame {
     fn masked_read(&self, _: [usize; 4], _: Roi) -> claim::Result<Vec<TextHit>> {
         Ok(vec![])
     }
-    fn locate(&self, _: &str, _: Roi, _: f64) -> Option<Point> {
-        None
+    fn locate(&self, name: &str, _: Roi, _: f64) -> Option<Point> {
+        (name == "fishing/tool_tab.png"
+            && self.0[(578 * 1280 + 1190) * 3..][..120]
+                .chunks_exact(3)
+                .any(|p| p != [110, 90, 75]))
+        .then_some((1210, 592))
     }
     fn pixels(&self) -> &[u8] {
         &self.0
@@ -54,7 +65,7 @@ impl Host for Replay {
     type Image = Frame;
     fn detections(&self, f: &Frame) -> Option<Vec<Detection>> {
         self.after.as_ref().map(|_| {
-            if f.1 {
+            if !f.1.is_empty() {
                 vec![]
             } else {
                 vec![Detection {
@@ -105,7 +116,7 @@ impl Host for Replay {
         Ok(())
     }
     fn tap(&mut self, k: Key, _: f64) -> Result<bool> {
-        if k == Key::Primary {
+        if matches!(k, Key::Primary | Key::Food) {
             if let Some(f) = &self.after {
                 self.frame = f.clone();
             }
@@ -141,19 +152,37 @@ fn replay_events() {
         .commit();
     let rows: Vec<(String, String, Vec<Value>, u32, u32, u32)> =
         serde_json::from_slice(&fs::read(dir.join("events.json")).unwrap()).unwrap();
-    let read = |s: &str| Rc::new(Frame(fs::read(dir.join(s)).unwrap(), false));
+    let read = |s: &str| Rc::new(Frame(fs::read(dir.join(s)).unwrap(), ""));
     let blank = read("blank.frame");
     let yellow = read("yellow.frame");
     let mut errors = 0;
     for (name, code, events, attempts, frames, catches) in rows {
         let full = matches!(name.as_str(), "success" | "interrupt");
+        let meal = matches!(
+            name.as_str(),
+            "meal" | "dim" | "disabled" | "missing" | "full" | "multi" | "low" | "forced"
+        );
         let io = Replay {
             frame: if full {
                 read("equipped.frame")
+            } else if meal {
+                let text = match name.as_str() {
+                    "multi" => "联机生机值已耗尽",
+                    "low" | "forced" => "没有力气时无法使用工具",
+                    _ => "",
+                };
+                Rc::new(Frame(
+                    fs::read(dir.join(format!("{name}.frame"))).unwrap(),
+                    text,
+                ))
             } else {
                 blank.clone()
             },
-            after: full.then(|| Rc::new(Frame(blank.0.clone(), true))),
+            after: if meal {
+                Some(read("fed.frame"))
+            } else {
+                full.then(|| Rc::new(Frame(blank.0.clone(), "获得了青蟹")))
+            },
             clock: 0.,
             events: vec![],
             cancel: if name == "cancel" { 5 } else { usize::MAX },
@@ -165,7 +194,7 @@ fn replay_events() {
                 220
             },
         };
-        let opts=Options::parse(&json!({"contour_patrol":!full,"max_catches":1,"record_harvest":false,"continuous_patrol":matches!(name.as_str(),"wide"|"ring")})).unwrap();
+        let opts=Options::parse(&json!({"auto_eat":!matches!(name.as_str(),"disabled"|"low"),"contour_patrol":!full,"max_catches":1,"record_harvest":false,"continuous_patrol":matches!(name.as_str(),"wide"|"ring")})).unwrap();
         let mut r = Run::load(
             io,
             opts,
@@ -174,6 +203,7 @@ fn replay_events() {
         )
         .unwrap();
         let result = match name.as_str() {
+            _ if meal => r.status(&r.io.frame.clone(), false, false),
             "success" | "interrupt" => r.execute(),
             "survey" | "wide" => r.survey(1, None).map(drop),
             "guard" | "cancel" => r
@@ -206,6 +236,7 @@ fn replay_events() {
         let actual = match result {
             Ok(()) => "ok",
             Err(Stop::Stopped) => "stopped",
+            Err(Stop::Rescan) => "rescan",
             Err(_) => "fail",
         };
         if events != r.io.events

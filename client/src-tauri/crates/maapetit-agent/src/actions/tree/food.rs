@@ -13,7 +13,7 @@ use std::path::Path;
 
 pub(in crate::actions) struct Food {
     keys: Vec<Glyph>,
-    zero: GrayImage,
+    pub(in crate::actions) zero: GrayImage,
     empty: Vec<GrayImage>,
 }
 

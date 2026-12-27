@@ -270,3 +270,106 @@ fn positive_button_alone_never_authorizes_food_confirmation() {
     assert_eq!(classify("继续食用"), Some(false));
     assert_eq!(classify("继续食用 奇迹般的美味"), Some(true))
 }
+
+use super::super::assist::regions::regions;
+use image::{GrayImage, Luma};
+use imageproc::{
+    contrast::otsu_level,
+    region_labelling::{connected_components, Connectivity},
+};
+
+// Dim digits over grass and water may lack the saturation of the normal gauge.
+// Require a single centered hole to avoid treating a 6, 8 or 9 as exhaustion.
+fn zero_score(cv: &Cv, mask: &GrayImage, template: &GrayImage) -> f64 {
+    let labels = connected_components(mask, Connectivity::Eight, Luma([0]));
+    let mut best = 0f64;
+    for (id, region) in regions(mask).iter().enumerate() {
+        let (x, y) = (region.min_x, region.min_y);
+        let (w, h) = (region.max_x - x + 1, region.max_y - y + 1);
+        if !(45..=165).contains(&region.count)
+            || !(7..=16).contains(&w)
+            || !(11..=21).contains(&h)
+            || (2 * x + w).abs_diff(52) > 18
+            || (2 * y + h).abs_diff(42) > 18
+        {
+            continue;
+        }
+        let neighbors = (y..y + h)
+            .map(|j| {
+                (x.saturating_sub(7)..x)
+                    .chain(x + w..(x + w + 7).min(48))
+                    .filter(|&i| mask[(i, j)][0] > 0)
+                    .count()
+            })
+            .sum::<usize>();
+        if neighbors > 8 {
+            continue;
+        }
+        let glyph = GrayImage::from_fn(w, h, |i, j| {
+            Luma([255 * u8::from(labels[(x + i, y + j)][0] as usize == id + 1)])
+        });
+        let mut filled = 0;
+        for j in h / 3..2 * h / 3 {
+            for i in w / 3..2 * w / 3 {
+                filled += u32::from(glyph[(i, j)][0] != 0);
+            }
+        }
+        if filled * 100 > 35 * (2 * w / 3 - w / 3) * (2 * h / 3 - h / 3) {
+            continue;
+        }
+        let inverse = GrayImage::from_fn(w + 2, h + 2, |i, j| {
+            Luma([if i == 0 || j == 0 || i > w || j > h {
+                255
+            } else {
+                255 - glyph[(i - 1, j - 1)][0]
+            }])
+        });
+        let holes = regions(&inverse);
+        let [_, hole] = holes.as_slice() else {
+            continue;
+        };
+        let height = hole.max_y - hole.min_y + 1;
+        if height * 100 < h * 42 || (2 * hole.min_y - 2 + height).abs_diff(h) * 100 > 28 * h {
+            continue;
+        }
+        let tw = template.width() as usize;
+        let resized = cv.resize(
+            &glyph,
+            w as usize,
+            1,
+            (tw, template.height() as usize),
+            LINEAR,
+        );
+        best = best.max(cv.best(&resized, tw, template, tw, 1).0);
+    }
+    best
+}
+impl<H: Host> Run<H> {
+    pub fn hungry(&self, p: &[[u8; 3]], key: (usize, usize)) -> bool {
+        if self.food.hungry(p, key) {
+            return true;
+        }
+        let (x, y) = key;
+        let mut red_green = GrayImage::new(48, 39);
+        let mut n = 0;
+        let mut chroma = GrayImage::from_fn(48, 39, |i, j| {
+            let rgb = p[(y - 51 + j as usize) * 1280 + x - 87 + i as usize];
+            let [h, s, v] = petit_hud::bgr_to_hsv(rgb);
+            if !(2..=19).contains(&h) || s < 88 || v < 85 {
+                return Luma([0]);
+            }
+            n += 1;
+            red_green[(i, j)] = Luma([255 * u8::from(rgb[2].saturating_sub(rgb[1]) >= 64)]);
+            Luma([rgb[2].saturating_sub(rgb[0])])
+        });
+        if n < 45 {
+            return false;
+        }
+        let cutoff = otsu_level(&chroma).max(48);
+        for v in chroma.as_mut() {
+            *v = 255 * u8::from(*v > cutoff);
+        }
+        let score = zero_score(&self.cv, &chroma, &self.food.zero);
+        score >= 0.76 || score < 0.68 && zero_score(&self.cv, &red_green, &self.food.zero) >= 0.76
+    }
+}
