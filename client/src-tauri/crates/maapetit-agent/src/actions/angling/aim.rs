@@ -1,9 +1,11 @@
 //! Keep the cast tied to the confirmed fish as the camera changes on press.
+mod calibration;
 mod feedback;
 mod sensitivity;
 mod track;
 
 use super::{vision::AimView, Area};
+use crate::actions::viewport::View;
 use feedback::{Feedback, Input, Response, Sample};
 use petit_game::{
     AimCamera, CenterNudge, CenterTarget, Centering, Correction, FlickObservation, ProbeFrame,
@@ -49,6 +51,18 @@ impl Aim {
         }
     }
 
+    pub fn for_display(flick: bool, area: Area, view: View) -> Self {
+        let mut aim = Self::new(flick);
+        let [_, _, w, h] = view.0;
+        aim.gains = Sensitivity::for_scale(view.vertical());
+        if flick {
+            if let Some(cache) = calibration::Calibration::open(&crate::data_dir(), area, [w, h]) {
+                aim.adaptation = Adaptation::load(cache);
+            }
+        }
+        aim
+    }
+
     pub fn lock(&mut self, [x, y]: [f32; 2], gold: bool) {
         self.camera.reset();
         self.target
@@ -88,7 +102,11 @@ impl Aim {
     }
 
     pub fn finish(&mut self, success: bool) {
-        self.gains.finish(&mut self.adaptation, success);
+        // A reversal invalidates the whole trial, including earlier moves
+        // whose displacement could already contain the start of that turn.
+        if !self.target.swim.turned {
+            self.gains.finish(&mut self.adaptation, success);
+        }
     }
 
     pub fn capture(&mut self, now: f64, area: Area, held: Option<&[u8]>) -> AimView {
@@ -562,6 +580,21 @@ mod tests {
                 expected
             );
             assert_eq!(sensitivity.control.gains[1], 3.2);
+        }
+    }
+
+    #[test]
+    fn tall_displays_account_for_vertical_scale_in_both_command_and_feedback() {
+        use ReticleState::Miss;
+        for flick in [false, true] {
+            let mut aim = Aim::for_display(flick, Area::Bridge, View([0, 0, 1920, 1200]));
+            aim.lock([0.5, 0.5], false);
+            assert!((aim.gains.control.gains[1] - 3.2 / 0.9).abs() < 1e-12);
+            aim.pressed(1000);
+            assert!(matches!(sight(&mut aim,1300,0,130,Miss), Step::Adjust([_,dy]) if dy!=0));
+            let motion = &aim.previous.unwrap().motion;
+            assert!((motion.vertical_scale - 0.9).abs() < 1e-12);
+            assert!((motion.expected[1] - motion.sent[1] as f64 * 0.9 / 3.2).abs() < 1e-10);
         }
     }
 

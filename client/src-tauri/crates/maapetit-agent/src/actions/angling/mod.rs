@@ -126,7 +126,7 @@ fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, Str
         .map(|plan| plan.start(node))
         .transpose()?
         .unwrap_or(footprints::Breaks::Disabled);
-    let mut aim = aim::Aim::new(options.direct_first_move);
+    let mut aim = aim::Aim::for_display(options.direct_first_move, area, hud.display.view);
     let mut run = if options.patrol_only {
         Run::survey(0, 720).ok_or(INVALID)?
     } else if matches!(area, Area::Bridge) {
@@ -196,9 +196,13 @@ fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, Str
                         }
                         walker = walk::Walker::default();
                         verifying = None;
-                        aim = aim::Aim::new(options.direct_first_move);
                         models.relocated();
                         hud = Hud::open(session, options.patrol_only)?;
+                        aim = aim::Aim::for_display(
+                            options.direct_first_move,
+                            area,
+                            hud.display.view,
+                        );
                         pitch(session, progress.deadline())?;
                         continue;
                     }
@@ -489,7 +493,9 @@ fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, Str
                         if matches!(area, Area::Coast) {
                             models.hit(start.elapsed().as_secs_f64(), aim.gold());
                         }
-                        aim.finish(true);
+                        if !session.stopping() {
+                            aim.finish(true);
+                        }
                         since_release = Instant::now();
                         if let (Some(monitor), Some(released)) = (&mut monitor, release_time) {
                             monitor.arm(released);

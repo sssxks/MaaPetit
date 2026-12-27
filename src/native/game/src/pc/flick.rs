@@ -82,7 +82,8 @@ impl FlickSample {
 
 /// Sufficient statistics for weighted D/u on [1,z]. Only X stores the
 /// second response moment, which also sets the scale of its ridge.
-#[derive(Clone, Copy, Default, Debug, PartialEq)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FlickAxis {
     pub weight: f64,
     pub weight_sq: f64,

@@ -1,6 +1,6 @@
 //! Keep the cross-cast fit frozen for the duration of a single cast.
 //! Within a cast, independent corrections can still calibrate each axis.
-use super::feedback::Input;
+use super::{calibration::Calibration, feedback::Input};
 use petit_game::{
     Correction,
     FlickDirection::{X, Y},
@@ -11,16 +11,32 @@ use petit_game::{
 #[derive(Default)]
 pub(super) struct Adaptation {
     model: FlickModel,
+    cache: Option<Calibration>,
     overruns: u8,
 }
 
 impl Adaptation {
+    pub fn load(cache: Calibration) -> Self {
+        Self {
+            model: cache.load().unwrap_or_default(),
+            cache: Some(cache),
+            ..Default::default()
+        }
+    }
+
     pub fn start(&mut self, flick: bool) -> Option<FlickTrial> {
         flick.then(|| self.model.snapshot())
     }
 
     pub fn finish(&mut self, trial: &FlickTrial, success: bool) {
-        self.model.commit(trial, success);
+        let reports = self.model.commit(trial, success);
+        if success && reports.iter().flatten().any(|r| r.updated) {
+            if let Some(cache) = &self.cache {
+                if let Err(error) = cache.save(&self.model) {
+                    eprintln!("甩狙倍率缓存写入失败，本次任务继续使用内存校准。{error}");
+                }
+            }
+        }
     }
 
     pub fn allow_direct(&mut self) -> bool {
@@ -51,6 +67,7 @@ pub(super) struct Sensitivity {
     pub control: ReticleControl,
     samples: ReticleCalibration,
     trial: Option<FlickTrial>,
+    vertical: f64,
     z: f64,
 }
 
@@ -66,12 +83,22 @@ impl Default for Sensitivity {
             },
             samples: ReticleCalibration::default(),
             trial: None,
+            vertical: 1.,
             z: 0.,
         }
     }
 }
 
 impl Sensitivity {
+    pub fn for_scale(vertical: f64) -> Self {
+        let mut gains = Self {
+            vertical,
+            ..Default::default()
+        };
+        gains.control.gains[1] /= vertical;
+        gains
+    }
+
     pub fn start(&mut self, trial: Option<FlickTrial>) {
         self.samples = ReticleCalibration::default();
         self.z = 0.;
@@ -81,11 +108,15 @@ impl Sensitivity {
         if let Some(trial) = &self.trial {
             control.flick = true;
             control.calibrated = trial.frozen.iter().any(|axis| axis.weight > 0.);
-            control.gains = [X, Y].map(|axis| trial.gain(axis, self.z));
+            control.gains = [trial.gain(X, self.z), trial.gain(Y, self.z) / self.vertical];
             control.confidence = [X, Y].map(|axis| trial.confidence(axis, self.z));
         } else {
-            for gain in &mut control.gains {
-                *gain = (*gain * 10000.).round_ties_even().clamp(5000., 100000.) / 10000.;
+            for (gain, scale) in control.gains.iter_mut().zip([1., self.vertical]) {
+                *gain = (*gain * scale * 10000.)
+                    .round_ties_even()
+                    .clamp(5000., 100000.)
+                    / 10000.
+                    / scale;
             }
         }
     }
@@ -127,7 +158,7 @@ impl Sensitivity {
 
     fn perspective(&self, from: f64, to: f64, dy: i32) -> f64 {
         self.trial.as_ref().map_or(0., |trial| {
-            trial.perspective(from, to, i64::from(dy), 1., 1280., self.z)
+            trial.perspective(from, to, i64::from(dy), self.vertical, 1280., self.z)
         })
     }
 
@@ -162,10 +193,10 @@ impl Sensitivity {
             direct,
             probing,
         } = move_by;
-        let base = self
-            .trial
-            .as_ref()
-            .map_or(self.control.gains, |t| [X, Y].map(|a| t.gain(a, self.z)));
+        let base = self.trial.as_ref().map_or(
+            [self.control.gains[0], self.control.gains[1] * self.vertical],
+            |t| [X, Y].map(|a| t.gain(a, self.z)),
+        );
         let speed = if swim.samples >= 2 {
             swim.velocity.into()
         } else {
@@ -179,8 +210,11 @@ impl Sensitivity {
                 sent: sent.map(i64::from),
                 aim_y: aim[1],
                 frame_h: 720.,
-                vertical_scale: 1.,
-                expected: std::array::from_fn(|i| f64::from(sent[i]) / base[i]),
+                vertical_scale: self.vertical,
+                expected: [
+                    f64::from(sent[0]) / base[0],
+                    f64::from(sent[1]) * self.vertical / base[1],
+                ],
                 direct,
                 probing,
                 retry: false,
