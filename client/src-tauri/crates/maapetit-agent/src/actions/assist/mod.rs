@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use super::{color_template as template, input, journal::Journal, key, message};
 pub(super) use dialogue::{Detector as DialogueDetector, LandingDialogue, State as DialogueState};
 pub(super) use food::{clear as clear_hud, exhaustion, incoming_call};
-pub(super) use sprint::running;
+pub(super) use sprint::{glow, running};
 
 pub(super) fn left_pressed() -> bool {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};

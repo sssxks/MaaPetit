@@ -42,6 +42,9 @@ fn center(f: &impl Screen) -> Result<String> {
 }
 impl<H: Host> Run<H> {
     pub fn tab(&self, f: &Image<H>) -> bool {
+        if let Some(tackle) = &self.tackle {
+            return tackle.tab(f.pixels());
+        }
         f.locate("fishing/tool_tab.png", [1160, 535, 110, 95], 0.75)
             .is_some()
             || f.locate("fishing/tool_tab.png", [1160, 535, 110, 125], 0.75)

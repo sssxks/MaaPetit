@@ -42,6 +42,7 @@ pub(super) struct Run<H: Host> {
     pub dialogue: DialogueDetector,
     pub food: FoodVision,
     pub tools: Tools,
+    pub tackle: Option<assist::fishing::Tackle>,
     pub icon: Option<Prompt>,
     pub count: Counters,
     pub results: Results,
@@ -112,6 +113,7 @@ impl<H: Host> Run<H> {
             dialogue,
             food,
             tools,
+            tackle: assist::fishing::Tackle::load(super::super::viewport::REFERENCE),
             icon,
             terrain: Terrain::default(),
             sand: Default::default(),
@@ -232,7 +234,7 @@ impl<H: Host> Run<H> {
                 .sprint_frame
                 .as_ref()
                 .is_some_and(|old| Rc::ptr_eq(f, old))
-            && assist::running(f.pixels()) == Some(true)
+            && assist::glow(f.pixels(), self.io.scale())
         {
             self.tap(Key::Sprint, 0.03)?;
             self.sprint_at = now;

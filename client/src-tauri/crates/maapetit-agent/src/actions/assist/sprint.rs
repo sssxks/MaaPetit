@@ -56,13 +56,16 @@ impl Gold {
     }
 }
 
-fn glow(frame: &[u8]) -> bool {
+pub(in crate::actions) fn glow(frame: &[u8], vertical_scale: f64) -> bool {
+    let row =
+        |offset: f64| (720. - offset * vertical_scale.clamp(0.5, 1.5)).round_ties_even() as usize;
+    let (top, bottom) = (row(65.), row(25.));
     let (mut inner, mut outer) = (Gold::default(), Gold::default());
     let (mut sums, mut squares) = ([0.; 2], [0.; 2]);
-    for y in 643..707 {
+    for y in top - 12..(bottom + 12).min(720) {
         for x in 1193..1260 {
             let [h, s, v] = color(frame, x, y);
-            let stats = if (1205..1248).contains(&x) && (655..695).contains(&y) {
+            let stats = if (1205..1248).contains(&x) && (top..bottom).contains(&y) {
                 for (k, value) in [s, v].into_iter().enumerate() {
                     let z = f64::from(value);
                     sums[k] += z;
@@ -100,7 +103,7 @@ pub(super) fn walking(frame: &[u8]) -> bool {
 }
 
 pub(in crate::actions) fn running(frame: &[u8]) -> Option<bool> {
-    (frame.len() == 1280 * 720 * 3 && has_runner(frame)).then(|| glow(frame))
+    (frame.len() == 1280 * 720 * 3 && has_runner(frame)).then(|| glow(frame, 1.))
 }
 
 #[cfg(test)]
