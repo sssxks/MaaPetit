@@ -126,11 +126,30 @@ impl<const C: usize> Surface<C> {
         })
     }
 
+    pub fn peak(&self, icon: &Pattern<C>) -> Option<Peak> {
+        self.peak_in(icon, self.height)
+    }
+
+    // Flat crops have CC=0. Keep the distance at the first position for
+    // diagnostics, just like minMaxLoc over a constant score map.
+    pub fn scores(&self, icon: &Pattern<C>, rows: usize) -> (f64, f64) {
+        if let Some(p) = self.peak_in(icon, rows) {
+            return (p.cc, p.similarity);
+        }
+        if self.width < icon.width || rows.min(self.height) < icon.height {
+            return (0., 0.);
+        }
+        let sum = self.rect(0, icon.width, icon.height * (self.width + 1));
+        let dot = products(icon, &self.pixels, self.width * C, 1, Kernel::Scalar)[0];
+        (0., similarity(sum, icon.sums[3], dot))
+    }
+
     // Centering an n-pixel window gives n*sum(a*b)-sum(a)*sum(b)
     // per channel. Compare squared coefficients, then normalize only the
     // winning positive peaks. The scan is row major to preserve ties.
-    pub fn peak(&self, icon: &Pattern<C>) -> Option<Peak> {
-        if self.width < icon.width || self.height < icon.height {
+    fn peak_in(&self, icon: &Pattern<C>, rows: usize) -> Option<Peak> {
+        let rows = rows.min(self.height);
+        if self.width < icon.width || rows < icon.height {
             return None;
         }
         let kernel = simd();
@@ -143,7 +162,7 @@ impl<const C: usize> Surface<C> {
         let mut best = None;
         let mut ratio = 0.;
         let cols = self.width - w + 1;
-        for y in 0..=self.height - h {
+        for y in 0..=rows - h {
             for left in (0..cols).step_by(LANES) {
                 let x = left.min(cols.saturating_sub(LANES));
                 let batch = cols.min(LANES);
@@ -160,7 +179,7 @@ impl<const C: usize> Surface<C> {
                 let products = products(icon, src, self.width * C, batch, kernel);
                 for (offset, &product) in products[..batch].iter().enumerate() {
                     let sums = self.rect(i + offset, w, dy);
-                    let [b, g, r, sq] = sums.map(i64::from);
+                    let [b, g, r, _] = sums.map(i64::from);
                     let cov =
                         (i64::from(product) * i64::from(n) - b * tx[0] - g * tx[1] - r * tx[2])
                             as f64;
@@ -170,14 +189,11 @@ impl<const C: usize> Surface<C> {
                     let var = energy(sums, n);
                     if var > 0. && cov * cov / var > ratio {
                         ratio = cov * cov / var;
-                        let product = i64::from(product) + 128 * (b + g + r);
-                        let err = sq + i64::from(icon.sums[3]) - 2 * product;
-                        let norm = (sq as f64 * f64::from(icon.sums[3])).sqrt();
                         best = Some(Peak {
                             x: x + offset,
                             y,
                             cc: (ratio / icon.energy).sqrt(),
-                            similarity: (1. - err as f64 / norm).max(0.),
+                            similarity: similarity(sums, icon.sums[3], product),
                         });
                     }
                 }
@@ -185,6 +201,14 @@ impl<const C: usize> Surface<C> {
         }
         best
     }
+}
+
+fn similarity(sums: Moments, power: u32, dot: i32) -> f64 {
+    let [b, g, r, sq] = sums.map(i64::from);
+    let product = i64::from(dot) + 128 * (b + g + r);
+    let err = sq + i64::from(power) - 2 * product;
+    let norm = (sq as f64 * f64::from(power)).sqrt();
+    (1. - err as f64 / norm).max(0.)
 }
 
 const LANES: usize = 8;

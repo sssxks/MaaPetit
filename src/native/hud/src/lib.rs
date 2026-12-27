@@ -21,6 +21,7 @@ mod reticle;
 mod shore;
 mod targets;
 mod tensor;
+mod tools;
 mod viewport;
 
 pub use aim::{Center, ROD_BUTTON, aim_offset, aligned, aligned_boxes, drag, drag_offset};
@@ -65,4 +66,10 @@ pub use shore::{
 };
 pub use targets::{OutOfReach, near_sea, reachable as reachable_fish, water_target};
 pub use tensor::{bobber as bobber_tensor, fish as fish_tensor};
+pub use tools::{
+    ASSIST_DIM_ROD_BITE_CC_THRESHOLD, ASSIST_DIM_ROD_BITE_SQ_THRESHOLD, DIM_ROD_CC_THRESHOLD,
+    DIM_ROD_MIN_BRIGHTNESS, ROD_ACTION_ACTIVE_ROI, ROD_ACTION_CC_THRESHOLD, ROD_ACTION_ROI,
+    ROD_ACTION_SCALES, RodGlyphs, TOOL_TAB_BOTTOM, TOOL_TAB_CC_THRESHOLD, TOOL_TAB_ROI,
+    TOOL_TAB_SQ_THRESHOLD, ToolTab,
+};
 pub use viewport::desktop_view;
