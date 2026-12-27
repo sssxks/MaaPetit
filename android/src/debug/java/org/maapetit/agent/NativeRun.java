@@ -9,6 +9,7 @@ import org.json.JSONObject;
 /** One exclusive owner of the Rust task. Buffers live only through each JNA call. */
 final class NativeRun implements AutoCloseable {
     enum Request { SCAN, AIM, BITE, REEL, EVIDENCE, DONE }
+    enum Action { NONE, EAT, RETRACT, OPEN_TOOLS, SELECT_ROD, CONFIRM_CATCH }
     enum Input { DELAY, SWIPE, AIM, ADJUST, RELEASE, HOLD, REST, STOP, MOVE, PAN;
 
         boolean moving() { return this == MOVE || this == PAN; }
@@ -23,7 +24,7 @@ final class NativeRun implements AutoCloseable {
         void maapetit_run_interrupt_v1(Pointer p);
         void maapetit_run_free_v1(Pointer p);
         int maapetit_run_request_v1(Pointer p);
-        int maapetit_run_frame_v1(Pointer p, long now, int flags, int held, long since,
+        int maapetit_run_frame_v2(Pointer p, long now, int flags, int held, long since,
                 int[] image, int bytes, byte[] mask, int len, float[] fish, int count, int[] out);
         int maapetit_run_aim_v1(Pointer p, long now, long since, long age, int flags, double rx,
                 double ry, double[] centers, int count, int[] out);
@@ -36,7 +37,7 @@ final class NativeRun implements AutoCloseable {
         int maapetit_run_result_v1(Pointer p, byte[] output, int capacity);
     }
     private static final Agent API = Native.load("petit_agent", Agent.class);
-    private final int[] out = new int[8];
+    private final int[] out = new int[10];
     private final int[] sample = new int[8];
     private Pointer handle;
 
@@ -84,12 +85,13 @@ final class NativeRun implements AutoCloseable {
             centers[2*i+1] = (float)fish.cy();
         }
         long now = game.now();
-        int status = API.maapetit_run_frame_v1(handle, now, flags, game.held() ? 1 : 0, now-game.changedAt(),
+        int status = API.maapetit_run_frame_v2(handle, now, flags, game.held() ? 1 : 0, now-game.changedAt(),
                 image, image == null ? 0 : image.length*4, mask, mask == null ? 0 : mask.length, centers, count, out);
         return input(status);
     }
 
     Input aim(CastSession game, long age, int flags, CoastalModels.Detection scene) {
+        out[8] = out[9] = 0;
         var ring = scene.reticle();
         long now = game.now();
         return input(API.maapetit_run_aim_v1(handle, now, now - game.changedAt(), age, flags,
@@ -121,6 +123,7 @@ final class NativeRun implements AutoCloseable {
     }
 
     Input evidence(long now, String name) {
+        out[8] = out[9] = 0;
         byte[] fish = name == null ? null : name.getBytes(StandardCharsets.UTF_8);
         return input(API.maapetit_run_landed_v1(handle, now, fish, fish == null ? 0 : fish.length, out));
     }
@@ -131,6 +134,8 @@ final class NativeRun implements AutoCloseable {
     }
 
     boolean tracking() { return out[0] == Input.MOVE.ordinal() && out[7] == 1; }
+    Action action() { return Action.values()[out[8]]; }
+    boolean lostShadow() { return out[9] != 0; }
 
     String motion(Input input) {
         if (input == Input.ADJUST && out[2] != 0) return " dragTo=" + out[2] + "," + out[3];
@@ -140,12 +145,12 @@ final class NativeRun implements AutoCloseable {
                 : "";
     }
 
-    void dispatch(Input input, CastSession game, CoastalCore core, CoastalModels.Detection scene) {
+    void dispatch(Input input, CastSession game, CoastalModels.Detection scene) {
         switch (input) {
             case PAN -> game.pan(out[2], out[3], out[4], out[5], out[6]);
             case MOVE -> game.move(out[2], out[3], out[4], out[5], out[6]);
             case SWIPE -> game.swipe(out[2], out[3], out[4], out[5], out[6], out[7]);
-            case AIM -> { game.beforeCast(core); game.hold(); }
+            case AIM -> game.hold();
             case ADJUST -> {
                 if (out[2] != 0) game.dragTo(out[2], out[3]);
                 else game.adjust(scene);

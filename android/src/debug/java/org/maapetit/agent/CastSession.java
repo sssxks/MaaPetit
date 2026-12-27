@@ -35,7 +35,6 @@ abstract class CastSession implements AutoCloseable {
     void pan(int stickX, int stickY, int panX, int panY, int leaseMs) {
         throw new UnsupportedOperationException("No camera input");
     }
-    void beforeCast(CoastalCore core) {}
     abstract void emit(long down, int action, int x, int y);
 
     boolean held() { return held; }

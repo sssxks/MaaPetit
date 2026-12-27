@@ -34,13 +34,11 @@ final class TouchGame extends CastSession {
             throw new LostFocus();
     }
 
-    @Override void beforeCast(CoastalCore core) {
+    int freshGear(CoastalCore core) {
         // A cold model invocation can outlive the frame that authorized aiming.
         discardMirror();
         read(core);
-        if ((core.hud() & CoastalCore.READY) == 0) {
-            throw new IllegalStateException("抛竿前鱼竿状态已变化");
-        }
+        return core.gearHud(false);
     }
 
     record Capture(long start, long checked, long acquired, long scaled, long readable, long delivered) {}

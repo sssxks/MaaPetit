@@ -13,7 +13,7 @@ final class CoastalCore {
         void maapetit_rod_button_v1(int[] point);
         int maapetit_coastal_rgba_v1(Pointer plane, int length, int[] bgra, int capacity);
         int maapetit_coastal_observe_v2(int[] bgra, int length);
-        int maapetit_coastal_scan_hud_v1(int[] bgra, int length);
+        int maapetit_coastal_gear_hud_v1(int[] bgra, int length, int scan);
         int maapetit_coastal_view_v1(int[] bgra, int length, IntBuffer view, int capacity);
         int maapetit_coastal_aligned_v2(double rx, double ry, double[] fish, int count);
         int maapetit_coastal_drag_v1(int[] point, double rx, double ry, double[] fish, int count);
@@ -49,8 +49,8 @@ final class CoastalCore {
                 size, pixels, size) == 0;
     }
 
-    int scanHud() {
-        return checked(AGENT.maapetit_coastal_scan_hud_v1(pixels, pixels.length * 4));
+    int gearHud(boolean scan) {
+        return checked(AGENT.maapetit_coastal_gear_hud_v1(pixels, pixels.length * 4, scan ? 1 : 0));
     }
 
     int hud() {

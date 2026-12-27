@@ -405,7 +405,7 @@ public final class CoastalRun extends Instrumentation {
                 if (trace != null) trace.landing(samples, name, sheet);
                 sheet.reset();
                 report((game.now()-start) + "ms EVIDENCE " + name);
-                task.dispatch(task.evidence(game.now(), name), game, core, null);
+                task.dispatch(task.evidence(game.now(), name), game, null);
                 continue;
             }
             boolean moving = previous != null && previous.moving();
@@ -418,7 +418,7 @@ public final class CoastalRun extends Instrumentation {
             long hudDone = 0;
             long joined = 0;
             if (scan != null) {
-                flags = scan.core().scanHud();
+                flags = scan.core().gearHud(true);
                 if (stages != null) hudDone = SystemClock.elapsedRealtimeNanos();
                 // Landing dialogue and gear cues need no scene inference.
                 if ((flags & CoastalCore.READY) != 0) {
@@ -462,12 +462,18 @@ public final class CoastalRun extends Instrumentation {
                                 + " detectUs=" + cost + " " + water.json());
                     }
                 } else {
-                    flags = core.hud();
+                    flags = request == NativeRun.Request.AIM && !game.held() && game instanceof TouchGame
+                            ? core.gearHud(false) : core.hud();
                 }
                 if (timings) hudDone = SystemClock.elapsedRealtimeNanos();
                 // Only a held rod can have a reticle. Keep both fresh fish and
                 // gear checks before injecting the initial press.
-                scene = request == NativeRun.Request.AIM ? models.detect(core, game.held()) : null;
+                scene = request == NativeRun.Request.AIM && (game.held() || (flags & CoastalCore.READY) != 0)
+                        ? models.detect(core, game.held()) : null;
+                // Revalidate after inference while the task is still idle. A
+                // transient overlay must not commit a press or abort the run.
+                if (scene != null && !scene.fish().isEmpty() && !game.held() && game instanceof TouchGame live)
+                    flags = live.freshGear(core);
             }
             if (scene != null && !scene.fish().isEmpty()) flags |= CoastalCore.FISH;
             if (scene != null && CoastalCore.aligned(scene)) flags |= CoastalCore.HIT;
@@ -539,7 +545,7 @@ public final class CoastalRun extends Instrumentation {
             android.os.Trace.beginSection("MaaPetit.dispatch");
             try {
                 long dispatch = decision != 0 ? SystemClock.elapsedRealtimeNanos() : 0;
-                task.dispatch(input, game, core, scene);
+                task.dispatch(input, game, scene);
                 if (scan != null && stages != null) {
                     stages.record(scan, observation, task.tracking(), begin, hudDone, joined, decision,
                             dispatch, SystemClock.elapsedRealtimeNanos());
