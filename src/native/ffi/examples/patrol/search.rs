@@ -26,6 +26,14 @@ impl Corrections {
     }
 }
 
+/// A trial assignment applies to the next release only. A terminal
+/// snapshot can contain the last assignment again and is not a new trial.
+#[derive(Deserialize)]
+struct Depth {
+    raised: bool,
+    later: u32,
+}
+
 #[derive(Default, Deserialize, Serialize)]
 struct Snapshot {
     frames: u64,
@@ -34,6 +42,8 @@ struct Snapshot {
     tail: Corrections,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     patrol: Option<BTreeMap<String, u64>>,
+    #[serde(skip_serializing)]
+    depth: Option<Depth>,
     #[serde(flatten)]
     stages: BTreeMap<String, u64>,
 }
@@ -78,6 +88,31 @@ impl Scans {
         Ok(())
     }
 
+    fn depth(&self, casts: &[Cast]) -> Option<Value> {
+        let trials: Vec<_> = self
+            .readings
+            .iter()
+            .filter_map(|(index, s)| Some((casts.get(*index)?, s.depth.as_ref()?)))
+            .collect();
+        if trials.is_empty() {
+            return None;
+        }
+        let group = |raised| {
+            let mut chosen = Vec::new();
+            let mut adjusted = 0;
+            for &(cast, trial) in &trials {
+                if trial.raised == raised {
+                    chosen.push(cast);
+                    adjusted += usize::from(trial.later > 0);
+                }
+            }
+            let mut profile = outcomes(&chosen);
+            profile["adjusted_again"] = json!(adjusted);
+            profile
+        };
+        Some(json!({"control":group(false),"raised":group(true)}))
+    }
+
     pub fn profile(&self, casts: &[Cast]) -> Option<Value> {
         let (through, total) = self.readings.last()?;
         let elapsed = total.stages.values().sum::<u64>();
@@ -112,6 +147,7 @@ impl Scans {
             "edge": outcomes(&edge),
             "tail": outcomes(&tail),
             "unchanged": outcomes(&unchanged),
+            "depth": self.depth(casts),
             "unclassified": casts.len() - edge.len() - tail.len() - unchanged.len(),
         }))
     }

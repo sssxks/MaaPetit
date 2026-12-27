@@ -346,6 +346,26 @@ coastal=releaseMs=32500 aimMs=490 {"fish":[{"cx":500,"cy":300}],"reticle":{"cx":
     }
 
     #[test]
+    fn a_trial_includes_its_missed_wait_once_and_skips_unassigned_casts() {
+        let trial = r#"coastal=search={"frames":1,"with_shadows":0,"walk_ms":100,"edge":{"casts":0,"extra_ms":0,"paired":0,"from_px":0,"to_px":0},"tail":{"casts":0,"extra_ms":0,"paired":0,"from_px":0,"to_px":0},"depth":{"raised":true,"x":3,"y":-14,"prior":false,"later":1}}"#;
+        let log = format!(
+            r#"coastal=releaseMs=1000 aimMs=400 {{"fish":[]}}
+coastal=firstDipMs=1200 waitMs=3200 hooked=true
+{trial}
+coastal=releaseMs=5200 aimMs=550 {{"fish":[]}}
+coastal=firstDipMs=-1 waitMs=26123 hooked=false
+{trial}"#
+        );
+        let p = profile(&parse(&log).unwrap());
+        let d = &p["search"]["depth"];
+        assert_eq!(d["control"]["releases"], 0);
+        assert_eq!(d["raised"]["releases"], 1);
+        assert_eq!(d["raised"]["adjusted_again"], 1);
+        assert_eq!(d["raised"]["press_to_wait_end_ms"]["sum"], 26673);
+        assert_eq!(d["raised"]["press_to_dip_ms"]["n"], 0);
+    }
+
+    #[test]
     fn a_dropped_search_snapshot_does_not_shift_an_adjustment_onto_another_cast() {
         let log = r#"coastal=search={"frames":2,"with_shadows":1,"walk_ms":50,"track_ms":50,"edge":{"casts":1,"extra_ms":100,"paired":1,"from_px":38,"to_px":4},"tail":{"casts":0,"extra_ms":0,"paired":0,"from_px":0,"to_px":0}}
 coastal=releaseMs=1000 aimMs=600 {"fish":[]}
