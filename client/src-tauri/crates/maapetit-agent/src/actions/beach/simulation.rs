@@ -15,9 +15,21 @@ use super::{
 };
 use serde_json::{json, Value};
 use std::{env, fs, path::PathBuf, rc::Rc};
-struct Frame(Vec<u8>);
+struct Frame(Vec<u8>, bool);
 impl Screen for Frame {
-    fn read(&self, _: Roi) -> claim::Result<Vec<TextHit>> {
+    fn read(&self, roi: Roi) -> claim::Result<Vec<TextHit>> {
+        if self.1 && roi == [64, 326, 450, 128] {
+            return Ok(vec![TextHit {
+                text: "获得了青蟹".into(),
+                score: 1.,
+                rect: maa_framework::common::Rect {
+                    x: 69,
+                    y: 400,
+                    width: 155,
+                    height: 24,
+                },
+            }]);
+        }
         Ok(vec![])
     }
     fn masked_read(&self, _: [usize; 4], _: Roi) -> claim::Result<Vec<TextHit>> {
@@ -32,6 +44,7 @@ impl Screen for Frame {
 }
 struct Replay {
     frame: Rc<Frame>,
+    after: Option<Rc<Frame>>,
     clock: f64,
     events: Vec<Value>,
     cancel: usize,
@@ -39,6 +52,20 @@ struct Replay {
 }
 impl Host for Replay {
     type Image = Frame;
+    fn detections(&self, f: &Frame) -> Option<Vec<Detection>> {
+        self.after.as_ref().map(|_| {
+            if f.1 {
+                vec![]
+            } else {
+                vec![Detection {
+                    id: 0,
+                    rect: [615., 400., 665., 440.],
+                    score: 0.93,
+                    warning: None,
+                }]
+            }
+        })
+    }
     fn check(&self) -> Result {
         if self.events.len() >= self.cancel {
             Err(Stop::Stopped)
@@ -78,6 +105,11 @@ impl Host for Replay {
         Ok(())
     }
     fn tap(&mut self, k: Key, _: f64) -> Result<bool> {
+        if k == Key::Primary {
+            if let Some(f) = &self.after {
+                self.frame = f.clone();
+            }
+        }
         self.events.push(json!(["tap", k.name()]));
         Ok(true)
     }
@@ -107,21 +139,33 @@ fn replay_events() {
     ort::init_from(sdk.join("onnxruntime_maa.dll"))
         .unwrap()
         .commit();
-    let rows: Vec<(String, String, Vec<Value>, u32, u32)> =
+    let rows: Vec<(String, String, Vec<Value>, u32, u32, u32)> =
         serde_json::from_slice(&fs::read(dir.join("events.json")).unwrap()).unwrap();
-    let read = |s: &str| Rc::new(Frame(fs::read(dir.join(s)).unwrap()));
+    let read = |s: &str| Rc::new(Frame(fs::read(dir.join(s)).unwrap(), false));
     let blank = read("blank.frame");
     let yellow = read("yellow.frame");
     let mut errors = 0;
-    for (name, code, events, attempts, frames) in rows {
+    for (name, code, events, attempts, frames, catches) in rows {
+        let full = matches!(name.as_str(), "success" | "interrupt");
         let io = Replay {
-            frame: blank.clone(),
+            frame: if full {
+                read("equipped.frame")
+            } else {
+                blank.clone()
+            },
+            after: full.then(|| Rc::new(Frame(blank.0.clone(), true))),
             clock: 0.,
             events: vec![],
             cancel: if name == "cancel" { 5 } else { usize::MAX },
-            remaining: if name == "contour" { 3 } else { 220 },
+            remaining: if name == "interrupt" {
+                2
+            } else if name == "contour" {
+                3
+            } else {
+                220
+            },
         };
-        let opts=Options::parse(&json!({"max_catches":1,"record_harvest":false,"continuous_patrol":matches!(name.as_str(),"wide"|"ring")})).unwrap();
+        let opts=Options::parse(&json!({"contour_patrol":!full,"max_catches":1,"record_harvest":false,"continuous_patrol":matches!(name.as_str(),"wide"|"ring")})).unwrap();
         let mut r = Run::load(
             io,
             opts,
@@ -130,6 +174,7 @@ fn replay_events() {
         )
         .unwrap();
         let result = match name.as_str() {
+            "success" | "interrupt" => r.execute(),
             "survey" | "wide" => r.survey(1, None).map(drop),
             "guard" | "cancel" => r
                 .guarded(
@@ -165,6 +210,7 @@ fn replay_events() {
         };
         if events != r.io.events
             || code != actual
+            || catches != r.results.catches
             || attempts != r.results.attempts
             || frames != r.count.frames
         {

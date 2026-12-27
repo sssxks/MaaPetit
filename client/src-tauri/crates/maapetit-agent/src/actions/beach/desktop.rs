@@ -74,6 +74,10 @@ pub(super) struct Network {
 }
 pub(super) trait Host {
     type Image: Screen;
+    #[cfg(test)]
+    fn detections(&self, _: &Self::Image) -> Option<Vec<super::Detection>> {
+        None
+    }
     fn now(&self) -> f64;
     fn check(&self) -> Result;
     fn resume(&mut self) -> Result {

@@ -65,6 +65,10 @@ impl<H: Host> Run<H> {
             .is_some_and(|m| !m.iter().zip(p).any(|(&a, &b)| a > 0 && b > 0))
     }
     fn infer(&self, f: &Image<H>, center: Option<Point>, min: f64) -> Result<Vec<Detection>> {
+        #[cfg(test)]
+        if let Some(hits) = self.io.detections(f) {
+            return Ok(hits);
+        }
         let hits = self
             .detector
             .lock()
