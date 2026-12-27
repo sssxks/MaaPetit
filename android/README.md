@@ -209,6 +209,20 @@ adb shell am instrument -w -e mode replay -e scan yes -e threads 2 -e operators 
 
 实机巡逻加 `-e timings yes` 记录取帧、处理、请求至决策、画面交付至决策、排队时间，以及预取状态和输入位移。巡逻行中的时间以毫秒为单位，`fast` 表示本帧使用搜索模型。收竿后另记一行以微秒为单位的采样、可选存图、OCR 会话初始化和识别耗时。实际抛竿会消耗体力。
 
+### 巡逻帧延迟
+
+`patrol`、`survey`、`benchmark` 可改用 `-e timings stages`。每次只在内存里保留最近 16384 次扫描的时间戳和标志（约 2.27 MiB），不输出每帧场景。任务结束后原子替换应用缓存中的一个 JSONL 文件，不保存像素。只取日志中出现 `scans=… retained=… cache/coastal-scans.jsonl` 的本次结果。以下只读基准需要游戏在前台，不操作角色。
+
+```powershell
+adb shell am instrument -w -e mode benchmark -e capture mirror -e frames 300 -e threads 3 -e fishProvider auto -e shoreProvider auto -e search auto -e timings stages $runner
+adb exec-out run-as org.maapetit.flower.preview cat cache/coastal-scans.jsonl > scans.jsonl
+cargo run --locked -p petit-agent --example patrol -- scans.jsonl
+```
+
+- 时间戳按 `elapsedRealtime` 微秒记录。`all` 包含只检查 HUD 的帧，`scene` 只含运行模型的帧，`discarded` 表示已被覆盖的旧帧数。只读基准排除预热，结果齐备后没有任务决策和动作。
+- `result` 从取帧请求算到决策，`process` 从处理开始算到决策。`delivered_to_decision` 从镜像交付算起，可能早于取帧请求，不代表游戏实际渲染时间。`delivered_to_dispatch` 量到调用动作分发前，`dispatch_including_delay` 包括动作后的主动等待。
+- `slowest_tenth_of_scene` 按处理、请求、交付三种耗时分别取最慢的一成场景帧。对照同一组帧的 `path_us` 各段均值或总和，不相加各段 P90。`shore_wait` 只计鱼影结束后仍需等待的分割时间。串行模式下分割耗时已包含在 `submit` 里。`shore_us` 展示分割线程内部耗时，与主路径重叠。
+
 ### Rust INT8 推理
 
 先按 [校准和验证说明](../src/native/infer/README.md) 生成模型。下面从仓库根目录运行，`gradle` 和 NDK 的准备同上。指定鱼影目录需要同时提供 `fish_det.petit` 和 `fish_search.petit`。

@@ -6,6 +6,7 @@ mod departures;
 mod landing;
 mod search;
 mod splash;
+mod stages;
 
 use landing::Sampling;
 use search::Scans;
@@ -328,7 +329,12 @@ fn main() -> Result<()> {
     let path = std::env::args_os()
         .nth(1)
         .context("expected a patrol log")?;
-    let patrol = parse(&std::fs::read_to_string(path)?)?;
+    let text = std::fs::read_to_string(path)?;
+    if text.trim_start().starts_with('{') {
+        println!("{}", serde_json::to_string_pretty(&stages::report(&text)?)?);
+        return Ok(());
+    }
+    let patrol = parse(&text)?;
     ensure!(
         !patrol.casts.is_empty() || patrol.end.is_some(),
         "no contact records, run with -e contacts yes"
