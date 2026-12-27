@@ -31,7 +31,7 @@ pub(super) struct Track {
     veto: Vec<f64>,
 }
 pub(super) fn pitch(y: f64) -> f64 {
-    100. + (y - 450.) * 6.5 / 67.
+    100. + (y - 450.) * (6.5 / 67.)
 }
 impl Track {
     pub fn new(dir: i32) -> Self {
@@ -56,7 +56,7 @@ impl Track {
                 let d = ((t.at - s) * 10.).round_ties_even() / 10.;
                 let (mut n, mut votes, mut sum) = (0, 0, 0.);
                 for &x in seen {
-                    let err = |t: &Target| (t.at - x - d).abs();
+                    let err = |t: &Target| (t.at - (x + d)).abs();
                     if let Some(r) = known()
                         .min_by(|a, b| err(a).total_cmp(&err(b)))
                         .filter(|r| err(r) <= 20.)
@@ -224,5 +224,53 @@ impl Track {
             })
             .min_by(|(_, a), (_, b)| self.fwd(a.at).total_cmp(&self.fwd(b.at)))
             .map(|(i, _)| i)
+    }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires local Python TREE_ORACLE replay data"]
+fn replay_tracking() {
+    type Sample = (f64, f64, Vec<(f64, u32)>, Option<f64>, Option<f64>);
+    let path = std::env::var_os("TREE_ORACLE").unwrap();
+    let dir = std::path::Path::new(&path).parent().unwrap();
+    let cases: Vec<(i32, usize, String, String, Vec<Sample>)> =
+        serde_json::from_slice(&std::fs::read(dir.join("track.json")).unwrap()).unwrap();
+    for (dir_sign, i, y, k, samples) in cases {
+        let frame = std::fs::read(dir.join(format!("side{i}.bgr"))).unwrap();
+        let mut road = super::road::Scene::new(&frame).see().unwrap();
+        // The 95 px cutoff is sensitive to the last bit of the LAPACK fit.
+        // Feed the exact Python fit into this tracker unit test. The road
+        // replay independently validates both fits on these same frames.
+        assert!((road.y - y.parse::<f64>().unwrap()).abs() < 1e-6);
+        assert!((road.k - k.parse::<f64>().unwrap()).abs() < 1e-6);
+        road.y = y.parse().unwrap();
+        road.k = k.parse().unwrap();
+        let mut track = Track::new(dir_sign);
+        for (j, (m, pos, tiles, end, tgt)) in samples.into_iter().enumerate() {
+            track.moved(m);
+            track.observe(&road, j as u32);
+            let stop = track.stop();
+            let target = track.target(stop);
+            let near =
+                |x: f64, y: f64| assert!((x - y).abs() < 1e-6, "{dir_sign}/{i}/{j}: {x} != {y}");
+            near(track.pos, pos);
+            assert_eq!(track.tiles.len(), tiles.len(), "{dir_sign}/{i}/{j}");
+            for (r, (x, n)) in track.tiles.iter().zip(tiles) {
+                near(r.at, x);
+                assert_eq!(r.hits, n);
+            }
+            near(stop.map_or(-1e9, |k| track.ends[k].at), end.unwrap_or(-1e9));
+            near(
+                target.map_or(-1e9, |k| track.tiles[k].at),
+                tgt.unwrap_or(-1e9),
+            );
+            if let Some(k) = target.filter(|_| j == 2) {
+                track.tiles[k].done = true;
+            }
+            if let Some(k) = stop.filter(|_| j == 4) {
+                track.veto(k);
+            }
+        }
     }
 }
