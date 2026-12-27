@@ -21,6 +21,7 @@ impl Detection {
     }
 }
 
+mod motion;
 #[cfg(test)]
 mod replay;
 mod tracking;
