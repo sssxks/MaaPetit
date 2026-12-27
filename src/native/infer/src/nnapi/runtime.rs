@@ -84,6 +84,9 @@ bindings! {
     Execution_setOutputFromMemory(Handle,i32,*const OperandType,Handle,usize,usize)->i32;
     Execution_setMeasureTiming(Handle,bool)->i32;
     Execution_compute(Handle)->i32;
+    Execution_startCompute(Handle,*mut Handle)->i32;
+    Event_wait(Handle)->i32;
+    Event_free(Handle)->();
     Execution_getDuration(Handle,i32,*mut u64)->i32;
     Execution_free(Handle)->();
 }
@@ -172,7 +175,7 @@ pub struct Accelerator {
 }
 
 // SAFETY: NNAPI models and compilations have no thread affinity. Only
-// finished handles leave load(), and no execution survives a synchronous run.
+// finished handles leave load(), and no execution escapes its exclusive borrow.
 // Moving the session preserves the backing allocations for borrowed constants.
 unsafe impl Send for Accelerator {}
 
@@ -187,6 +190,51 @@ impl Drop for Accelerator {
                 (self.api.Model_free)(self.model);
             }
         }
+    }
+}
+
+/// Private so a caller cannot forget the fence and reuse the mapped input
+/// while the device still owns it. Always release the event before the job.
+struct Execution<'a> {
+    session: &'a mut Accelerator,
+    handle: Handle,
+    event: Handle,
+}
+
+impl Execution<'_> {
+    fn start(&mut self) -> Result<()> {
+        let mut event = ptr::null_mut();
+        // SAFETY: the bound tensors are borrowed until this execution drops.
+        unsafe {
+            check((self.session.api.Execution_startCompute)(
+                self.handle,
+                &mut event,
+            ))?
+        };
+        self.event = event;
+        Ok(())
+    }
+
+    fn wait(&mut self) -> Result<()> {
+        let event = std::mem::replace(&mut self.event, ptr::null_mut());
+        if event.is_null() {
+            return Ok(());
+        }
+        let api = self.session.api;
+        // SAFETY: start succeeded, this is the only waiter and owner.
+        unsafe {
+            let status = (api.Event_wait)(event);
+            (api.Event_free)(event);
+            check(status)
+        }
+    }
+}
+
+impl Drop for Execution<'_> {
+    fn drop(&mut self) {
+        let _ = self.wait();
+        // SAFETY: the job never started, finished, or was drained above.
+        unsafe { (self.session.api.Execution_free)(self.handle) };
     }
 }
 
@@ -383,54 +431,65 @@ impl Accelerator {
         Ok(bytemuck::cast_slice(&self.outputs[0].mapping[..]))
     }
 
+    fn bind(&mut self) -> Result<Execution<'_>> {
+        let api = self.api;
+        let mut handle = ptr::null_mut();
+        // SAFETY: these disjoint buffers belong to the borrowed session.
+        // The guard also frees a partially bound job on any error.
+        unsafe {
+            check((api.Execution_create)(self.compilation, &mut handle))?;
+            let job = Execution {
+                session: self,
+                handle,
+                event: ptr::null_mut(),
+            };
+            let input = &job.session.input;
+            check((api.Execution_setInputFromMemory)(
+                handle,
+                0,
+                ptr::null(),
+                input.handle,
+                0,
+                input.mapping.len(),
+            ))?;
+            for (i, output) in job.session.outputs.iter().enumerate() {
+                check((api.Execution_setOutputFromMemory)(
+                    handle,
+                    i as i32,
+                    ptr::null(),
+                    output.handle,
+                    0,
+                    output.mapping.len(),
+                ))?;
+            }
+            Ok(job)
+        }
+    }
+
     fn compute(&mut self, timing: Option<&mut DeviceTiming>) -> Result<()> {
         let api = self.api;
-        let mut execution = ptr::null_mut();
-        // SAFETY: all disjoint buffers remain live until synchronous compute
-        // returns and the execution is freed, including on binding failures.
+        let job = self.bind()?;
+        let execution = job.handle;
+        // SAFETY: the bound execution remains live until compute returns.
         unsafe {
-            check((api.Execution_create)(self.compilation, &mut execution))?;
-            let result = (|| {
-                check((api.Execution_setInputFromMemory)(
-                    execution,
-                    0,
-                    ptr::null(),
-                    self.input.handle,
-                    0,
-                    self.input.mapping.len(),
-                ))?;
-                for (i, output) in self.outputs.iter().enumerate() {
-                    check((api.Execution_setOutputFromMemory)(
-                        execution,
-                        i as i32,
-                        ptr::null(),
-                        output.handle,
-                        0,
-                        output.mapping.len(),
-                    ))?;
-                }
-                let Some(timing) = timing else {
-                    return check((api.Execution_compute)(execution));
-                };
-                check((api.Execution_setMeasureTiming)(execution, true))
-                    .context("NNAPI timing requires one selected device")?;
-                let start = Instant::now();
-                check((api.Execution_compute)(execution))?;
-                let compute = start.elapsed();
-                let duration = |code| -> Result<Option<Duration>> {
-                    let mut ns = 0;
-                    check((api.Execution_getDuration)(execution, code, &mut ns))?;
-                    Ok((ns != u64::MAX).then(|| Duration::from_nanos(ns)))
-                };
-                *timing = DeviceTiming {
-                    hardware: duration(0)?,
-                    driver: duration(1)?,
-                    compute,
-                };
-                Ok(())
-            })();
-            (api.Execution_free)(execution);
-            result?;
+            let Some(timing) = timing else {
+                return check((api.Execution_compute)(execution));
+            };
+            check((api.Execution_setMeasureTiming)(execution, true))
+                .context("NNAPI timing requires one selected device")?;
+            let start = Instant::now();
+            check((api.Execution_compute)(execution))?;
+            let compute = start.elapsed();
+            let duration = |code| -> Result<Option<Duration>> {
+                let mut ns = 0;
+                check((api.Execution_getDuration)(execution, code, &mut ns))?;
+                Ok((ns != u64::MAX).then(|| Duration::from_nanos(ns)))
+            };
+            *timing = DeviceTiming {
+                hardware: duration(0)?,
+                driver: duration(1)?,
+                compute,
+            };
         }
         Ok(())
     }
@@ -497,6 +556,32 @@ impl AcceleratedDetector {
     pub fn run_observed(&mut self, mode: Output, submitted: impl FnOnce(bool)) -> &[f32] {
         let success = !self.failed && self.device.compute(None).is_ok();
         submitted(success);
+        self.decode(mode, success)
+    }
+
+    /// Submit this detector first and do independent work before waiting.
+    /// None means no work was launched and the caller may use the synchronous
+    /// path. A failed completion retries the detector on CPU, never the work.
+    pub fn run_during<T>(
+        &mut self,
+        mode: Output,
+        work: impl FnOnce() -> T,
+        resolved: impl FnOnce(bool),
+    ) -> Option<(T, &[f32])> {
+        if self.failed {
+            return None;
+        }
+        let (value, success) = {
+            let mut job = self.device.bind().ok()?;
+            job.start().ok()?;
+            let value = work();
+            (value, job.wait().is_ok())
+        };
+        resolved(success);
+        Some((value, self.decode(mode, success)))
+    }
+
+    fn decode(&mut self, mode: Output, success: bool) -> &[f32] {
         if success {
             return self
                 .partition
