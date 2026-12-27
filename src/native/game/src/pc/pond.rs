@@ -1,43 +1,6 @@
 //! Session feedback from ordinary casts in recognition pixels.
 use super::flick::{FlickDirection, norm};
-
-#[derive(Debug, Clone)]
-struct Window<T, const N: usize> {
-    values: [T; N],
-    len: usize,
-}
-
-impl<T: Default + Copy, const N: usize> Default for Window<T, N> {
-    fn default() -> Self {
-        Self {
-            values: [T::default(); N],
-            len: 0,
-        }
-    }
-}
-
-impl<T: Copy, const N: usize> Window<T, N> {
-    fn push(&mut self, value: T) {
-        if self.len == N {
-            self.values.copy_within(1.., 0);
-        } else {
-            self.len += 1;
-        }
-        self.values[self.len - 1] = value;
-    }
-    fn samples(&self) -> &[T] {
-        &self.values[..self.len]
-    }
-}
-
-fn sorted_median(values: &[f64]) -> f64 {
-    let mid = values.len() / 2;
-    if values.len().is_multiple_of(2) {
-        (values[mid - 1] + values[mid]) / 2.
-    } else {
-        values[mid]
-    }
-}
+use super::samples::{Window, sorted_median};
 
 #[derive(Debug, Clone, Copy)]
 pub struct PondCurve {
@@ -77,14 +40,14 @@ impl PondResponse {
     }
 
     pub fn replace_delays(&mut self, samples: impl IntoIterator<Item = f64>) {
-        self.latencies.len = 0;
+        self.latencies.clear();
         for seconds in samples {
             self.record_delay(seconds);
         }
     }
 
     pub fn replace_locks(&mut self, samples: impl IntoIterator<Item = (f64, bool)>) {
-        self.locks.len = 0;
+        self.locks.clear();
         for sample in samples {
             self.locks.push(sample);
         }
@@ -96,7 +59,7 @@ impl PondResponse {
         samples: impl IntoIterator<Item = (f64, f64)>,
     ) {
         let window = &mut self.axes[axis as usize];
-        window.len = 0;
+        window.clear();
         for sample in samples {
             window.push(sample);
         }
@@ -107,11 +70,11 @@ impl PondResponse {
     }
 
     pub fn delay(&self, fallback: f64) -> f64 {
-        let mut timing = self.latencies.values;
-        if self.latencies.len == 0 {
+        let mut timing = self.latencies.clone();
+        if timing.samples().is_empty() {
             fallback
         } else {
-            let values = &mut timing[..self.latencies.len];
+            let values = timing.samples_mut();
             // Match Python's stable short-list sort. NaNs compare neither
             // less nor greater, so a total ordering can change the median.
             if values.len() > 1 {
@@ -187,12 +150,12 @@ impl PondResponse {
 
     pub fn curve(&self, axis: FlickDirection) -> Option<PondCurve> {
         let window = &self.axes[axis as usize];
-        let n = window.len;
+        let n = window.samples().len();
         if n < 4 {
             return None;
         }
-        let mut points = window.values;
-        let points = &mut points[..n];
+        let mut history = window.clone();
+        let points = history.samples_mut();
         points.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
         let split = (2..n - 1)
             .filter(|&i| points[i - 1].0 != points[i].0)

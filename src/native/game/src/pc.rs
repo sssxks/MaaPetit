@@ -3,6 +3,7 @@ pub(super) mod bank;
 pub(super) mod camera;
 pub(super) mod flick;
 pub(super) mod pond;
+pub(super) mod samples;
 pub(super) mod servo;
 pub(super) mod shadow;
 pub mod steering;
