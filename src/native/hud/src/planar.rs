@@ -38,6 +38,34 @@ pub(super) fn fish(rows: &[[u8; STRIDE]; 720], [red, green, blue]: &mut [[f32; F
 }
 
 #[target_feature(enable = "neon")]
+pub(super) fn fish_rgb(rows: &[[u8; STRIDE]; 720], image: &mut [u8; 360 * 640 * 3]) {
+    // SAFETY: each pair of 16-pixel BGRA blocks produces exactly eight
+    // RGB pixels. Only the unpadded 360 rows are passed to this function.
+    unsafe {
+        for ([a, b], line) in rows
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(image.as_chunks_mut::<{ 640 * 3 }>().0)
+        {
+            for (block, dst) in line.as_chunks_mut::<24>().0.iter_mut().enumerate() {
+                let top = vld4q_u8(a.as_ptr().add(block * 64));
+                let bottom = vld4q_u8(b.as_ptr().add(block * 64));
+                let average = |a, b| vrshrn_n_u16::<2>(vpadalq_u8(vpaddlq_u8(a), b));
+                vst3_u8(
+                    dst.as_mut_ptr(),
+                    uint8x8x3_t(
+                        average(top.2, bottom.2),
+                        average(top.1, bottom.1),
+                        average(top.0, bottom.0),
+                    ),
+                );
+            }
+        }
+    }
+}
+
+#[target_feature(enable = "neon")]
 pub(super) fn shore(view: &[u8; VIEW_BYTES], [red, green, blue]: &mut Tensor) {
     let rows = view.as_chunks::<STRIDE>().0;
     // SAFETY: 16 BGRA pixels per load, four groups of four per store.

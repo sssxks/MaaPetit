@@ -65,7 +65,7 @@ pub use shore::{
     mask as shore_mask, measure as measure_shore, preprocess as preprocess_shore, touch_boundaries,
 };
 pub use targets::{OutOfReach, near_sea, reachable as reachable_fish, water_target};
-pub use tensor::{bobber as bobber_tensor, fish as fish_tensor};
+pub use tensor::{bobber as bobber_tensor, fish as fish_tensor, fish_rgb};
 pub use tools::{
     ASSIST_DIM_ROD_BITE_CC_THRESHOLD, ASSIST_DIM_ROD_BITE_SQ_THRESHOLD, DIM_ROD_CC_THRESHOLD,
     DIM_ROD_MIN_BRIGHTNESS, ROD_ACTION_ACTIVE_ROI, ROD_ACTION_CC_THRESHOLD, ROD_ACTION_ROI,

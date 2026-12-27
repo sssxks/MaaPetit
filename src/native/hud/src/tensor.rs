@@ -1,4 +1,4 @@
-//! RGB planar inputs for fish_det and reticle_cls from a 1280×720 BGRA view.
+//! RGB inputs for fish_det and reticle_cls from a 1280×720 BGRA view.
 const W: usize = 1280;
 const H: usize = 720;
 const SCALE: f32 = 1. / 255.;
@@ -21,6 +21,43 @@ pub fn fish(frame: &[u8], output: &mut [f32]) -> Option<()> {
     Some(())
 }
 
+/// Produce the same 2x2 box average and letterbox as the planar model,
+/// directly in a quantized NHWC input. The calibrated unit is 1/255.
+pub fn fish_rgb(frame: &[u8], output: &mut [u8]) -> Option<()> {
+    if frame.len() != W * H * 4 || output.len() != 640 * 384 * 3 {
+        return None;
+    }
+    let rows = frame.as_chunks::<{ W * 4 }>().0;
+    let (top, rest) = output.split_at_mut(12 * 640 * 3);
+    let (image, bottom) = rest.split_at_mut(360 * 640 * 3);
+    top.fill(114);
+    bottom.fill(114);
+    #[cfg(target_arch = "aarch64")]
+    if std::arch::is_aarch64_feature_detected!("neon") {
+        // SAFETY: checked NEON support and both frame sizes above.
+        unsafe {
+            crate::planar::fish_rgb(rows.try_into().ok()?, image.try_into().ok()?);
+        }
+        return Some(());
+    }
+    for ([a, b], line) in rows
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(image.as_chunks_mut::<{ 640 * 3 }>().0)
+    {
+        for (x, pixel) in line.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            *pixel = [2, 1, 0].map(|c| average(a, b, x * 8 + c));
+        }
+    }
+    Some(())
+}
+
+fn average(a: &[u8; W * 4], b: &[u8; W * 4], i: usize) -> u8 {
+    let sum = u16::from(a[i]) + u16::from(a[i + 4]) + u16::from(b[i]) + u16::from(b[i + 4]);
+    ((sum + 2) / 4) as u8
+}
+
 pub(super) fn scalar_fish(rows: &[[u8; W * 4]], planes: &mut [[f32; 640 * 384]]) {
     for (channel, plane) in planes.iter_mut().rev().enumerate() {
         let (pad, rest) = plane.split_at_mut(12 * 640);
@@ -32,9 +69,7 @@ pub(super) fn scalar_fish(rows: &[[u8; W * 4]], planes: &mut [[f32; 640 * 384]])
             let b = &rows[2 * y + 1];
             for (x, dest) in line.iter_mut().enumerate() {
                 let i = x * 8 + channel;
-                let sum =
-                    u16::from(a[i]) + u16::from(a[i + 4]) + u16::from(b[i]) + u16::from(b[i + 4]);
-                *dest = f32::from((sum + 2) / 4) * SCALE;
+                *dest = f32::from(average(a, b, i)) * SCALE;
             }
         }
     }
@@ -77,6 +112,26 @@ pub fn bobber(frame: &[u8], [cx, cy]: [i32; 2], output: &mut [f32]) -> Option<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rgb_bytes_match_planar_quantization_including_padding_and_rounding() {
+        let frame = (0..W * H * 4)
+            .map(|i| i.wrapping_mul(0x9e3779b9).rotate_right(17) as u8)
+            .collect::<Vec<_>>();
+        let mut input = vec![0.; 640 * 384 * 3];
+        let mut packed = vec![0; input.len()];
+        scalar_fish(
+            frame.as_chunks::<{ W * 4 }>().0,
+            input.as_chunks_mut::<{ 640 * 384 }>().0,
+        );
+        fish_rgb(&frame, &mut packed).unwrap();
+        for (i, pixel) in packed.as_chunks::<3>().0.iter().enumerate() {
+            assert_eq!(
+                *pixel,
+                [0, 1, 2].map(|c| (input[c * 640 * 384 + i] / SCALE).round_ties_even() as u8)
+            );
+        }
+    }
 
     #[test]
     fn letterbox_and_edge_replication_keep_rgb_order() {
