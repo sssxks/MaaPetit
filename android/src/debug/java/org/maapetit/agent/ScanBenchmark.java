@@ -15,7 +15,7 @@ final class ScanBenchmark {
             for (int i = -5; i < frames; ++i) {
                 var frame = source.next(i + 1 < frames);
                 long begin = now();
-                frame.core().hud();
+                frame.core().gearHud(true);
                 long hud = now();
                 var scan = captureOnly ? null : models.scan(frame.core(), mask, true);
                 long shore = scan == null ? hud : scan.segmentedAtNs();

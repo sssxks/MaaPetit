@@ -6,7 +6,7 @@ import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 
-/** One writer on the decision thread. Keep timestamps only, serialize after the run. */
+/** One writer on the decision thread. Keep scalar samples, serialize after the run. */
 final class ScanProfile {
     private static final int LIMIT = 16384;
     private static final String[] CLOCKS = {
@@ -16,13 +16,33 @@ final class ScanProfile {
     };
     private final long[] times = new long[LIMIT * CLOCKS.length];
     private final byte[] flags = new byte[LIMIT];
+    private final long[] sources = new long[LIMIT], sequences = new long[LIMIT];
+    private final short[] changed = new short[LIMIT];
+    private final int[] previous = new int[24 * 12];
     private long count;
+
+    // Compare the play area, not clocks, UID or touch controls. No pixels
+    // leave the sampler. Zero changes is a proxy for a repeated game frame.
+    private short compare(int[] pixels) {
+        int n = 0, differences = 0;
+        for (int y = 112; y < 480; y += 32) {
+            for (int x = 180; x < 1120; x += 40) {
+                int sample = pixels[y * 1280 + x];
+                if (sample != previous[n]) differences++;
+                previous[n++] = sample;
+            }
+        }
+        return (short)differences;
+    }
 
     void record(ScanFrames.Frame frame, CoastalModels.Scan scan, boolean tracking,
             long begin, long hud, long joined, long decision, long dispatch, long finished) {
         int slot = (int)(count++ % LIMIT);
         int i = slot * CLOCKS.length;
         var t = frame.timing();
+        sources[slot] = t.imageTimestamp();
+        sequences[slot] = t.sequence();
+        changed[slot] = compare(frame.core().pixels());
         flags[slot] = (byte)((scan == null ? 1 : 0) | (scan != null && scan.fast() ? 2 : 0)
                 | (tracking ? 4 : 0) | (frame.prefetched() ? 8 : 0));
         times[i++] = t.start();
@@ -62,6 +82,11 @@ final class ScanProfile {
                     .append(",\"fast\":").append((flags[slot] & 2) != 0)
                     .append(",\"tracking\":").append((flags[slot] & 4) != 0)
                     .append(",\"prefetched\":").append((flags[slot] & 8) != 0);
+                if (n > 0) line.append(",\"changed\":").append(changed[slot]);
+                if (sequences[slot] > 0) {
+                    line.append(",\"sequence\":").append(sequences[slot])
+                        .append(",\"image_ns\":").append(sources[slot]);
+                }
                 for (int j = 0; j < CLOCKS.length; j++) {
                     line.append(",\"").append(CLOCKS[j]).append("\":")
                         .append(times[slot * CLOCKS.length + j] / 1000);

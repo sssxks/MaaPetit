@@ -41,7 +41,8 @@ final class TouchGame extends CastSession {
         return core.gearHud(false);
     }
 
-    record Capture(long start, long checked, long acquired, long scaled, long readable, long delivered) {}
+    record Capture(long start, long checked, long acquired, long scaled, long readable, long delivered,
+            long imageTimestamp, long sequence) {}
     private Capture timing;
     private MirrorCapture mirror;
 
@@ -83,7 +84,8 @@ final class TouchGame extends CastSession {
         long checked = SystemClock.elapsedRealtimeNanos();
         var frame = mirror.take();
         long acquired = SystemClock.elapsedRealtimeNanos();
-        timing = new Capture(start, checked, acquired, acquired, acquired, frame.delivered());
+        timing = new Capture(start, checked, acquired, acquired, acquired, frame.delivered(),
+                frame.image().getTimestamp(), frame.sequence());
         return frame;
     }
 
@@ -111,7 +113,7 @@ final class TouchGame extends CastSession {
                     hardware.recycle();
                 }
             }
-            timing = new Capture(start, checked, acquired, scaled, SystemClock.elapsedRealtimeNanos(), acquired);
+            timing = new Capture(start, checked, acquired, scaled, SystemClock.elapsedRealtimeNanos(), acquired, 0, 0);
             return small;
         } finally {
             image.recycle();

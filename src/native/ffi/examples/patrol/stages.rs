@@ -12,6 +12,9 @@ struct Scan {
     fast: bool,
     tracking: bool,
     prefetched: bool,
+    sequence: Option<u64>,
+    image_ns: Option<i64>,
+    changed: Option<u16>,
     start: u64,
     checked: u64,
     delivered: u64,
@@ -35,6 +38,12 @@ struct Scan {
 
 impl Scan {
     fn validate(&self) -> Result<()> {
+        ensure!(
+            self.changed.is_none_or(|n| n <= 24 * 12)
+                && self.sequence.is_some() == self.image_ns.is_some(),
+            "invalid mirror sample at {}",
+            self.scan
+        );
         // A mirror may already have an image when capture is requested.
         // A serial shore backend can finish before submission returns.
         ensure!(
@@ -80,6 +89,53 @@ impl Scan {
     fn delivered_age(&self) -> u64 {
         self.decision - self.delivered
     }
+}
+
+/// Count pairs in the original order, never across HUD-only scans or a
+/// break for casting. Keep slow captures and dispatches in the denominator.
+fn cadence(scans: &[Scan]) -> Value {
+    let pairs = scans
+        .windows(2)
+        .map(|pair| (&pair[0], &pair[1]))
+        .filter(|(a, b)| !a.hud_only && !b.hud_only);
+    let mut gaps = 0;
+    let mut decisions = Vec::new();
+    let mut images = Vec::new();
+    let mut changes = Vec::new();
+    let mut sample_us = 0;
+    let mut skipped = 0;
+    for (a, b) in pairs {
+        if b.start.saturating_sub(a.finished) > 150_000 {
+            gaps += 1;
+            continue;
+        }
+        let delta = b.decision.saturating_sub(a.decision);
+        decisions.push(delta);
+        if let Some(n) = b.changed {
+            sample_us += delta;
+            changes.push(u64::from(n));
+        }
+        if let Some((left, right)) = a.sequence.zip(b.sequence) {
+            skipped += right.saturating_sub(left).saturating_sub(1);
+        }
+        // Image timestamps have a producer-specific epoch. Only subtract
+        // timestamps from that producer, never elapsedRealtime or uptime.
+        if let Some((left, right)) = a.image_ns.zip(b.image_ns)
+            && left > 0
+            && right >= left
+        {
+            images.push((right - left) as u64 / 1000);
+        }
+    }
+    let rate = |n, us| (us > 0).then(|| n as f64 * 1e6 / us as f64);
+    let hz = rate(decisions.len(), decisions.iter().sum::<u64>());
+    let repeats = changes.iter().filter(|&&n| n == 0).count();
+    json!({
+        "gaps": gaps, "decision_hz": hz, "decision_interval_us": stats(decisions.into_iter()),
+        "changed_hz": rate(changes.len()-repeats, sample_us), "repeated_samples": repeats,
+        "changed_pixels": stats(changes.into_iter()), "skipped_deliveries": skipped,
+        "image_interval_us": stats(images.into_iter()),
+    })
 }
 
 fn breakdown(rows: &[&Scan]) -> Value {
@@ -150,6 +206,7 @@ pub(super) fn report(text: &str) -> Result<Value> {
     let age = tail(Scan::delivered_age);
     Ok(json!({
         "discarded": first, "retained": scans.len(),
+        "cadence": cadence(&scans),
         "all": breakdown(&scans.iter().collect::<Vec<_>>()),
         "hud_only": breakdown(&hud),
         "scene": breakdown(&scene),
@@ -160,6 +217,34 @@ pub(super) fn report(text: &str) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_delivery_and_screen_changes_are_different_clocks() {
+        let scan = |i, t, seq, changed| {
+            serde_json::from_value(json!({
+                "scan": i, "hud_only": false, "fast": false, "tracking": false, "prefetched": false,
+                "start": t, "checked": t, "delivered": t, "acquired": t, "read": t,
+                "begin": t, "hud": t, "view": t, "submitted": t, "fish": t,
+                "shore_start": t, "prepared": t, "inferred": t, "shore": t,
+                "joined": t, "decision": t, "dispatch": t, "finished": t,
+                "sequence": seq, "image_ns": 12345_i64 + seq * 15_000_000_i64, "changed": changed,
+            }))
+            .unwrap()
+        };
+        let samples = [
+            scan(0, 0, 1, None),
+            scan(1, 20_000, 2, Some(0)),
+            scan(2, 50_000, 4, Some(80)),
+            scan(3, 2_000_000, 100, Some(288)),
+        ];
+        let result = cadence(&samples);
+        assert_eq!(result["decision_hz"], 40.0);
+        assert_eq!(result["changed_hz"], 20.0);
+        assert_eq!(result["repeated_samples"], 1);
+        assert_eq!(result["gaps"], 1);
+        assert_eq!(result["skipped_deliveries"], 1);
+        assert_eq!(result["image_interval_us"]["p50"], 22_500);
+    }
 
     #[test]
     fn count_only_exposed_shore_work_and_keep_tail_frames_together() {

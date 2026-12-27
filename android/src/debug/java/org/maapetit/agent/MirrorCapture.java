@@ -32,7 +32,7 @@ final class MirrorCapture implements AutoCloseable {
     private final Display source;
     private final Point size = new Point();
     private Image latest;
-    private long delivered;
+    private long delivered, sequence;
     private static final long MAX_AGE_NS = 60_000_000;
     private boolean closed;
     private Bitmap scratch;
@@ -82,10 +82,11 @@ final class MirrorCapture implements AutoCloseable {
         if (latest != null) latest.close();
         latest = image;
         delivered = SystemClock.elapsedRealtimeNanos();
+        sequence++;
         notifyAll();
     }
 
-    record Frame(Image image, long delivered) implements AutoCloseable {
+    record Frame(Image image, long delivered, long sequence) implements AutoCloseable {
         @Override public void close() { image.close(); }
     }
 
@@ -114,7 +115,7 @@ final class MirrorCapture implements AutoCloseable {
             }
         }
         if (closed) throw new IllegalStateException("镜像已关闭");
-        var result = new Frame(latest, delivered);
+        var result = new Frame(latest, delivered, sequence);
         latest = null;
         return result;
     }
