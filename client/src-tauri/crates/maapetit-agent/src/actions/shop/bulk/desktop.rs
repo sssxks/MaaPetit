@@ -85,14 +85,7 @@ impl<'a> Host for Desktop<'a> {
         let f = self.session.capture().ok_or(Stop::Capture)?;
         self.check()?;
         let view = View::detect(f.bgr(), f.width(), f.height()).ok_or(Stop::Capture)?;
-        let image = if (f.width(), f.height()) == (1280, 720) {
-            f
-        } else {
-            let bytes = view.normalize(&self.cv, f.bgr(), f.width());
-            self.session
-                .frame_bgr(&bytes, 1280, 720)
-                .ok_or(Stop::Capture)?
-        };
+        let image = view.frame(self.session, &self.cv, f).ok_or(Stop::Capture)?;
         self.view.set(view);
         Ok(Capture {
             session: self.session,

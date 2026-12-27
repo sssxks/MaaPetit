@@ -25,6 +25,7 @@ use super::{
     journal::Journal,
     key::{self, Binding, Button},
     message, recovery,
+    viewport::Display,
 };
 use landing::Landing;
 use maa_framework::{context::Context, custom::ActionArgs};
@@ -75,6 +76,33 @@ enum Area {
     Bridge,
 }
 
+struct Hud {
+    display: Display,
+    tools: Tackle,
+    detector: Option<BiteDetector>,
+}
+
+impl Hud {
+    fn open(session: &Session<'_>, patrol_only: bool) -> Result<Self> {
+        session.foreground().ok_or(INTERRUPTED)?;
+        let display = Display::measure(session).ok_or("无法识别游戏画面范围。")?;
+        let tools = Tackle::load(display.view).ok_or("鱼竿和工具栏模板加载失败。")?;
+        let detector = if patrol_only {
+            None
+        } else {
+            let detector =
+                BiteDetector::load(display.view.horizontal()).ok_or("鱼钩模板加载失败。")?;
+            equip::ensure(session, &tools, &display)?;
+            Some(detector)
+        };
+        Ok(Self {
+            display,
+            tools,
+            detector,
+        })
+    }
+}
+
 fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, String> {
     let options = Options::read(session, node)?;
     let (area, mode) = match node {
@@ -86,14 +114,7 @@ fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, Str
     let (_, window) = session.foreground().ok_or(INTERRUPTED)?;
     let mut models = vision::Vision::load()?;
     models.set_line_model(&options.line_model);
-    let tools = Tackle::load(super::viewport::REFERENCE).ok_or("鱼竿和工具栏模板加载失败。")?;
-    let detector = if options.patrol_only {
-        None
-    } else {
-        let detector = BiteDetector::load(1.).ok_or("鱼钩模板加载失败。")?;
-        equip::ensure(session, &tools)?;
-        Some(detector)
-    };
+    let mut hud = Hud::open(session, options.patrol_only)?;
     let mut monitor = options
         .knock_silence
         .and_then(|silence| knock::Monitor::start(session, &window, node, silence));
@@ -177,7 +198,7 @@ fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, Str
                         verifying = None;
                         aim = aim::Aim::new(options.direct_first_move);
                         models.relocated();
-                        equip::ensure(session, &tools)?;
+                        hud = Hud::open(session, options.patrol_only)?;
                         pitch(session, progress.deadline())?;
                         continue;
                     }
@@ -193,10 +214,11 @@ fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, Str
                     mouse.check(session, &window)?;
                 }
             }
-            let frame = session.capture().ok_or("钓鱼截图失败。")?;
-            if (frame.width(), frame.height()) != (1280, 720) {
-                return Err("钓鱼需要 1280×720 的识别画面。".into());
-            }
+            let display = &hud.display;
+            let tools = &hud.tools;
+            let frame = display
+                .capture(session)
+                .ok_or("钓鱼截图失败或游戏画面尺寸发生变化。")?;
             let observed_at = start.elapsed().as_secs_f64();
             let pixels = frame.bgr();
             if matches!(phase, Request::Scan | Request::Evidence) && Instant::now() >= next_alert {
@@ -299,13 +321,14 @@ fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, Str
                     if options.avoid_competition
                         && competition::occupied(
                             session,
+                            display,
                             &frame,
                             mouse.held(),
                             ring.map(|r| [r.cx, r.cy]),
                         )?
                     {
                         if mouse.held() {
-                            retreat(session, &window, &mut models, &mut mouse)?;
+                            retreat(session, display, &window, &mut models, &mut mouse)?;
                         }
                         return Ok("此处已有其他玩家抛竿，已停止街市定点钓鱼。".into());
                     }
@@ -332,7 +355,7 @@ fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, Str
                                 models.missed_probe(aim.gold());
                             }
                             aim.finish(false);
-                            retreat(session, &window, &mut models, &mut mouse)?;
+                            retreat(session, display, &window, &mut models, &mut mouse)?;
                             wait(session, 300)?;
                             continue;
                         }
@@ -363,7 +386,7 @@ fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, Str
                     sample.ready = idle && tools.equipped(pixels);
                     sample.line_out = !idle && tools.shifted(pixels);
                     sample.bite = sample.line_out
-                        && bite.observe(observed_at, pixels, detector.as_ref().ok_or(INVALID)?);
+                        && bite.observe(observed_at, pixels, hud.detector.as_ref().ok_or(INVALID)?);
                     if sample.line_out && !sample.bite {
                         if let Some(released) = monitor.as_mut().and_then(knock::Monitor::missed) {
                             run.missed_release(released);
@@ -390,7 +413,7 @@ fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, Str
                 Request::Evidence => {
                     read(&mut landing, journal, &frame)?;
                     if landing.name.is_some() && !ready() {
-                        dialogue.tick(session, &frame)?;
+                        dialogue.tick(session, &frame, display)?;
                     }
                     if !landing.finished(ready()) {
                         wait(session, 120)?;
@@ -502,7 +525,7 @@ fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, Str
                     let food = key::resolve(session.context, "food")
                         .filter(|binding| *binding == Binding::Key(b'Z'))
                         .ok_or("自动吃食物需要 Z 快捷键。")?;
-                    let fresh = session.capture().ok_or(INTERRUPTED)?;
+                    let fresh = display.capture(session).ok_or(INTERRUPTED)?;
                     if !exhausted(&fresh)
                         || !window.active()
                         || !session.press(food, Duration::from_millis(60))
@@ -587,13 +610,14 @@ fn target(
 /// release must never authorize the next walk or another cast.
 fn retreat(
     session: &Session<'_>,
+    display: &Display,
     window: &GameWindow,
     models: &mut vision::Vision,
     mouse: &mut Mouse,
 ) -> Result {
     for _ in 0..8 {
         mouse.check(session, window)?;
-        let frame = session.capture().ok_or(INTERRUPTED)?;
+        let frame = display.capture(session).ok_or(INTERRUPTED)?;
         if let Some(ring) = models.reticle(&frame)? {
             if ring.state == petit_hud::ReticleState::Red {
                 return mouse.release();

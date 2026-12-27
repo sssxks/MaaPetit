@@ -5,6 +5,7 @@ mod signature;
 use super::super::{
     input::Session,
     key::{self, Binding},
+    viewport::Display,
     vision::Frame,
     zh,
 };
@@ -46,6 +47,7 @@ impl LandingDialogue {
         &mut self,
         session: &Session<'_>,
         frame: &Frame<'_>,
+        display: &Display,
     ) -> Result<bool, &'static str> {
         if (frame.width(), frame.height()) != (1280, 720) {
             return Ok(false);
@@ -59,7 +61,7 @@ impl LandingDialogue {
         }) {
             return Ok(false);
         }
-        let fresh = session.capture().ok_or("鱼获对话截图失败。")?;
+        let fresh = display.capture(session).ok_or("鱼获对话截图失败。")?;
         if (fresh.width(), fresh.height()) != (1280, 720)
             || !self
                 .detector

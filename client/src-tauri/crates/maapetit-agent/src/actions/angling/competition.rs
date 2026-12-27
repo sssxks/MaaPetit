@@ -1,7 +1,7 @@
 //! A player standing on the bank is not competition. Require a coral float
 //! or a narrow white fishing line over water twice on the same side of the deck.
 use super::vision::canal;
-use crate::actions::{input::Session, template::hsv, vision::Frame};
+use crate::actions::{input::Session, template::hsv, viewport::Display, vision::Frame};
 use image::{GrayImage, Luma};
 use imageproc::distance_transform::euclidean_squared_distance_transform as distances;
 use std::time::Duration;
@@ -29,6 +29,7 @@ impl Hit {
 
 pub(super) fn occupied(
     session: &Session<'_>,
+    display: &Display,
     frame: &Frame<'_>,
     aiming: bool,
     reticle: Option<[i32; 2]>,
@@ -48,10 +49,7 @@ pub(super) fn occupied(
     {
         return Err(INTERRUPTED);
     }
-    let fresh = session.capture().ok_or(INTERRUPTED)?;
-    if (fresh.width(), fresh.height()) != (WIDTH, 720) {
-        return Err(INTERRUPTED);
-    }
+    let fresh = display.capture(session).ok_or(INTERRUPTED)?;
     Ok(area
         .detect(fresh.bgr(), aiming, reticle)
         .is_some_and(|hit| first.agrees(&hit)))

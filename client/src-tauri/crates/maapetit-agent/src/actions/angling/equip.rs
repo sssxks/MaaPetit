@@ -4,6 +4,7 @@ use super::super::{
     input::{HeldKeys, Session},
     key::{self, Binding},
     template::{hsv, Binary},
+    viewport::Display,
     vision::Frame,
 };
 use super::Result;
@@ -29,17 +30,13 @@ fn hands_free(holding_tab: bool) -> Result {
     }
 }
 
-fn capture<'a>(session: &'a Session<'a>) -> Result<Frame<'a>> {
-    session.foreground().ok_or(HUD)?;
-    session
-        .capture()
-        .filter(|frame| (frame.width(), frame.height()) == (1280, 720))
-        .ok_or(HUD)
-}
-
-pub(super) fn ensure(session: &Session<'_>, tools: &Tackle) -> Result {
+pub(super) fn ensure(session: &Session<'_>, tools: &Tackle, display: &Display) -> Result {
+    let capture = || {
+        session.foreground().ok_or(HUD)?;
+        display.capture(session).ok_or(HUD)
+    };
     let ready = |frame: &Frame<'_>| tools.ready(frame.bgr());
-    let frame = capture(session)?;
+    let frame = capture()?;
     hands_free(false)?;
     if ready(&frame) {
         return Ok(());
@@ -55,10 +52,10 @@ pub(super) fn ensure(session: &Session<'_>, tools: &Tackle) -> Result {
     let image = image::open("resource/image/fishing/wheel_rod_icon.png")
         .map_err(|_| MANUAL)?
         .into_luma8();
-    let wheel = Wheel::new(&image);
+    let wheel = Wheel::new(&image, display.view.horizontal());
     // OCR may outlive a HUD transition. Revalidate the tool key immediately
     // before taking ownership of it, and skip the wheel if the rod is ready.
-    let before = capture(session)?;
+    let before = capture()?;
     hands_free(false)?;
     if !tools.tab(before.bgr()) || tools.shifted(before.bgr()) {
         return Err(HUD);
@@ -70,14 +67,15 @@ pub(super) fn ensure(session: &Session<'_>, tools: &Tackle) -> Result {
     hands_free(false)?;
     let mut held = HeldKeys::begin(session, &[Binding::Key(TAB)])?;
     held.wait(session, Duration::from_millis(350))?;
-    let frame = capture(session)?;
+    let frame = capture()?;
     let (x, y) = wheel.slot(frame.bgr()).ok_or(MANUAL)?;
     hands_free(true)?;
-    if !session.turn(x - 640, y - 360) {
+    let dy = ((y - 360) as f64 / display.view.vertical()).round_ties_even() as i32;
+    if !session.turn(x - 640, dy) {
         return Err(HUD);
     }
     held.wait(session, Duration::from_millis(180))?;
-    let selected = capture(session)?;
+    let selected = capture()?;
     if !wheel.selected(selected.bgr(), (x, y)) {
         return Err(MANUAL);
     }
@@ -88,7 +86,7 @@ pub(super) fn ensure(session: &Session<'_>, tools: &Tackle) -> Result {
         if !session.wait(Duration::from_millis(millis)) {
             return Err(HUD);
         }
-        let after = capture(session)?;
+        let after = capture()?;
         hands_free(false)?;
         if ready(&after) {
             return Ok(());
@@ -97,19 +95,25 @@ pub(super) fn ensure(session: &Session<'_>, tools: &Tackle) -> Result {
     Err(MANUAL)
 }
 
-struct Wheel(Vec<Binary>);
+struct Wheel {
+    masks: Vec<Binary>,
+    horizontal: f64,
+}
 
 impl Wheel {
-    fn new(image: &GrayImage) -> Self {
+    fn new(image: &GrayImage, horizontal: f64) -> Self {
         let masks = [1., 0.95, 1.05, 0.90, 0.85].map(|scale| {
-            let width = (f64::from(image.width()) * scale).round() as u32;
-            let height = (f64::from(image.height()) * scale).round() as u32;
+            let width = (f64::from(image.width()) * scale * horizontal).round_ties_even() as u32;
+            let height = (f64::from(image.height()) * scale).round_ties_even() as u32;
             let icon = resize(image, width, height, FilterType::Triangle);
             Binary::new(width as usize, height as usize, |x, y| {
                 icon[(x as u32, y as u32)][0] >= 128
             })
         });
-        Self(masks.into())
+        Self {
+            masks: masks.into(),
+            horizontal,
+        }
     }
 
     fn slot(&self, bgr: &[u8]) -> Option<(i32, i32)> {
@@ -140,9 +144,10 @@ impl Wheel {
         if count < 120 {
             return None;
         }
-        self.0.iter().find_map(|glyph| {
+        self.masks.iter().find_map(|glyph| {
             let (x, y) = mask.find(glyph, 0.62, |x, y| {
-                let radius = x.abs_diff(230).pow(2) + y.abs_diff(230).pow(2);
+                let dx = (x.abs_diff(230) as f64 / self.horizontal).round_ties_even() as usize;
+                let radius = dx.pow(2) + y.abs_diff(230).pow(2);
                 (125 * 125..=205 * 205).contains(&radius)
             })?;
             Some((x as i32 + 410, y as i32 + 130))
@@ -202,7 +207,7 @@ mod tests {
     #[test]
     fn confirmed_on_scaled_rod_slots_only_when_highlighted() {
         let rod = template("fishing/wheel_rod_icon.png");
-        let wheel = Wheel::new(&rod);
+        let wheel = Wheel::new(&rod, 1.);
         for (scale, (x, y)) in [(0.90, (642, 191)), (1.05, (642, 182)), (1., (579, 528))] {
             let icon = resize(
                 &rod,
@@ -221,9 +226,25 @@ mod tests {
     }
 
     #[test]
+    fn a_squeezed_side_slot_uses_the_unsqueezed_wheel_radius() {
+        let rod = template("fishing/wheel_rod_icon.png");
+        let wheel = Wheel::new(&rod, 0.75);
+        let icon = resize(
+            &rod,
+            (rod.width() as f64 * 0.75).round_ties_even() as u32,
+            rod.height(),
+            FilterType::Triangle,
+        );
+        let selected = slot_image(&icon, (756, 360), [50, 210, 247]);
+        let slot = wheel.slot(&selected).unwrap();
+        assert!(slot.0.abs_diff(756) <= 3 && slot.1.abs_diff(360) <= 3);
+        assert!(wheel.selected(&selected, slot));
+    }
+
+    #[test]
     fn rejects_unrelated_tool_icons_and_icons_outside_ring() {
         let rod = template("fishing/wheel_rod_icon.png");
-        let wheel = Wheel::new(&rod);
+        let wheel = Wheel::new(&rod, 1.);
         let highlighted = [50, 210, 247];
         for name in [
             "exploration/wheel_tongs_icon.png",

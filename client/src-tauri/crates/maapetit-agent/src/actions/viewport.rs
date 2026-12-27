@@ -1,7 +1,11 @@
 //! Convert the most recent controller image to the 1280×720 action reference.
 //! Recognition boxes are in reference space. Only the desktop input boundary
 //! maps them back to the measured content rectangle.
-use super::cv::{Cv, AREA, LINEAR};
+use super::{
+    cv::{Cv, AREA, LINEAR},
+    input::Session,
+    vision::Frame,
+};
 
 type Point = (i32, i32);
 type Roi = [i32; 4];
@@ -23,6 +27,42 @@ pub(super) enum Anchor {
     Auto,
     Panel,
     Hud,
+}
+
+/// A sequence of observations driving the same held keys or mouse button.
+/// Refuse a changed crop or resolution until the caller can recalibrate
+/// between actions. Reference captures reuse Maa's original frame.
+pub(super) struct Display {
+    pub view: View,
+    width: usize,
+    height: usize,
+    cv: Cv,
+}
+
+impl Display {
+    pub fn measure(session: &Session<'_>) -> Option<Self> {
+        let first = session.capture()?;
+        let (width, height) = (first.width(), first.height());
+        let view = View::detect(first.bgr(), width, height)?;
+        Some(Self {
+            view,
+            width,
+            height,
+            cv: Cv::load()?,
+        })
+    }
+
+    pub fn capture<'a>(&self, session: &'a Session<'a>) -> Option<Frame<'a>> {
+        let frame = session.capture()?;
+        if (frame.width(), frame.height()) != (self.width, self.height) {
+            return None;
+        }
+        let view = View::detect(frame.bgr(), self.width, self.height)?;
+        if self.view != view {
+            return None;
+        }
+        view.frame(session, &self.cv, frame)
+    }
 }
 
 struct Raw<'a> {
@@ -176,6 +216,14 @@ impl View {
         }
         Some(Self([x, 0, w, h]))
     }
+    pub fn frame<'a>(self, session: &'a Session<'a>, cv: &Cv, raw: Frame<'a>) -> Option<Frame<'a>> {
+        if self == REFERENCE && (raw.width(), raw.height()) == (1280, 720) {
+            return Some(raw);
+        }
+        let bytes = self.normalize(cv, raw.bgr(), raw.width());
+        session.frame_bgr(&bytes, 1280, 720)
+    }
+
     pub fn normalize(self, cv: &Cv, data: &[u8], width: usize) -> Vec<u8> {
         let [x, y, w, h] = self.0.map(|v| v as usize);
         let mut crop = Vec::with_capacity(w * h * 3);
@@ -203,6 +251,9 @@ impl View {
     fn aspect(self) -> f64 {
         (self.0[2] as f64 / self.0[3] as f64) / ASPECT
     }
+    pub fn vertical(self) -> f64 {
+        self.aspect().min(1.)
+    }
     pub fn horizontal(self) -> f64 {
         (1. / self.aspect()).min(1.)
     }
@@ -215,7 +266,7 @@ impl View {
         }
     }
     pub fn panel_y(self, y: i32) -> i32 {
-        round(360. + (y - 360) as f64 * self.aspect().min(1.))
+        round(360. + (y - 360) as f64 * self.vertical())
     }
     pub fn band(self, [x, y, w, h]: Roi) -> Roi {
         let px = |i| round(640. + (i - 640) as f64 * self.horizontal());
