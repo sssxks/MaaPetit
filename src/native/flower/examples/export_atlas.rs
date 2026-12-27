@@ -1,4 +1,4 @@
-use petit_flower::npz::Tables;
+use petit_flower::Tables;
 use std::{env, error::Error, fs, path::Path};
 
 // Preserve the shipped UTF-8 JSON layout, including the space after each comma.

@@ -1,5 +1,5 @@
 use super::Result;
-use petit_flower::{npz::Tables, Atlas, Digits};
+use petit_flower::{Atlas, Digits, Tables};
 use std::path::Path;
 
 pub(super) struct Icon {
