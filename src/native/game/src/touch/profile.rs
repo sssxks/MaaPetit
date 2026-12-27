@@ -267,13 +267,16 @@ mod tests {
         scan(250, true, &[[490., 210.]]);
         scan(300, true, &[[490., 210.]]);
         scan(450, true, &[]);
+        // Reuse the last beach observation and recheck on the next frame.
+        scan(488, true, &[[493., 210.]]);
         let stats = session.profile.unwrap();
         assert_eq!(stats.hidden_ms, 100);
         assert_eq!(stats.patrol.hidden_stops, 1);
         assert_eq!(stats.patrol.landing_hidden_ms, 0);
-        assert_eq!(stats.patrol.available_frames, 4);
-        assert_eq!(stats.patrol.detected_frames, 3);
-        assert_eq!(stats.patrol.reachable_frames, 2);
+        assert_eq!(stats.patrol.available_frames, 6);
+        assert_eq!(stats.patrol.detected_frames, 4);
+        assert_eq!(stats.patrol.reachable_frames, 3);
+        assert_eq!(stats.patrol.returned_by_200_ms, 1);
         assert_eq!(stats.patrol.approaches, 1);
         assert_eq!(stats.patrol.above, 1);
         assert_eq!(stats.patrol.lost_shadow, 1);

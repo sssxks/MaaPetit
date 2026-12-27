@@ -285,7 +285,17 @@ impl Session {
         };
         if self.approach.is_some() {
             self.camera.follow(now, None);
-            return self.position(now, gear, shore.filter(|_| pier.is_none()), mask, fish);
+            let command = self.position(now, gear, shore.filter(|_| pier.is_none()), mask, fish)?;
+            if !matches!(command, Command::Settle)
+                || gear != Gear::Ready
+                || pier.is_some()
+                || shore.is_none()
+            {
+                return Some(command);
+            }
+            // Lost the shadow before pressing the rod. There is no cast
+            // animation to settle. Feed this still-valid shore to the patrol
+            // once so it can steer the same pointer and scan the next frame.
         }
         let target = self
             .task
@@ -819,16 +829,43 @@ mod tests {
                 Input::Move { tracking: true, .. }
             ));
         }
-        assert!(matches!(scan(&mut s, 250, &[]), Input::Delay(_)));
-        assert_eq!(s.request(), Request::Scan);
-        assert_eq!(s.task.report().attempts, 0);
+        // The fish disappeared but the beach is still visible. Steering
+        // must continue on the current touch, without a 360 ms blind spot.
         assert!(matches!(
-            scan(&mut s, 600, &[]),
+            scan(&mut s, 250, &[]),
             Input::Move {
                 tracking: false,
                 ..
             }
         ));
+        assert_eq!(s.request(), Request::Scan);
+        assert_eq!(s.task.report().attempts, 0);
+        assert!(matches!(
+            scan(&mut s, 287, &[[402., 190.]]),
+            Input::Move { tracking: true, .. }
+        ));
+        assert_eq!(s.task.report().attempts, 0);
+    }
+
+    #[test]
+    fn a_missing_shore_still_releases_the_thumb_during_approach() {
+        let mut s = Session::continuous(Run::island());
+        let pixels = vec![0; 1280 * 576 * 4];
+        let mut mask = vec![0; 320 * 192];
+        mask[..320 * 84].fill(1);
+        for (at, fish) in [
+            (0, &[][..]),
+            (40, &[[355., 190.]][..]),
+            (80, &[[370., 190.]][..]),
+        ] {
+            let command = s.scan(at, true, &pixels, &mask, fish).unwrap();
+            assert!(matches!(s.input(command), Input::Move { .. }));
+        }
+        mask.fill(0);
+        let command = s.scan(120, true, &pixels, &mask, &[]).unwrap();
+        assert!(matches!(s.input(command), Input::Delay(_)));
+        assert_eq!(s.request(), Request::Scan);
+        assert_eq!(s.task.report().attempts, 0);
     }
 
     #[test]
