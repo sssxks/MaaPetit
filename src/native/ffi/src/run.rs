@@ -5,6 +5,7 @@ use petit_task::{CastAction, CastObservation, End, Mode, PatrolLimits, Request, 
 use std::{ptr, slice};
 
 pub(super) const REEL_GLARE: u32 = 1024;
+pub(super) const CATCH_PROMPT: u32 = 2048;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn maapetit_run_new_v1(patrol: i32, now: u64) -> *mut Session {
@@ -217,12 +218,17 @@ pub unsafe extern "C" fn maapetit_run_frame_v1(
     count: u32,
     out: *mut i32,
 ) -> i32 {
-    if p.is_null() || out.is_null() || flags & !(0xff | REEL_GLARE) != 0 || held > 1 {
+    if p.is_null() || out.is_null() || flags & !(0xff | REEL_GLARE | CATCH_PROMPT) != 0 || held > 1
+    {
         return -1;
     }
     // SAFETY: caller grants exclusive access to a live handle.
     let s = unsafe { &mut *p };
     let ready = flags & 1 != 0;
+    let prompt = flags & CATCH_PROMPT != 0;
+    if prompt && (s.request() != Request::Scan || ready || held != 0) {
+        return -1;
+    }
     let command = match s.request() {
         Request::Scan
             if !ready
@@ -289,8 +295,9 @@ pub unsafe extern "C" fn maapetit_run_frame_v1(
     let Some(command) = command else {
         return -1;
     };
+    let input = s.frame_input(command, now, prompt);
     // SAFETY: caller provides eight writable i32 slots.
-    unsafe { out.cast::<[i32; 8]>().write(encode(s.input(command))) };
+    unsafe { out.cast::<[i32; 8]>().write(encode(input)) };
     0
 }
 
@@ -742,11 +749,19 @@ mod tests {
             assert_eq!(maapetit_run_request_v1(run), 0);
             // Just after OCR, the game can still display the line-out icon.
             // No scene is needed to wait, but an available rod requires one.
-            for (flags, expected) in [(64, 0), (1, -1)] {
+            for (time, flags, expected, command) in [
+                (14120, 64, 0, 0),
+                (14300, 1, -1, 0),
+                (16500, 0, 0, 0), // still in flight
+                (19000, CATCH_PROMPT, 0, 0),
+                (19200, CATCH_PROMPT, 0, 1), // one tap
+                (19700, CATCH_PROMPT, 0, 0),
+                (20000, CATCH_PROMPT, 0, 0),
+            ] {
                 assert_eq!(
                     maapetit_run_frame_v1(
                         run,
-                        14120,
+                        time,
                         flags,
                         0,
                         0,
@@ -760,7 +775,10 @@ mod tests {
                     ),
                     expected
                 );
-                assert_eq!(out[0], 0);
+                assert_eq!(out[0], command);
+                if command == 1 {
+                    assert_eq!(&out[2..6], &[1200, 930, 1200, 930]);
+                }
                 assert_eq!(maapetit_run_request_v1(run), 0);
             }
             maapetit_run_interrupt_v1(run);

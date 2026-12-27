@@ -75,6 +75,23 @@ impl Session {
         self.bobber.as_ref()
     }
 
+    /// A presentation is only actionable while waiting for the rod to
+    /// return. The task owns confirmation, timing and the single tap budget.
+    pub fn frame_input(&mut self, command: Command, now: u64, prompt: bool) -> Input {
+        let input = self.input(command);
+        if matches!(command, Command::Settle) && self.task.confirm_catch_dialogue(now, prompt) {
+            let point = [1200, 930];
+            return Input::Swipe(Gesture {
+                from: point,
+                to: point,
+                duration: 60,
+                hold: 0,
+                settle: 360,
+            });
+        }
+        input
+    }
+
     pub fn input(&mut self, command: Command) -> Input {
         // Only a stationary approach starts a new contact. Let the game
         // register the thumb before moving it on the next fresh observation.

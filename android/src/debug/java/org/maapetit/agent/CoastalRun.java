@@ -361,9 +361,8 @@ public final class CoastalRun extends Instrumentation {
             long begin = SystemClock.elapsedRealtimeNanos();
             long hudDone = 0;
             if (scan != null) {
-                flags = scan.core().hud();
-                // A scan without the gear selector only informs the task
-                // that the rod is unavailable (e.g. during landing).
+                flags = scan.core().scanHud();
+                // Landing dialogue and gear cues need no scene inference.
                 if ((flags & CoastalCore.READY) != 0) {
                     observation = models.scan(scan.core(), mask, moving && !task.tracking());
                     map = observation.mask();

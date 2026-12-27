@@ -195,15 +195,37 @@ pub unsafe extern "C" fn maapetit_coastal_observe_v1(data: *const u8, len: u32) 
 /// The buffer must be readable and immutable for len bytes during this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn maapetit_coastal_observe_v2(data: *const u8, len: u32) -> i32 {
+    // SAFETY: same fixed frame contract.
+    unsafe { observe(data, len, false) }
+}
+
+/// Scan-only cues on the same frame, avoiding a second image transfer.
+///
+/// # Safety
+/// The buffer must be readable and immutable for len bytes during this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_coastal_scan_hud_v1(data: *const u8, len: u32) -> i32 {
+    // SAFETY: same fixed frame contract.
+    unsafe { observe(data, len, true) }
+}
+
+unsafe fn observe(data: *const u8, len: u32, scan: bool) -> i32 {
     if data.is_null() || len != 1280 * 576 * 4 {
         return -1;
     }
     // SAFETY: exact fixed size checked above, validity guaranteed by caller.
     let bgra = unsafe { slice::from_raw_parts(data, len as usize) };
-    match catch_unwind(|| petit_hud::observe_fishing(bgra)) {
-        Ok(Some(o)) => flags(o),
-        _ => -1,
-    }
+    catch_unwind(|| {
+        let Some(o) = petit_hud::observe_fishing(bgra) else {
+            return -1;
+        };
+        let mut result = flags(o);
+        if scan && !o.ready && petit_hud::landing_prompt(bgra) {
+            result |= crate::run::CATCH_PROMPT as i32;
+        }
+        result
+    })
+    .unwrap_or(-1)
 }
 
 pub(super) fn flags(o: petit_hud::FishingObservation) -> i32 {

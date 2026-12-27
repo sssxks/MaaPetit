@@ -12,6 +12,7 @@ final class CoastalCore {
         void maapetit_rod_button_v1(int[] point);
         int maapetit_coastal_rgba_v1(Pointer plane, int length, int[] bgra, int capacity);
         int maapetit_coastal_observe_v2(int[] bgra, int length);
+        int maapetit_coastal_scan_hud_v1(int[] bgra, int length);
         int maapetit_coastal_view_v1(int[] bgra, int length, int[] view, int capacity);
         int maapetit_coastal_aligned_v2(double rx, double ry, double[] fish, int count);
         int maapetit_coastal_drag_v1(int[] point, double rx, double ry, double[] fish, int count);
@@ -47,8 +48,15 @@ final class CoastalCore {
                 size, pixels, size) == 0;
     }
 
+    int scanHud() {
+        return checked(AGENT.maapetit_coastal_scan_hud_v1(pixels, pixels.length * 4));
+    }
+
     int hud() {
-        int flags = AGENT.maapetit_coastal_observe_v2(pixels, pixels.length * 4);
+        return checked(AGENT.maapetit_coastal_observe_v2(pixels, pixels.length * 4));
+    }
+
+    private static int checked(int flags) {
         if (flags < 0) throw new IllegalStateException("HUD detection failed");
         return flags;
     }
