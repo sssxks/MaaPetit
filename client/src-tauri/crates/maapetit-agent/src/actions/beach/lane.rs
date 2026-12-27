@@ -43,9 +43,10 @@ pub(super) fn ocean(cv: &Cv, m: &[u8], mask: Option<&[u8]>) -> Vec<u8> {
     }
     labels
         .iter()
-        .map(|&id| {
+        .enumerate()
+        .map(|(idx, &id)| {
             let (n, other) = counts[id as usize];
-            u8::from(id > 0 && n >= 80 && 4 * other < n)
+            u8::from(id > 0 && n >= 80 && 4 * other < n && m[idx] != 0)
         })
         .collect()
 }

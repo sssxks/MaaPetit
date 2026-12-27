@@ -46,6 +46,7 @@ mod reef;
 mod replay;
 mod reward;
 mod runtime;
+mod sand;
 mod search;
 mod shore;
 mod simulation;

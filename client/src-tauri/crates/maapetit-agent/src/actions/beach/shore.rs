@@ -39,7 +39,7 @@ pub(super) fn pier_hold(m: &[u8]) -> Option<u8> {
 }
 // Consume foreground pixels in 8-connected components. The queue doubles as
 // the list of pixels for accepted components.
-fn components(mut image: Vec<u8>, w: usize, mut visit: impl FnMut(&[usize])) {
+pub(super) fn components(mut image: Vec<u8>, w: usize, mut visit: impl FnMut(&[usize])) {
     let h = image.len() / w;
     let mut pixels = Vec::new();
     for start in 0..image.len() {
