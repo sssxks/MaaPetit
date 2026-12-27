@@ -6,6 +6,14 @@ use crate::workers::{Frame, Team};
 use anyhow::{Result, ensure};
 use std::time::{Duration, Instant};
 
+/// Coordinates of anchors scoring at or below the requested cutoff may
+/// be omitted. Scores and coordinates of surviving anchors are unchanged.
+#[derive(Clone, Copy)]
+pub enum Output {
+    All,
+    BoxesAbove(f32),
+}
+
 /// One reusable execution context. Fill the input before each run.
 pub struct Session {
     model: Model,
@@ -104,10 +112,21 @@ impl Session {
     }
 
     pub fn run(&mut self) -> &[f32] {
-        self.execute::<false>(self.schedule(), |_| {})
+        self.predict(Output::All, None)
     }
-    pub fn trace(&mut self, observer: impl FnMut(Observation<'_>)) -> &[f32] {
-        self.execute::<true>(self.schedule(), observer)
+    pub fn trace(&mut self, mut observer: impl FnMut(Observation<'_>)) -> &[f32] {
+        self.predict(Output::All, Some(&mut observer))
+    }
+
+    pub fn predict(
+        &mut self,
+        output: Output,
+        observer: Option<&mut dyn FnMut(Observation<'_>)>,
+    ) -> &[f32] {
+        match observer {
+            Some(observer) => self.execute::<true>(self.schedule(), output, observer),
+            None => self.execute::<false>(self.schedule(), output, |_| {}),
+        }
     }
 
     fn schedule(&self) -> impl Iterator<Item = (usize, Option<&'static [u8]>)> + use<> {
@@ -118,13 +137,15 @@ impl Session {
     pub(crate) fn resume<'a>(
         &mut self,
         schedule: impl Iterator<Item = (usize, Option<&'a [u8]>)>,
+        output: Output,
     ) -> &[f32] {
-        self.execute::<false>(schedule, |_| {})
+        self.execute::<false>(schedule, output, |_| {})
     }
 
     fn execute<'a, const TRACE: bool>(
         &mut self,
         schedule: impl Iterator<Item = (usize, Option<&'a [u8]>)>,
+        output: Output,
         mut observer: impl FnMut(Observation<'_>),
     ) -> &[f32] {
         let mut frame = self.team.frame();
@@ -152,7 +173,18 @@ impl Session {
                     after,
                     end: offset + words,
                 };
-                dispatch(&mut frame, self.cpu, &step.op, &src, shape, out);
+                if let (Output::BoxesAbove(min), Op::Distribution(p)) = (output, &step.op)
+                    && let Some(logits) = model.anchor_logits(i)
+                {
+                    p.selected(
+                        &src,
+                        src.tensor(logits),
+                        min,
+                        &mut bytemuck::cast_slice_mut(out)[..shape.len()],
+                    );
+                } else {
+                    dispatch(&mut frame, self.cpu, &step.op, &src, shape, out);
+                }
             }
             if let Some(start) = start {
                 let elapsed = start.elapsed();
@@ -196,7 +228,9 @@ impl Inputs<'_> {
         &self.model.shapes[self.ids[i]].dims
     }
     fn words(&self, i: usize) -> &[f32] {
-        let id = self.ids[i];
+        self.tensor(self.ids[i])
+    }
+    fn tensor(&self, id: usize) -> &[f32] {
         let p = self.model.offsets[id];
         let n = self.model.shapes[id].words();
         if p >= self.end {
@@ -428,7 +462,7 @@ fn dispatch(
         Op::Softmax(axis) => kernels::softmax(x.words(0), dims, *axis, out),
         Op::Sigmoid => {
             for (&v, y) in x.words(0).iter().zip(out) {
-                *y = 1. / (1. + (-v).exp());
+                *y = kernels::sigmoid(v);
             }
         }
         Op::Binary(b) => kernels::binary(
@@ -444,7 +478,81 @@ fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::op::{Binary, Quant, Step};
+    use crate::op::{Binary, Projection, Quant, Step};
+
+    #[test]
+    fn box_filter_preserves_both_classes_and_rejects_mixed_anchor_layouts() -> Result<()> {
+        let step = |op, inputs| Step {
+            name: String::new(),
+            op,
+            inputs,
+        };
+        let q = Quant { scale: 1., zero: 0 };
+        let head = |axes| {
+            let projection = Projection {
+                levels: vec![q],
+                probability: Quant {
+                    scale: 1. / 255.,
+                    zero: 0,
+                },
+                kernel: [0; 16],
+                bias: 17,
+                scale: 1.,
+                zero: 0,
+                exp: vec![],
+            };
+            Model::prepare(vec![
+                step(Op::Input(vec![1, 2, 3, 64]), vec![]),
+                step(
+                    Op::Slice {
+                        start: vec![0; 4],
+                        dims: vec![1, 2, 3, 1],
+                    },
+                    vec![0],
+                ),
+                step(Op::Reshape(vec![1, 2, 3]), vec![1]),
+                step(
+                    Op::Slice {
+                        start: vec![0; 4],
+                        dims: vec![1, 1, 3, 64],
+                    },
+                    vec![0],
+                ),
+                step(Op::Quantize(q), vec![3]),
+                step(Op::Distribution(Box::new(projection)), vec![4]),
+                step(Op::Transpose(axes), vec![5]),
+                step(Op::Dequantize(q), vec![6]),
+                step(Op::Reshape(vec![1, 4, 3]), vec![7]),
+                step(Op::Sigmoid, vec![2]),
+                step(
+                    Op::Concat {
+                        axis: 1,
+                        tables: vec![],
+                    },
+                    vec![8, 9],
+                ),
+            ])
+        };
+        let fill = |cpu: &mut Session| {
+            let input = cpu.input_mut();
+            input.fill(0.);
+            input[64] = 1.;
+            input[5 * 64] = 1.;
+        };
+        let mut cpu = Session::new(head(vec![0, 3, 1, 2])?);
+        fill(&mut cpu);
+        let all = cpu.run().to_vec();
+        fill(&mut cpu);
+        let selected = cpu.predict(Output::BoxesAbove(0.5), None);
+        assert_eq!(selected[..12], [0., 17., 17.].repeat(4));
+        assert_eq!(selected[12..], all[12..]);
+        fill(&mut cpu);
+        assert_eq!(cpu.run(), all);
+        let mut mixed = Session::new(head(vec![0, 3, 2, 1])?);
+        fill(&mut mixed);
+        assert_eq!(mixed.predict(Output::BoxesAbove(0.5), None), all);
+        Ok(())
+    }
 
     #[test]
     fn interleaved_pixels_skip_only_the_equivalent_planar_prefix() -> Result<()> {

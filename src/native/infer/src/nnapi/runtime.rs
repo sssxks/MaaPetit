@@ -1,5 +1,5 @@
 use super::{MAGIC, Plan, partition::Partition};
-use crate::{Cpu, Model, Session};
+use crate::{Cpu, Model, Output, Session};
 use anyhow::{Context, Result, ensure};
 use memmap2::MmapMut;
 use std::{
@@ -477,9 +477,9 @@ impl AcceleratedDetector {
     /// The optional counters cover the device subgraph only.
     pub fn run_with_timing(&mut self, timing: Option<&mut DeviceTiming>) -> Result<&[f32]> {
         self.device.compute(timing)?;
-        Ok(self
-            .partition
-            .decode(&mut self.session, |i| &self.device.outputs[i].mapping))
+        Ok(self.partition.decode(&mut self.session, Output::All, |i| {
+            &self.device.outputs[i].mapping
+        }))
     }
 
     pub fn is_accelerated(&self) -> bool {
@@ -489,21 +489,21 @@ impl AcceleratedDetector {
     /// Patrol retries the current frame on CPU, and never resubmits to a
     /// failing driver. The session-owned input stays valid in both modes.
     pub fn run_or_cpu(&mut self) -> &[f32] {
-        self.run_observed(|_| {})
+        self.run_observed(Output::All, |_| {})
     }
 
     /// The callback marks the boundary between a successful device call
     /// and CPU decoding, or the start of CPU inference after a failure.
-    pub fn run_observed(&mut self, submitted: impl FnOnce(bool)) -> &[f32] {
+    pub fn run_observed(&mut self, mode: Output, submitted: impl FnOnce(bool)) -> &[f32] {
         let success = !self.failed && self.device.compute(None).is_ok();
         submitted(success);
         if success {
             return self
                 .partition
-                .decode(&mut self.session, |i| &self.device.outputs[i].mapping);
+                .decode(&mut self.session, mode, |i| &self.device.outputs[i].mapping);
         }
         self.failed = true;
         self.partition
-            .retry(&mut self.session, &self.device.input.mapping)
+            .retry(&mut self.session, &self.device.input.mapping, mode)
     }
 }

@@ -1,7 +1,7 @@
 //! Run the convolution subgraph on the accelerator. Keep the original tape
 //! and its storage plan for the detector head and for CPU fallback.
 use super::Plan;
-use crate::{Model, Session, op::Op, shape::Kind};
+use crate::{Model, Output, Session, op::Op, shape::Kind};
 use anyhow::{Result, ensure};
 
 pub(super) struct Partition {
@@ -82,14 +82,20 @@ impl Partition {
     }
 
     /// Skip the same two input operations on CPU as on the device.
-    pub(super) fn retry<'a>(&self, session: &'a mut Session, input: &[u8]) -> &'a [f32] {
+    pub(super) fn retry<'a>(
+        &self,
+        session: &'a mut Session,
+        input: &[u8],
+        mode: Output,
+    ) -> &'a [f32] {
         let steps = session.model().steps();
-        session.resume((2..steps).map(|i| (i, (i == 2).then_some(input))))
+        session.resume((2..steps).map(|i| (i, (i == 2).then_some(input))), mode)
     }
 
     pub(super) fn decode<'a, 'b>(
         &self,
         session: &'a mut Session,
+        mode: Output,
         output: impl Fn(usize) -> &'b [u8],
     ) -> &'a [f32] {
         // Import each tensor where its producer ran. The planner may reuse
@@ -98,6 +104,7 @@ impl Partition {
             self.schedule
                 .iter()
                 .map(|&(i, slot)| (i, slot.map(&output))),
+            mode,
         )
     }
 }
@@ -161,10 +168,13 @@ mod tests {
         let expected = cpu.run().to_vec();
         assert_eq!(expected, [-4. / 255.; 16]);
         let heads = [[4; 16], [8; 16]];
-        assert_eq!(partition.decode(&mut cpu, |i| &heads[i]), expected);
+        assert_eq!(
+            partition.decode(&mut cpu, Output::All, |i| &heads[i]),
+            expected
+        );
         cpu.input_mut().fill(8. / 255.);
         assert_eq!(cpu.run(), [-8. / 255.; 16]);
-        assert_eq!(partition.retry(&mut cpu, &[4; 16]), expected);
+        assert_eq!(partition.retry(&mut cpu, &[4; 16], Output::All), expected);
         Ok(())
     }
 }

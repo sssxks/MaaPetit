@@ -37,7 +37,8 @@ pub use catch::{
 };
 pub use color::bgr_to_hsv;
 pub use detection::{
-    Fish, FishOutput, Label, coastal_shadows, fish as detect_fish, reticle as classify_reticle,
+    FISH_SCORE_FLOOR, Fish, FishOutput, Label, coastal_shadows, fish as detect_fish,
+    reticle as classify_reticle,
 };
 pub use fishing::{
     DesktopFishing, HookSample, Observation as FishingObservation, exhausted,

@@ -172,6 +172,58 @@ impl Model {
         .then_some(unit)
     }
 
+    /// Recognize a [boxes, sigmoid(scores)] detector. The score input must
+    /// be live at the projection, and a skipped anchor must never influence
+    /// another anchor's coordinates. Unknown heads use the dense kernel.
+    pub(crate) fn anchor_logits(&self, projection: usize) -> Option<usize> {
+        let (last, body) = self.steps.split_last()?;
+        let [boxes, scores] = *last.inputs.as_slice() else {
+            return None;
+        };
+        if !matches!(&last.op, Op::Concat { axis: 1, tables } if tables.is_empty())
+            || !matches!(body[scores].op, Op::Sigmoid)
+        {
+            return None;
+        }
+        let logits = body[scores].inputs[0];
+        let n = self.shapes[projection].dims[2];
+        if logits >= projection
+            || scores <= projection
+            || self.shapes[boxes].dims != [1, 4, n]
+            || !matches!(self.shapes[logits].dims[..], [1, _, count] if count == n)
+        {
+            return None;
+        }
+        // Moving the singleton channel from [1,4,N,1] to [1,1,4,N]
+        // preserves linear order. All subsequent operations must keep N
+        // as the innermost axis, including both halves of the box.
+        for (i, step) in body.iter().enumerate().skip(projection + 1) {
+            let shape = &self.shapes[i].dims;
+            if matches!(step.op, Op::Constant { .. }) {
+                continue;
+            }
+            if shape.last() != Some(&n) {
+                return None;
+            }
+            if step.inputs.contains(&projection) {
+                if !matches!(&step.op, Op::Transpose(p) if p == &[0, 3, 1, 2]) {
+                    return None;
+                }
+            } else {
+                match &step.op {
+                    Op::Dequantize(_)
+                    | Op::Reshape(_)
+                    | Op::Slice { .. }
+                    | Op::Binary(_)
+                    | Op::Sigmoid => {}
+                    Op::Concat { axis, .. } if *axis + 1 < shape.len() => {}
+                    _ => return None,
+                }
+            }
+        }
+        Some(logits)
+    }
+
     pub fn output_shape(&self) -> &[usize] {
         &self.shapes.last().unwrap().dims
     }

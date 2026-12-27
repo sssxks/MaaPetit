@@ -17,6 +17,11 @@ pub(crate) use movement::{concat, gather, pad, slice, transpose};
 
 use crate::op::Quant;
 
+#[inline]
+pub(crate) fn sigmoid(x: f32) -> f32 {
+    1. / (1. + (-x).exp())
+}
+
 pub(crate) fn quantize(x: &[f32], q: Quant, y: &mut [u8]) {
     #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("avx2") {

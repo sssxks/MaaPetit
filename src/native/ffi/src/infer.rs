@@ -1,6 +1,6 @@
 //! Exclusive compiled image-model sessions shared by the mobile adapters.
 use petit_hud::{CatchReader, TOAST_WIDTH};
-use petit_infer::{Cpu, Model, Session};
+use petit_infer::{Cpu, Model, Observation, Output, Session};
 use serde::Serialize;
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
@@ -113,14 +113,19 @@ impl ImageModel {
     }
 
     fn run(&mut self) -> Option<&[f32]> {
+        self.predict(Output::All)
+    }
+
+    fn predict(&mut self, mode: Output) -> Option<&[f32]> {
         match &mut self.session {
             Engine::Cpu(cpu) => {
                 let Some(costs) = &mut self.profile else {
-                    return Some(cpu.run());
+                    return Some(cpu.predict(mode, None));
                 };
-                Some(cpu.trace(|obs| {
-                    record(costs, obs.index, obs.name, obs.operation, obs.elapsed);
-                }))
+                let mut observe = |obs: Observation<'_>| {
+                    record(costs, obs.index, obs.name, obs.operation, obs.elapsed)
+                };
+                Some(cpu.predict(mode, Some(&mut observe)))
             }
             #[cfg(target_os = "android")]
             Engine::Nnapi(nn) => {
@@ -134,11 +139,11 @@ impl ImageModel {
             #[cfg(target_os = "android")]
             Engine::Detector(d) => {
                 let Some(costs) = &mut self.profile else {
-                    return Some(d.run_or_cpu());
+                    return Some(d.run_observed(mode, |_| {}));
                 };
                 let start = std::time::Instant::now();
                 let mut split = None;
-                let output = d.run_observed(|success| {
+                let output = d.run_observed(mode, |success| {
                     if success {
                         split = Some(std::time::Instant::now());
                     }
@@ -376,7 +381,7 @@ pub unsafe extern "C" fn maapetit_fish_detect_v1(
         if fish.session.fish_input(pixels).is_none() {
             return -1;
         }
-        let Some(result) = fish.run() else {
+        let Some(result) = fish.predict(Output::BoxesAbove(petit_hud::FISH_SCORE_FLOOR)) else {
             return -1;
         };
         // SAFETY: result lives until the next run. This ABI uses the same

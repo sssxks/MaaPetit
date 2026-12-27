@@ -32,9 +32,18 @@ fn overlaps([x, y, w, h]: [f32; 4], [ox, oy, ow, oh]: [f32; 4]) -> bool {
     intersection > 0.45 * (w * h + ow * oh - intersection)
 }
 
+const NORMAL_MIN: f64 = 0.28;
+const GOLD_MIN: f64 = 0.35;
+/// Both classes participate in suppression before the per-class cutoff.
+pub const FISH_SCORE_FLOOR: f32 = if NORMAL_MIN < GOLD_MIN {
+    NORMAL_MIN
+} else {
+    GOLD_MIN
+} as f32;
+
 /// Decode [1, 6, 5040] planes and return survivors nearest first.
 pub fn fish(output: &FishOutput) -> Vec<Fish> {
-    decode(output, 0.28, 0.35, 595.)
+    decode(output, NORMAL_MIN, GOLD_MIN, 595.)
 }
 
 /// A dark shadow and a gold rim have different thresholds. Apply the

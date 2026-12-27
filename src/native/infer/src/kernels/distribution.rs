@@ -35,6 +35,28 @@ impl Projection {
         ((dot as f32 * self.scale).round_ties_even() + self.zero as f32) as u8
     }
 
+    /// Sparse detections share one score check across all four sides. Use
+    /// the same sigmoid and inclusive rejection as the dense postprocessor.
+    pub(crate) fn selected(&self, x: &Inputs<'_>, scores: &[f32], min: f32, out: &mut [u8]) {
+        let n = out.len() / 4;
+        let mut location = 0;
+        out.fill(0);
+        for level in 0..x.len() {
+            let table = &self.exp[level * triangle(256)..];
+            for pixel in x.bytes(level).as_chunks::<64>().0 {
+                if !scores
+                    .chunks_exact(n)
+                    .all(|row| super::sigmoid(row[location]) <= min)
+                {
+                    for (side, bins) in pixel.as_chunks::<16>().0.iter().enumerate() {
+                        out[side * n + location] = self.project(bins, table);
+                    }
+                }
+                location += 1;
+            }
+        }
+    }
+
     // One work queue spans all sides and all levels, including the short tail.
     pub(crate) fn run(&self, x: &Inputs<'_>, n: usize, mut start: usize, mut out: &mut [u8]) {
         while !out.is_empty() {

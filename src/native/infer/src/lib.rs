@@ -15,4 +15,4 @@ mod workers;
 pub use compiler::{Calibrator, compile, compile_nnapi, inspect};
 pub use kernels::Cpu;
 pub use model::Model;
-pub use session::{Observation, Session};
+pub use session::{Observation, Output, Session};
