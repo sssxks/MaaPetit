@@ -38,6 +38,7 @@ mod motion;
 mod options;
 mod overlay;
 mod path;
+mod pier;
 mod progress;
 mod pursuit;
 mod recording;
