@@ -1,3 +1,4 @@
+//! Set PETIT_DEVICE to an exact NNAPI driver name to disable automatic selection.
 //! Android standalone benchmark. Pass a planar f32 frame or concatenated validation frames.
 #[cfg(target_os = "android")]
 fn main() -> anyhow::Result<()> {
@@ -10,7 +11,15 @@ fn main() -> anyhow::Result<()> {
     let runs: usize = args[3].parse()?;
     let frames = fs::read(&args[2])?;
     let model = fs::read(&args[1])?;
-    let load = || petit_infer::Accelerator::load(&model, [1, 3, 192, 320], args.len() == 5);
+    let device = std::env::var("PETIT_DEVICE").ok();
+    let load = || {
+        petit_infer::Accelerator::load_on(
+            &model,
+            [1, 3, 192, 320],
+            args.len() == 5,
+            device.as_deref(),
+        )
+    };
     // Exercise teardown with the process and its binder workers still alive.
     let cycles = std::env::var("PETIT_REOPEN").map_or(Ok(0), |v| v.parse::<usize>())?;
     for _ in 0..cycles {

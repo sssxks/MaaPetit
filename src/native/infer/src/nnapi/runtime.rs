@@ -2,7 +2,7 @@ use super::{MAGIC, Plan};
 use anyhow::{Context, Result, ensure};
 use memmap2::MmapMut;
 use std::{
-    ffi::{c_char, c_void},
+    ffi::{CStr, c_char, c_void},
     fs::File,
     os::fd::FromRawFd,
     ptr,
@@ -59,7 +59,9 @@ macro_rules! bindings {
 bindings! {
     _getDeviceCount(*mut u32)->i32;
     _getDevice(u32,*mut Handle)->i32;
+    Device_getName(Handle,*mut *const c_char)->i32;
     Device_getType(Handle,*mut i32)->i32;
+    Model_getSupportedOperationsForDevices(Handle,*const Handle,u32,*mut bool)->i32;
     Model_create(*mut Handle)->i32;
     Model_addOperand(Handle,*const OperandType)->i32;
     Model_setOperandSymmPerChannelQuantParams(Handle,i32,*const ChannelScales)->i32;
@@ -169,6 +171,17 @@ impl Drop for Accelerator {
 
 impl Accelerator {
     pub fn load(bytes: &[u8], shape: [u32; 4], relax: bool) -> Result<Self> {
+        Self::load_on(bytes, shape, relax, None)
+    }
+
+    /// Restrict compilation to one exact NNAPI device name for profiling.
+    /// An unavailable or unsupported device fails without CPU fallback.
+    pub fn load_on(
+        bytes: &[u8],
+        shape: [u32; 4],
+        relax: bool,
+        device: Option<&str>,
+    ) -> Result<Self> {
         let plan = if let Some(data) = bytes.strip_prefix(MAGIC) {
             let (plan, rest): (Plan, _) = postcard::take_from_bytes(data)?;
             ensure!(
@@ -203,11 +216,11 @@ impl Accelerator {
             input: SharedTensor::new(api, len).context("NNAPI input")?,
             output: SharedTensor::new(api, len).context("NNAPI output")?,
         };
-        session.compile(relax)?;
+        session.compile(relax, device)?;
         Ok(session)
     }
 
-    fn compile(&mut self, relax: bool) -> Result<()> {
+    fn compile(&mut self, relax: bool, selected: Option<&str>) -> Result<()> {
         let api = self.api;
         // SAFETY: indices and lengths describe live plan slices. The driver
         // validates the graph. Device pointers are borrowed from the system.
@@ -220,9 +233,18 @@ impl Accelerator {
                 let mut kind = 0;
                 check((api._getDevice)(i, &mut device))?;
                 check((api.Device_getType)(device, &mut kind))?;
-                if kind != 2 {
-                    devices.push(device);
+                if kind == 2 {
+                    continue;
                 }
+                if let Some(selected) = selected {
+                    let mut name = ptr::null();
+                    check((api.Device_getName)(device, &mut name))?;
+                    // NNAPI owns this NUL-terminated name for the device lifetime.
+                    if name.is_null() || CStr::from_ptr(name).to_bytes() != selected.as_bytes() {
+                        continue;
+                    }
+                }
+                devices.push(device);
             }
             ensure!(!devices.is_empty(), "no accelerator");
             check((api.Model_create)(&mut self.model))?;
@@ -277,6 +299,28 @@ impl Accelerator {
             check((api.Model_identifyInputsAndOutputs)(m, 1, &0, 1, &last))?;
             check((api.Model_relaxComputationFloat32toFloat16)(m, relax))?;
             check((api.Model_finish)(m)).context("model finish")?;
+            if let Some(name) = selected {
+                let ops = &self.plan.operations;
+                let mut supported = vec![false; ops.len()];
+                check((api.Model_getSupportedOperationsForDevices)(
+                    m,
+                    devices.as_ptr(),
+                    devices.len() as u32,
+                    supported.as_mut_ptr(),
+                ))
+                .context("query device support")?;
+                let mut missing = std::collections::BTreeMap::new();
+                for (op, allowed) in ops.iter().zip(supported) {
+                    if !allowed {
+                        *missing.entry(op.code).or_insert(0usize) += 1;
+                    }
+                }
+                ensure!(
+                    missing.is_empty(),
+                    "{name}: unsupported operation counts by NNAPI code: {missing:?} ({} operations total)",
+                    ops.len()
+                );
+            }
             check((api.Compilation_createForDevices)(
                 m,
                 devices.as_ptr(),
