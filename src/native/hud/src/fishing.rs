@@ -26,6 +26,16 @@ pub fn observe(bgra: &[u8]) -> Option<Observation> {
     read(bgra, None)
 }
 
+/// The ready-state check only touches the two right-hand controls.
+/// Scanning for targets needs no hook or line search once this succeeds.
+pub fn rod_ready(bgra: &[u8]) -> bool {
+    if bgra.len() != WIDTH * HEIGHT * 4 {
+        return false;
+    }
+    let pixels = bgra.as_chunks::<4>().0;
+    ready(pixels) || ready(&pixels[23..])
+}
+
 /// Best partial match in the same pass that looks for the hook. Counts
 /// are diagnostic only. Neither a partial match nor a dip starts reeling.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -65,7 +75,7 @@ fn read(bgra: &[u8], best: Option<&mut HookSample>) -> Option<Observation> {
     let shifted = &pixels[23..];
     let wheel = wheel(pixels).max(wheel(shifted));
     let reel = wheel == Wheel::Visible;
-    let ready = ready(pixels) || ready(shifted);
+    let ready = rod_ready(bgra);
     Some(Observation {
         bite: hook(pixels, 32..528, &[20, 18, 16, 14, 12, 22], best),
         red: red_line(pixels),

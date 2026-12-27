@@ -241,6 +241,11 @@ unsafe fn observe(data: *const u8, len: u32, scan: bool, tools: bool) -> i32 {
     // SAFETY: exact fixed size checked above, validity guaranteed by caller.
     let bgra = unsafe { slice::from_raw_parts(data, len as usize) };
     catch_unwind(|| {
+        // A ready scan uses only the rod bit. Keep the full observation
+        // before pressing and during a cast, and on ambiguous screens.
+        if tools && scan && petit_hud::rod_ready(bgra) {
+            return 1;
+        }
         let Some(o) = petit_hud::observe_fishing(bgra) else {
             return -1;
         };
@@ -363,6 +368,36 @@ pub unsafe extern "C" fn maapetit_rod_button_v1(point: *mut i32) {
 mod tests {
     use super::*;
     use crate::run::{REEL_GLARE, ROD_IN_MENU};
+
+    #[test]
+    fn skip_fight_cues_only_on_ready_gear_scans() {
+        let mut frame = vec![[0u8; 4]; 1280 * 576];
+        for y in 100..300 {
+            frame[y * 1280 + 600 - y / 2] = [45, 45, 255, 0];
+        }
+        let read = |pixels: &[[u8; 4]], scan, gear| {
+            let b = pixels.as_flattened();
+            // SAFETY: pixels owns an entire frame for the call.
+            unsafe { observe(b.as_ptr(), b.len() as u32, scan, gear) }
+        };
+        assert_eq!(read(&frame, true, true), 8);
+        for (x, y) in [
+            (1135, 286),
+            (1162, 258),
+            (1190, 286),
+            (1162, 312),
+            (1120, 452),
+            (1124, 440),
+            (1128, 428),
+            (1140, 420),
+            (1152, 412),
+        ] {
+            frame[y * 1280 + x + 23] = [255; 4];
+        }
+        assert_eq!(read(&frame, true, true), 1);
+        assert_eq!(read(&frame, false, true), 1 | 8);
+        assert_eq!(read(&frame, true, false), 1 | 8);
+    }
 
     #[test]
     fn shifted_menu_masks_glare_but_never_a_real_wheel() {

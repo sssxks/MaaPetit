@@ -42,7 +42,7 @@ pub use detection::{
 };
 pub use fishing::{
     DesktopFishing, HookSample, Observation as FishingObservation, ToolCue, exhausted,
-    observe as observe_fishing, observe_hook, tool_cue,
+    observe as observe_fishing, observe_hook, rod_ready, tool_cue,
 };
 pub use flower::{
     BOTTOM_SHADE_Y, DRAG_BOTTOM, DRAG_SIDE, DRAG_TOP, DragArea, HEADER_BOTTOM, clear_of_controls,

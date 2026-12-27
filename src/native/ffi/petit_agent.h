@@ -34,7 +34,8 @@ int32_t maapetit_coastal_observe_v1(const uint8_t *bgra, uint32_t len);
 int32_t maapetit_coastal_observe_v2(const uint8_t *bgra, uint32_t len);
 /* For SCAN requests only. Also reports PETIT_CATCH_PROMPT or PETIT_CATCH_STORY. */
 int32_t maapetit_coastal_scan_hud_v1(const uint8_t *bgra, uint32_t len);
-/* SCAN (scan=1) or unheld AIM (scan=0), for run_frame_v2 only. */
+/* SCAN (scan=1) or unheld AIM (scan=0), for run_frame_v2 only.
+ * A ready SCAN returns only PETIT_READY. Use observe_v2 for fight cues. */
 int32_t maapetit_coastal_gear_hud_v1(const uint8_t *bgra, uint32_t len, uint32_t scan);
 /* Copy a packed 1280x576 RGBA plane to disjoint BGRA storage. Byte lengths.
  * 0 on success, 1 if Bitmap unpremultiplication is needed, -1 on bad buffers. */
