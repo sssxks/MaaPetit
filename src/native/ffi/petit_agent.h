@@ -52,14 +52,22 @@ typedef petit_fish petit_model;
 enum petit_model_kind {
     PETIT_MODEL_FISH = 1, PETIT_MODEL_COAST = 2,
     PETIT_MODEL_RETICLE = 3, PETIT_MODEL_TEXT_LINE = 4,
-    PETIT_MODEL_COAST_NNAPI = 5, PETIT_MODEL_COAST_NNAPI_FP16 = 6
+    PETIT_MODEL_COAST_NNAPI = 5, PETIT_MODEL_COAST_NNAPI_FP16 = 6,
+    /* Android only. Use fish_detect or model_rgb. Returns null for an
+     * unsupported graph or driver. Runtime errors retry on CPU. */
+    PETIT_MODEL_FISH_NNAPI = 7
 };
 petit_model *maapetit_model_new_v1(const uint8_t *model, uint32_t len, uint32_t kind,
                                    uint32_t threads, int32_t profile);
+/* Nonzero while the session uses an accelerator. */
+int32_t maapetit_model_accelerated_v1(const petit_model *session);
 /* The session owns both buffers. Count must match the number of floats.
  * Fill input before run, then consume output before the next session call.
  * A null pointer indicates an error. Never free either tensor pointer. */
 float *maapetit_model_input_v1(petit_model *session, uint32_t count);
+/* PETIT_MODEL_FISH_NNAPI takes 640x384 interleaved RGB bytes with the
+ * same borrow rules as model_input. Other kinds return null. */
+uint8_t *maapetit_model_rgb_v1(petit_model *session, uint32_t bytes);
 const float *maapetit_model_run_v1(petit_model *session, uint32_t count);
 uint32_t maapetit_model_profile_v1(const petit_model *session, uint8_t *out, uint32_t capacity);
 void maapetit_model_free_v1(petit_model *session);

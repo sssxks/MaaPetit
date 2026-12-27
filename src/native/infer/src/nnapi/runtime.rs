@@ -449,7 +449,15 @@ impl AcceleratedDetector {
     /// Patrol retries the current frame on CPU, and never resubmits to a
     /// failing driver. The session-owned input stays valid in both modes.
     pub fn run_or_cpu(&mut self) -> &[f32] {
-        if !self.failed && self.device.compute().is_ok() {
+        self.run_observed(|_| {})
+    }
+
+    /// The callback marks the boundary between a successful device call
+    /// and CPU decoding, or the start of CPU inference after a failure.
+    pub fn run_observed(&mut self, submitted: impl FnOnce(bool)) -> &[f32] {
+        let success = !self.failed && self.device.compute().is_ok();
+        submitted(success);
+        if success {
             return self
                 .partition
                 .decode(&mut self.session, |i| &self.device.outputs[i].mapping);

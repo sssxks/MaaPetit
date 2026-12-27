@@ -1,5 +1,6 @@
 // Minimal C++20 client for the Rust image inference ABI. Build the Android
-// agent with --features infer. Input and output files contain planar f32.
+// agent with --features infer. fish-nnapi reads NHWC RGB bytes.
+// Other inputs and all outputs contain planar f32.
 #include "../petit_agent.h"
 #include <cstdio>
 #include <memory>
@@ -8,13 +9,14 @@
 
 int main(int argc, char** argv) {
     if (argc != 5) {
-        std::fprintf(stderr, "usage: image_session fish|coast|nnapi MODEL INPUT OUTPUT\n");
+        std::fprintf(stderr, "usage: image_session fish|fish-nnapi|coast|nnapi MODEL INPUT OUTPUT\n");
         return 2;
     }
     const std::string_view mode = argv[1];
-    const bool fish = mode == "fish";
+    const bool rgb = mode == "fish-nnapi";
+    const bool fish = rgb || mode == "fish";
     if (!fish && mode != "coast" && mode != "nnapi") return 2;
-    const auto kind = fish ? PETIT_MODEL_FISH :
+    const auto kind = rgb ? PETIT_MODEL_FISH_NNAPI : fish ? PETIT_MODEL_FISH :
         mode == "coast" ? PETIT_MODEL_COAST : PETIT_MODEL_COAST_NNAPI_FP16;
     const uint32_t inputs = fish ? 3 * 384 * 640 : 3 * 192 * 320;
     const uint32_t outputs = fish ? 6 * 5040 : inputs;
@@ -39,10 +41,10 @@ int main(int argc, char** argv) {
     File result(std::fopen(argv[4], "wb"), std::fclose);
     if (!result) return 3;
     for (;;) {
-        // An existing image pipeline can write its NCHW data here directly.
-        float* input = maapetit_model_input_v1(session.get(), inputs);
+        void* input = rgb ? static_cast<void*>(maapetit_model_rgb_v1(session.get(), inputs))
+                          : static_cast<void*>(maapetit_model_input_v1(session.get(), inputs));
         if (!input) return 4;
-        const auto size = inputs * sizeof(float);
+        const auto size = rgb ? inputs : inputs * sizeof(float);
         const auto read = std::fread(input, 1, size, frames.get());
         if (!read && std::feof(frames.get())) return std::fflush(result.get()) ? 3 : 0;
         if (read != size) return 3;

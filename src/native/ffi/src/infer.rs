@@ -16,6 +16,8 @@ enum Engine {
     Cpu(Session),
     #[cfg(target_os = "android")]
     Nnapi(petit_infer::Accelerator),
+    #[cfg(target_os = "android")]
+    Detector(Box<petit_infer::AcceleratedDetector>),
 }
 
 impl Engine {
@@ -23,16 +25,33 @@ impl Engine {
         match self {
             Self::Cpu(cpu) => Some(cpu),
             #[cfg(target_os = "android")]
-            Self::Nnapi(_) => None,
+            Self::Nnapi(_) | Self::Detector(_) => None,
         }
     }
 
-    fn input_mut(&mut self) -> &mut [f32] {
+    fn input_mut(&mut self) -> Option<&mut [f32]> {
         match self {
-            Self::Cpu(cpu) => cpu.input_mut(),
+            Self::Cpu(cpu) => Some(cpu.input_mut()),
             #[cfg(target_os = "android")]
-            Self::Nnapi(nn) => nn.input_mut(),
+            Self::Nnapi(nn) => Some(nn.input_mut()),
+            #[cfg(target_os = "android")]
+            Self::Detector(_) => None,
         }
+    }
+
+    fn rgb_mut(&mut self) -> Option<&mut [u8]> {
+        #[cfg(target_os = "android")]
+        if let Self::Detector(d) = self {
+            return Some(d.input_mut());
+        }
+        None
+    }
+
+    fn fish_input(&mut self, pixels: &[u8]) -> Option<()> {
+        if let Some(rgb) = self.rgb_mut() {
+            return petit_hud::fish_rgb(pixels, rgb);
+        }
+        petit_hud::fish_tensor(pixels, self.input_mut()?)
     }
 }
 
@@ -49,13 +68,31 @@ struct Args {
     op_name: &'static str,
 }
 
+#[cfg(target_os = "android")]
+fn record(costs: &mut Vec<Cost>, name: &'static str, elapsed: std::time::Duration) {
+    let i = costs
+        .iter()
+        .position(|cost| cost.args.op_name == name)
+        .unwrap_or_else(|| {
+            costs.push(Cost {
+                name: format!("{name}_kernel_time"),
+                args: Args { op_name: name },
+                dur: 0.,
+                calls: 0,
+            });
+            costs.len() - 1
+        });
+    costs[i].dur += elapsed.as_secs_f64() * 1e6;
+    costs[i].calls += 1;
+}
+
 impl ImageModel {
     pub(super) fn line(&mut self, line: petit_hud::TextLine<'_>) -> Option<&[f32]> {
         self.session
             .cpu()?
             .set_text_width(line.model_width())
             .ok()?;
-        if !line.write(self.session.input_mut()) {
+        if !line.write(self.session.input_mut()?) {
             return None;
         }
         self.run()
@@ -69,16 +106,27 @@ impl ImageModel {
                 let start = self.profile.as_ref().map(|_| std::time::Instant::now());
                 let output = nn.run().ok()?;
                 if let (Some(costs), Some(start)) = (&mut self.profile, start) {
-                    if costs.is_empty() {
-                        costs.push(Cost {
-                            name: "NNAPI_kernel_time".into(),
-                            args: Args { op_name: "NNAPI" },
-                            dur: 0.,
-                            calls: 0,
-                        });
+                    record(costs, "NNAPI", start.elapsed());
+                }
+                return Some(output);
+            }
+            #[cfg(target_os = "android")]
+            Engine::Detector(d) => {
+                let Some(costs) = &mut self.profile else {
+                    return Some(d.run_or_cpu());
+                };
+                let start = std::time::Instant::now();
+                let mut split = None;
+                let output = d.run_observed(|success| {
+                    if success {
+                        split = Some(std::time::Instant::now());
                     }
-                    costs[0].dur += start.elapsed().as_secs_f64() * 1e6;
-                    costs[0].calls += 1;
+                });
+                if let Some(split) = split {
+                    record(costs, "NNAPI", split - start);
+                    record(costs, "Decode", split.elapsed());
+                } else {
+                    record(costs, "CPU_fallback", start.elapsed());
                 }
                 return Some(output);
             }
@@ -135,6 +183,8 @@ pub unsafe extern "C" fn maapetit_model_new_v1(
         let model = Model::load(bytes).ok()?;
         let (input, output): (&[usize], &[usize]) = match kind {
             1 => (&[1, 3, 384, 640], &[1, 6, 5040]),
+            #[cfg(target_os = "android")]
+            7 => (&[1, 3, 384, 640], &[1, 6, 5040]),
             2 => (&[1, 3, 192, 320], &[1, 3, 192, 320]),
             3 => (&[1, 3, 96, 96], &[1, 4]),
             4 if model.is_text_line() => {
@@ -145,6 +195,23 @@ pub unsafe extern "C" fn maapetit_model_new_v1(
         };
         if model.input_shape() != input || model.output_shape() != output {
             return None;
+        }
+        #[cfg(target_os = "android")]
+        if kind == 7 {
+            let mut detector =
+                petit_infer::AcceleratedDetector::load_on(model, threads as usize, true, None)
+                    .ok()?;
+            // Some drivers defer compilation. Exercise the complete device
+            // graph before the task touches the screen.
+            detector.input_mut().fill(114);
+            let values = detector.run().ok()?;
+            if !values.iter().all(|x| x.is_finite()) {
+                return None;
+            }
+            return Some(Box::into_raw(Box::new(ImageModel {
+                session: Engine::Detector(Box::new(detector)),
+                profile,
+            })));
         }
         let session = Session::parallel(model, Cpu::detect(), threads as usize).ok()?;
         let session = Engine::Cpu(session);
@@ -164,11 +231,47 @@ pub unsafe extern "C" fn maapetit_model_input_v1(model: *mut ImageModel, count: 
     let Some(model) = (unsafe { model.as_mut() }) else {
         return ptr::null_mut();
     };
-    let data = model.session.input_mut();
+    let Some(data) = model.session.input_mut() else {
+        return ptr::null_mut();
+    };
     if data.len() != count as usize {
         return ptr::null_mut();
     }
     data.as_mut_ptr()
+}
+
+/// # Safety
+/// Pass a live quiescent model handle. A failed NNAPI detector reports
+/// CPU once it has retried its first failed frame.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_model_accelerated_v1(model: *const ImageModel) -> i32 {
+    // SAFETY: caller guarantees a live model with no concurrent writer.
+    let Some(model) = (unsafe { model.as_ref() }) else {
+        return 0;
+    };
+    match &model.session {
+        Engine::Cpu(_) => 0,
+        #[cfg(target_os = "android")]
+        Engine::Nnapi(_) => 1,
+        #[cfg(target_os = "android")]
+        Engine::Detector(d) => i32::from(d.is_accelerated()),
+    }
+}
+
+/// # Safety
+/// As for maapetit_model_input_v1. Only accelerated detectors expose
+/// interleaved RGB bytes, and count is the number of bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maapetit_model_rgb_v1(model: *mut ImageModel, count: u32) -> *mut u8 {
+    // SAFETY: caller owns this session exclusively.
+    let Some(model) = (unsafe { model.as_mut() }) else {
+        return ptr::null_mut();
+    };
+    model
+        .session
+        .rgb_mut()
+        .filter(|rgb| rgb.len() == count as usize)
+        .map_or(ptr::null_mut(), <[u8]>::as_mut_ptr)
 }
 
 /// # Safety
@@ -184,6 +287,8 @@ pub unsafe extern "C" fn maapetit_model_run_v1(model: *mut ImageModel, count: u3
         Engine::Cpu(cpu) => cpu.model().output_shape().iter().product::<usize>(),
         #[cfg(target_os = "android")]
         Engine::Nnapi(_) => 3 * 192 * 320,
+        #[cfg(target_os = "android")]
+        Engine::Detector(_) => 6 * 5040,
     };
     if expected != count as usize {
         return ptr::null();
@@ -235,7 +340,7 @@ pub unsafe extern "C" fn maapetit_catch_recognize_v1(
         if classes != reader.classes() {
             return -2;
         }
-        if !petit_hud::catch_input(pixels, model.session.input_mut()) {
+        if !petit_hud::catch_input(pixels, cpu.input_mut()) {
             return -1;
         }
         model
@@ -263,7 +368,7 @@ pub unsafe extern "C" fn maapetit_fish_detect_v1(
     // SAFETY: caller provides an exclusive session and a full-sized frame.
     let (fish, pixels) = unsafe { (&mut *fish, slice::from_raw_parts(data, len as usize)) };
     catch_unwind(AssertUnwindSafe(|| {
-        if petit_hud::fish_tensor(pixels, fish.session.input_mut()).is_none() {
+        if fish.session.fish_input(pixels).is_none() {
             return -1;
         }
         let Some(result) = fish.run() else {
