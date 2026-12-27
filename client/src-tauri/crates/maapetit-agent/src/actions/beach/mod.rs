@@ -37,6 +37,7 @@ mod lane;
 mod motion;
 mod options;
 mod overlay;
+mod path;
 mod progress;
 mod pursuit;
 mod recording;

@@ -66,6 +66,8 @@ pub(super) struct Run<H: Host> {
     pub sprint_frame: Option<Image<H>>,
     pub dir: Option<Direction>,
     pub yaw: f64,
+    pub path: super::path::Path,
+    pub heading: super::path::Heading,
     pub pitch: i32,
     pub overhead: bool,
     pub cooldown: f64,
@@ -137,6 +139,8 @@ impl<H: Host> Run<H> {
             sprint_at: -999.,
             sprint_frame: None,
             yaw: 0.,
+            path: Default::default(),
+            heading: Default::default(),
             pitch: 0,
             overhead: false,
             cooldown: 0.,
@@ -208,6 +212,7 @@ impl<H: Host> Run<H> {
         let dx = dx.clamp(-8192, 8192);
         self.io.turn(dx, dy.clamp(-280, 280))?;
         self.yaw += dx as f64 / scale;
+        self.path.turn(dx as f64 / scale);
         self.io.check()
     }
     pub fn camera(&mut self, dx: i32, dy: i32) -> Result {

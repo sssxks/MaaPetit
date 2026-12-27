@@ -399,6 +399,7 @@ impl<H: Host> Run<H> {
                 self.retry_at = self.now() + 0.6;
             }
         }
+        self.heading.arm();
         if !self.opts.contour {
             self.sand.finish();
         }

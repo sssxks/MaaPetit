@@ -255,7 +255,7 @@ impl<H: Host> Run<H> {
                 if pivots > 16 {
                     return Err(Stop::RouteLost("沿岸转向未能收敛，已停步。"));
                 }
-                self.camera(dx, 0)?;
+                self.patrol_turn(dx)?;
                 self.io.wait(0.085)?;
                 progress.reset();
                 continue;
@@ -306,6 +306,7 @@ impl<H: Host> Run<H> {
             };
             self.walk(Walk::FORWARD)?;
             self.sprint(&f, if near_pier { "detour" } else { "cruise" })?;
+            self.path.step(self.walk, now);
             if dx != 0 {
                 self.camera(dx, 0)?
             }
