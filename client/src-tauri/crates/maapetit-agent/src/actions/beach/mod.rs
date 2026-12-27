@@ -24,6 +24,7 @@ impl Detection {
 mod desktop;
 mod motion;
 mod options;
+mod recording;
 #[cfg(test)]
 mod replay;
 mod reward;
