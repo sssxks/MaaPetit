@@ -61,13 +61,23 @@ fn color(bgr: &[[u8; 3]], x: usize, y: usize) -> [u8; 3] {
     }
     sums.map(|n| (n as f64 / 64.).round_ties_even() as u8)
 }
-fn resize(src: &[u8], w: usize, h: usize) -> Vec<u8> {
-    let height = src.len() / W;
-    let mut out = vec![0; w * h];
-    for y in 0..h {
-        let row = y * height / h * W;
-        for x in 0..w {
-            out[y * w + x] = src[row + x * W / w];
+fn resize(src: &[u8]) -> Vec<u8> {
+    let h = src.len() / W;
+    let mut out = vec![0; 1280 * 720];
+    for (y, row) in src.chunks_exact(W).enumerate() {
+        let start = (y * 720).div_ceil(h) * 1280;
+        let end = ((y + 1) * 720).div_ceil(h) * 1280;
+        let (first, rest) = out[start..end].split_at_mut(1280);
+        for (dst, &[a, b, c]) in first
+            .as_chunks_mut::<8>()
+            .0
+            .iter_mut()
+            .zip(row.as_chunks::<3>().0)
+        {
+            *dst = [a, a, a, b, b, b, c, c];
+        }
+        for other in rest.chunks_exact_mut(1280) {
+            other.copy_from_slice(first);
         }
     }
     out
@@ -191,7 +201,7 @@ fn guided(bgr: &[u8], water: &[u8], line: &[u8], soil: &[u8], gate: bool) -> Opt
     if gate {
         let halo = ellipse(&compact(line), W, 16, true);
         let mut kept = vec![0; SIZE];
-        mask::regions::<W, H>(compact(&resize(&out, 1280, 720)), |_, pts| {
+        mask::regions::<W, H>(compact(&resize(&out)), |_, pts| {
             if pts.iter().any(|&i| halo[i] != 0) {
                 for &i in pts {
                     kept[i] = 255;
@@ -200,7 +210,7 @@ fn guided(bgr: &[u8], water: &[u8], line: &[u8], soil: &[u8], gate: bool) -> Opt
         });
         out = kept;
     }
-    out.contains(&255).then(|| resize(&out, 1280, 720))
+    out.contains(&255).then(|| resize(&out))
 }
 
 impl Model {
@@ -212,9 +222,9 @@ impl Model {
                 .map(|&v| u8::from(v >= t) * 255)
                 .collect::<Vec<_>>()
         };
-        let mut line = resize(&plane(1, 0.42), 1280, 720);
-        let water = resize(&open(&plane(2, 0.50)), 1280, 720);
-        let mut soil = resize(&open(&plane(3, 0.45)), 1280, 720);
+        let mut line = resize(&plane(1, 0.42));
+        let water = resize(&open(&plane(2, 0.50)));
+        let mut soil = resize(&open(&plane(3, 0.45)));
         let mut n = 0;
         for (s, &w) in soil.iter_mut().zip(&water) {
             *s &= !w;

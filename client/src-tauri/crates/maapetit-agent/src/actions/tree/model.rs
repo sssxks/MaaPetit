@@ -16,30 +16,40 @@ pub(super) struct Masks {
 }
 
 fn prepare(view: &[u8], out: &mut [f32]) {
-    const X: [&[f32]; 3] = [
-        &[0.375, 0.375, 0.25],
-        &[0.125, 0.375, 0.375, 0.125],
-        &[0.25, 0.375, 0.375],
-    ];
-    const Y: [[f32; 3]; 2] = [[0.4, 0.4, 0.2], [0.2, 0.4, 0.4]];
-    let pixels = view.as_chunks::<3>().0;
+    // 1280 -> 480 repeats exactly after eight input pixels. Keep horizontal
+    // sums in eighths until the vertical pass to preserve INTER_AREA ties.
+    let mut rows = [[0u16; 480 * 3]; 3];
     for y in 0..288 {
-        for x in 0..480 {
-            let mut sum = [0f32; 3];
-            for (dy, wy) in Y[y % 2].into_iter().enumerate() {
-                let row = (y * 5 / 2 + dy) * 1280 + x * 8 / 3;
-                let mut horizontal = [0f32; 3];
-                for (px, &wx) in pixels[row..].iter().zip(X[x % 3]) {
-                    for c in 0..3 {
-                        horizontal[c] += f32::from(px[2 - c]) * wx;
-                    }
-                }
+        let sy = y * 5 / 2;
+        for (k, buf) in rows.iter_mut().enumerate() {
+            let start = (sy + k) * 3840;
+            for (src, dst) in view[start..start + 3840]
+                .as_chunks::<24>()
+                .0
+                .iter()
+                .zip(buf.as_chunks_mut::<9>().0)
+            {
                 for c in 0..3 {
-                    sum[c] += horizontal[c] * wy;
+                    let sample = |i: usize| u16::from(src[3 * i + 2 - c]);
+                    dst[c] = 3 * (sample(0) + sample(1)) + 2 * sample(2);
+                    dst[3 + c] = sample(2) + 3 * (sample(3) + sample(4)) + sample(5);
+                    dst[6 + c] = 2 * sample(5) + 3 * (sample(6) + sample(7));
                 }
             }
-            for c in 0..3 {
-                out[c * N + y * 480 + x] = sum[c].round_ties_even() * (1. / 255.);
+        }
+        let (a, b) = if y % 2 == 0 {
+            (0.05, 0.025)
+        } else {
+            (0.025, 0.05)
+        };
+        for c in 0..3 {
+            let start = c * N + y * 480;
+            for (x, val) in out[start..start + 480].iter_mut().enumerate() {
+                let j = x * 3 + c;
+                let sum = f32::from(rows[0][j]) * a
+                    + f32::from(rows[1][j]) * 0.05
+                    + f32::from(rows[2][j]) * b;
+                *val = sum.round_ties_even() * (1. / 255.);
             }
         }
     }
@@ -138,20 +148,36 @@ impl Model {
         let mut out = vec![0; AREA];
         let mut seeds = Vec::new();
         for y in 92..720 {
-            for x in 0..1280 {
-                if hud(x, y)
-                    || ((306..395).contains(&y) && (609..679).contains(&x))
-                    || ((395..459).contains(&y) && (607..664).contains(&x))
+            // Bilinear interpolation cannot raise a block above its largest
+            // source sample. Six input columns feed 16 output columns, with a
+            // one-column halo at each edge. Leave margin for f32 rounding.
+            let row = (((y as f64 + 0.5) * 0.4 - 0.5) as usize).min(287);
+            let top = &p[row * 480..][..480];
+            let bottom = &p[(row + 1).min(287) * 480..][..480];
+            for block in 0usize..80 {
+                let range = (block * 6).saturating_sub(1)..(block * 6 + 7).min(480);
+                if top[range.clone()]
+                    .iter()
+                    .zip(&bottom[range])
+                    .all(|(&a, &b)| a < 0.24 && b < 0.24)
                 {
                     continue;
                 }
-                let i = y * 1280 + x;
-                let value = sample(p, x, y);
-                if value >= 0.50 {
-                    out[i] = 255;
-                    seeds.push(i)
-                } else if value >= 0.25 {
-                    out[i] = 1
+                for x in 16 * block..16 * block + 16 {
+                    if hud(x, y)
+                        || ((306..395).contains(&y) && (609..679).contains(&x))
+                        || ((395..459).contains(&y) && (607..664).contains(&x))
+                    {
+                        continue;
+                    }
+                    let i = y * 1280 + x;
+                    let value = sample(p, x, y);
+                    if value >= 0.50 {
+                        out[i] = 255;
+                        seeds.push(i)
+                    } else if value >= 0.25 {
+                        out[i] = 1;
+                    }
                 }
             }
         }
