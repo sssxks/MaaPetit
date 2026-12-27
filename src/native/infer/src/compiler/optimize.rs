@@ -190,7 +190,15 @@ fn distribution(i: usize, steps: &mut [Step], shapes: &[Shape]) {
     steps[i].op = Op::Distribution(Box::new(projection));
 }
 
-pub(super) fn optimize(mut steps: Vec<Step>, shapes: &[Shape]) -> Vec<Step> {
+pub(super) fn optimize(steps: Vec<Step>, shapes: &[Shape]) -> Vec<Step> {
+    optimize_with(steps, shapes, |_, _| {})
+}
+
+pub(super) fn optimize_with(
+    mut steps: Vec<Step>,
+    shapes: &[Shape],
+    keep: impl FnMut(usize, &Op),
+) -> Vec<Step> {
     let mut uses = vec![0; steps.len()];
     for step in &steps {
         for &src in &step.inputs {
@@ -216,10 +224,14 @@ pub(super) fn optimize(mut steps: Vec<Step>, shapes: &[Shape]) -> Vec<Step> {
             }
         }
     }
-    compact(steps)
+    compact_with(steps, keep)
 }
 
 pub(super) fn compact(steps: Vec<Step>) -> Vec<Step> {
+    compact_with(steps, |_, _| {})
+}
+
+fn compact_with(steps: Vec<Step>, mut keep: impl FnMut(usize, &Op)) -> Vec<Step> {
     let mut live = vec![false; steps.len()];
     *live.last_mut().unwrap() = true;
     for (i, s) in steps.iter().enumerate().rev() {
@@ -237,6 +249,7 @@ pub(super) fn compact(steps: Vec<Step>) -> Vec<Step> {
                 *src = ids[*src];
             }
             ids[i] = compact.len();
+            keep(i, &step.op);
             compact.push(step);
         }
     }

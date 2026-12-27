@@ -1,10 +1,11 @@
-use crate::op::{Op, Step};
+use crate::op::{Op, Quant, Step};
 use crate::shape::{self, Kind, Shape};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 const MAGIC: &[u8] = b"PETIT\x02";
+const CALIBRATED: &[u8] = b"PETIT\x03";
 const MAX_ARENA_WORDS: usize = 128 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
@@ -12,6 +13,38 @@ struct Artifact {
     fused_resize: bool,
     steps: Vec<Step>,
     offsets: Vec<usize>,
+}
+
+/// Absolute units lost when the CPU compiler folds scale ratios into
+/// convolution multipliers, activation lookups and concatenation tables.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) enum Calibration {
+    #[default]
+    Implicit,
+    Output(Quant),
+    Silu {
+        linear: Quant,
+        output: Quant,
+    },
+}
+
+impl Calibration {
+    fn validate(self, op: &Op) -> Result<()> {
+        match (self, op) {
+            (Self::Implicit, _) => Ok(()),
+            (Self::Output(q), Op::Conv(c)) if c.activation.is_empty() && c.zero == q.zero => {
+                q.validate()
+            }
+            (Self::Output(q), Op::Concat { .. }) => q.validate(),
+            (Self::Silu { linear, output }, Op::Conv(c))
+                if !c.activation.is_empty() && c.zero == linear.zero =>
+            {
+                linear.validate()?;
+                output.validate()
+            }
+            _ => anyhow::bail!("invalid calibration for {}", op.label()),
+        }
+    }
 }
 
 /// A single-input, single-output graph with a concrete storage plan. No ONNX runtime or parser is
@@ -22,17 +55,33 @@ pub struct Model {
     pub(crate) shapes: Vec<Shape>,
     pub(crate) offsets: Vec<usize>,
     pub(crate) words: usize,
+    pub(crate) calibration: Vec<Calibration>,
 }
 
 impl Model {
     pub fn load(bytes: &[u8]) -> Result<Self> {
+        let calibrated = bytes.starts_with(CALIBRATED);
         let data = bytes
-            .strip_prefix(MAGIC)
+            .strip_prefix(if calibrated { CALIBRATED } else { MAGIC })
             .context("unknown petit model format")?;
         let (artifact, rest): (Artifact, _) = postcard::take_from_bytes(data)?;
+        let (units, rest): (Vec<Calibration>, _) = if calibrated {
+            let (units, rest): (Vec<Calibration>, _) = postcard::take_from_bytes(rest)?;
+            ensure!(
+                units.len() == artifact.steps.len(),
+                "incomplete calibration"
+            );
+            for (&unit, step) in units.iter().zip(&artifact.steps) {
+                unit.validate(&step.op)?;
+            }
+            (units, rest)
+        } else {
+            (vec![], rest)
+        };
         ensure!(rest.is_empty(), "trailing model data");
         let mut model = Self::prepare(artifact.steps)?;
         model.fused_resize = artifact.fused_resize;
+        model.calibration = units;
         // Do not accept overlapping buffers or stale layout metadata.
         ensure!(artifact.offsets == model.offsets, "invalid tensor offsets");
         Ok(model)
@@ -46,12 +95,20 @@ impl Model {
 
     #[cfg(feature = "compiler")]
     pub fn encode(self) -> Result<Vec<u8>> {
-        let mut bytes = MAGIC.to_vec();
+        let mut bytes = if self.calibration.is_empty() {
+            MAGIC
+        } else {
+            CALIBRATED
+        }
+        .to_vec();
         bytes.extend(postcard::to_stdvec(&Artifact {
             fused_resize: self.fused_resize,
             steps: self.steps,
             offsets: self.offsets,
         })?);
+        if !self.calibration.is_empty() {
+            bytes.extend(postcard::to_stdvec(&self.calibration)?);
+        }
         Ok(bytes)
     }
 
@@ -65,6 +122,7 @@ impl Model {
             shapes,
             offsets,
             words,
+            calibration: vec![],
         })
     }
 
@@ -210,6 +268,26 @@ mod tests {
         assert_ne!(model.offsets[0], model.offsets[4]);
         assert_ne!(model.offsets[0], model.offsets[5]);
         assert_eq!(model.arena_bytes(), 3 * 64 * 4);
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(feature = "compiler")]
+    fn calibration_must_match_the_compacted_tape() -> Result<()> {
+        let model = || Model::prepare(vec![step(Op::Input(vec![1]), &[]), step(Op::Sigmoid, &[0])]);
+        let legacy = model()?.encode()?;
+        assert!(Model::load(&legacy)?.calibration.is_empty());
+
+        let mut partial = model()?;
+        partial.calibration = vec![Calibration::Implicit];
+        assert!(Model::load(&partial.encode()?).is_err());
+
+        let mut misplaced = model()?;
+        misplaced.calibration = vec![
+            Calibration::Implicit,
+            Calibration::Output(Quant { scale: 1., zero: 0 }),
+        ];
+        assert!(Model::load(&misplaced.encode()?).is_err());
         Ok(())
     }
 

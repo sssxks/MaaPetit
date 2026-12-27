@@ -5,6 +5,7 @@ use super::calibration::{Calibrator, Range};
 use super::params::{pack, remap};
 use super::reference::{Activation, Filter, Reference};
 use crate::Model;
+use crate::model::Calibration;
 use crate::op::{Binary, Depthwise, Op, Quant, Step};
 use crate::shape::{self, Shape};
 use anyhow::{Context, Result, bail, ensure};
@@ -261,6 +262,7 @@ impl Calibrator {
             }
         }
         let mut plan = Plan::default();
+        let mut calibration = vec![];
         let mut values: Vec<Value> = Vec::with_capacity(model.steps());
         for (i, Step { name, inputs, op }) in model.steps.into_iter().enumerate() {
             let q = ranges[clips[i].unwrap_or(i)].quant();
@@ -270,10 +272,12 @@ impl Calibrator {
             };
             let v = |k: usize| values[inputs[k]];
             let dims = &model.shapes[i].dims;
+            let mut unit = Calibration::Implicit;
             let value = match op {
                 Op::Calibration(layer) => match *layer {
                     Reference::Conv(filter) => {
                         let (src, x) = plan.image(v(0), ranges[inputs[0]])?;
+                        unit = Calibration::Output(q);
                         let kernel = filter.quantize(x, q)?;
                         packed(plan.push(&name, vec![src], kernel)?, q)
                     }
@@ -282,6 +286,12 @@ impl Calibrator {
                             v(0)
                         } else {
                             let (src, x) = plan.image(v(0), ranges[inputs[0]])?;
+                            if matches!(f, Activation::Silu) {
+                                unit = Calibration::Silu {
+                                    linear: x,
+                                    output: q,
+                                };
+                            }
                             let table = (0..=255)
                                 .map(|b| {
                                     let raw = (b as f32 - x.zero as f32) * x.scale;
@@ -373,6 +383,7 @@ impl Calibrator {
                 Op::Concat { axis: 1, .. }
                     if dims.len() == 4 && inputs.iter().all(|&j| values[j].quant.is_some()) =>
                 {
+                    unit = Calibration::Output(q);
                     let tables = inputs
                         .iter()
                         .map(|&j| remap(values[j].quant.unwrap(), q))
@@ -402,6 +413,10 @@ impl Calibrator {
                     }
                 }
             };
+            if unit != Calibration::Implicit {
+                calibration.resize(plan.steps.len(), Calibration::Implicit);
+                calibration[value.id] = unit;
+            }
             values.push(value);
         }
         let last = plan.float(*values.last().context("missing quantized output")?)?;
@@ -410,7 +425,30 @@ impl Calibrator {
                 && plan.shapes[last].dims == model.shapes.last().unwrap().dims,
             "invalid output layout"
         );
-        Model::prepare(super::optimize::optimize(plan.steps, &plan.shapes))
+        // Fusion retains the consumer ID. Record its units in compacted order,
+        // ignoring operations replaced by a different kernel such as DFL.
+        let mut units = Vec::new();
+        let steps = super::optimize::optimize_with(plan.steps, &plan.shapes, |i, op| {
+            units.push(match op {
+                Op::Conv(_) | Op::Concat { .. } => calibration.get(i).copied().unwrap_or_default(),
+                _ => Calibration::Implicit,
+            });
+        });
+        let mut result = Model::prepare(steps)?;
+        // Only the full detector needs an alternative execution plan. Keep
+        // existing search, segmentation and OCR artifacts byte-compatible.
+        if result
+            .steps
+            .iter()
+            .any(|s| matches!(s.op, Op::Distribution(_)))
+            && !result
+                .steps
+                .iter()
+                .any(|s| matches!(s.op, Op::Sample { .. }))
+        {
+            result.calibration = units;
+        }
+        Ok(result)
     }
 }
 
