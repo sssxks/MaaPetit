@@ -265,7 +265,7 @@ gradle -p android assembleDebug "-PpetitModels=$models/fish" "-PcoastModel=$mode
 第一行构建命令只切换鱼影，巡逻仍优先让 NNAPI 处理海岸。第二行同时切换到共享的 INT8 海岸模型，巡逻时优先使用 NNAPI。可以单独用 `-PreticleModel=绝对路径/reticle_cls.petit` 指定已校准的准星分类器。未指定时继续用随仓库提供的 ONNX。加上 `"-PrecModel=$models/ocr/rec.petit"` 可切换收竿后的鱼名识别。鱼影、岸线、准星和咬钩判断不调用文字识别。未切换到编译模型的环节仍可用 ONNX Runtime。
 
 - 编译版全图鱼影在巡逻和路线测试中默认使用 `-e fishProvider auto`。Android 11 起会用空画面试跑 NNAPI。旧模型、旧系统或初始化失败时使用 CPU。设备执行失败时用同一帧重试，之后保持 CPU。强制 `nnapi` 时初始化失败会报错。离线回放和基准默认使用 `cpu`，日志中的 `fish=` 和 `search=` 分别表示全图和快速模型的实际后端。
-- `-e search auto` 优先全图。连续两次完整检测超过 30 Hz 帧预算的四分之一（约 8.33 ms）时，移动搜索才临时改用快速模型，每 300 ms 重试全图。复核目标、靠近和瞄准始终用全图。
+- `-e search auto` 优先全图。连续两次完整检测都超过 30 Hz 帧预算的一半（约 16.67 ms）时，移动搜索才临时改用小图，每 300 ms 重试全图。全图鱼影和岸线可以在加速器上重叠执行，小图在 CPU 上运行，偶发的加速器延迟不必触发切换。复核目标、靠近和瞄准始终用全图。
 - 复现巡逻配置时用 `-e mode replay -e format png -e scan yes -e threads 3 -e fishProvider auto -e shoreProvider auto -e search auto`。分别用 `full` 和 `fast` 固定检测分辨率。用 `-e operators yes` 另采算子耗时。用 `-e masks yes` 可导出逐帧的 320×192 分割类别。
 - 同一张图里，海岸与鱼影的推理可能并发。`scanUs` 从读位图开始到两路结果齐备，`shoreUs` 从 HUD 完成量到分割结束，包括视口变换和提交。`viewUs`、`submitUs` 单列这两段。海岸路径可依次看 `shoreStartUs`（视口完成到开始准备输入）、`shoreInputUs`、`shoreQueueUs`（输入就绪到推理开始）、`shoreInferUs` 和 `shoreMaskUs`。提交与工作线程可能重叠。回放不计真实截屏和触控。
 - 用无线调试长测时，让 `am instrument` 在手机端把标准输出重定向到自己的测试日志，结束后再取回。逐帧把日志送回电脑可能在网络不稳时阻塞巡逻。
@@ -326,7 +326,7 @@ gradle -p android assembleDebug "-PfishModel=$q8/spatial/fish_det.onnx" "-Psearc
 
 搜索模型只用于触屏巡逻。它从填充后的 640×384 输入中取顶部居中的 512×288 区域，覆盖[可抛竿范围](../src/native/hud/src/targets.rs)并留出边缘。卷积在 320×192 图上运行，三个检测尺度合计 1260 个候选位置。输出恢复到原视口坐标，其余位置补零，沿用同一套筛选规则。该区域没有覆盖整个画面，搜索模型不能代替常规鱼影模型。
 
-巡逻与路线测试默认使用 `-e search auto`。打包了搜索模型时，连续行走期间使用它。距上一次完整扫描满 300 毫秒后，下一帧改用原模型，降低持续漏掉小鱼的风险。初始扫描、停步复核、瞄准和单竿始终使用原模型。省略 `-PsearchModel` 时全程使用原模型。
+巡逻与路线测试默认使用 `-e search auto`，切换条件与编译模型相同。初始扫描、停步复核、瞄准和单竿始终使用原模型。省略 `-PsearchModel` 时全程使用原模型。
 
 回放和只读基准默认 `-e search full`，可改用 `auto` 模拟连续行走或 `fast` 单测搜索模型。回放需要 `-e scan yes`。每帧 `fast` 表示实际是否使用搜索模型，`scanUs` 包含读取像素、HUD、视口转换和两个模型运行到汇合的时间，不含图片解码。自动模式的刷新间隔按实际时间计算，包含帧间解码。比较算子时分别跑 full 和 fast，跟踪文件各记录一个模型。
 

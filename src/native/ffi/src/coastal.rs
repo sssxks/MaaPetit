@@ -4,15 +4,16 @@ mod placement;
 use petit_task::{Cast, CastAction, CastObservation};
 use std::{panic::catch_unwind, slice};
 
-/// Moving, untracked scans only. Keep full resolution when detection fits
-/// in a quarter of a 30 Hz frame. Ignore a lone cold or preempted frame.
+/// Moving, untracked scans only. An accelerated full scan overlaps shore
+/// inference. Switching to a smaller CPU model can lose that advantage.
+/// Give detection half the frame before trading away resolution.
 #[unsafe(no_mangle)]
 pub extern "C" fn maapetit_coastal_quick_scan_v1(
     age_ns: u64,
     last_full_ns: u64,
     previous_full_ns: u64,
 ) -> i32 {
-    const BUDGET: u64 = 1_000_000_000 / 30 / 4;
+    const BUDGET: u64 = 1_000_000_000 / 30 / 2;
     i32::from(age_ns < 300_000_000 && last_full_ns.min(previous_full_ns) > BUDGET)
 }
 
@@ -373,6 +374,17 @@ pub unsafe extern "C" fn maapetit_rod_button_v1(point: *mut i32) {
 mod tests {
     use super::*;
     use crate::run::{REEL_GLARE, ROD_IN_MENU};
+
+    #[test]
+    fn transient_accelerator_delays_preserve_resolution_but_slow_cpu_search_can_switch() {
+        let ms = |age: u64, last: u64, previous: u64| {
+            maapetit_coastal_quick_scan_v1(age * 1_000_000, last * 1_000_000, previous * 1_000_000)
+        };
+        assert_eq!(ms(33, 9, 10), 0);
+        assert_eq!(ms(33, 23, 8), 0);
+        assert_eq!(ms(33, 23, 21), 1);
+        assert_eq!(ms(300, 23, 21), 0);
+    }
 
     #[test]
     fn skip_fight_cues_only_on_ready_gear_scans() {
