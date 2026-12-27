@@ -9,7 +9,7 @@ use super::super::{
     zh,
 };
 use choice::{Policy, Selection};
-use detect::{Detector, State};
+pub(in crate::actions) use detect::{Detector, State};
 use maa_framework::context::Context;
 use signature::Line;
 use std::{

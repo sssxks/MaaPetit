@@ -94,7 +94,7 @@ impl Hud {
     }
 }
 
-fn incoming_call(pixels: &Pixels) -> bool {
+pub(in crate::actions) fn incoming_call(pixels: &Pixels) -> bool {
     let count = |x: usize, test: fn([u8; 3]) -> bool| {
         (134..186)
             .map(|row| {

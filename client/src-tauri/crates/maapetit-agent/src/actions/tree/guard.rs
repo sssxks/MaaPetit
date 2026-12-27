@@ -40,6 +40,10 @@ impl Network {
 
 // A blurred tool icon can survive under a disconnect prompt. Sample both
 // cream bands, the header flanks and button before accepting a network hit.
+pub(in crate::actions) fn network_modal(pixels: &[[u8; 3]]) -> bool {
+    modal(pixels, View::STANDARD)
+}
+
 fn modal(p: &[[u8; 3]], view: View) -> bool {
     let patch = |x, y, r, b, step| {
         let (x, y) = view.map((x, y));

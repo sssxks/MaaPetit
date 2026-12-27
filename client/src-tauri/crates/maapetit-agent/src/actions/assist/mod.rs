@@ -14,8 +14,8 @@ use serde::Deserialize;
 use std::time::{Duration, Instant};
 
 use super::{color_template as template, input, journal::Journal, key, message};
-pub(super) use dialogue::LandingDialogue;
-pub(super) use food::{clear as clear_hud, exhaustion};
+pub(super) use dialogue::{Detector as DialogueDetector, LandingDialogue, State as DialogueState};
+pub(super) use food::{clear as clear_hud, exhaustion, incoming_call};
 pub(super) use sprint::running;
 
 pub(super) fn left_pressed() -> bool {

@@ -77,6 +77,8 @@ mod desktop;
 mod food;
 mod glyph;
 mod guard;
+pub(super) use food::Food as FoodVision;
+pub(super) use guard::network_modal;
 mod light;
 mod line;
 mod low;

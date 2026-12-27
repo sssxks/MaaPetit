@@ -11,7 +11,7 @@ use image::{
 use imageproc::region_labelling::{connected_components, Connectivity};
 use std::path::Path;
 
-pub(super) struct Food {
+pub(in crate::actions) struct Food {
     keys: Vec<Glyph>,
     zero: GrayImage,
     empty: Vec<GrayImage>,
@@ -43,7 +43,7 @@ pub(super) fn correlation(a: &[u8], b: &[u8]) -> f64 {
 }
 
 impl Food {
-    pub(super) fn load(root: &Path) -> Option<Self> {
+    pub(in crate::actions) fn load(root: &Path) -> Option<Self> {
         let key = image::open(root.join("food_z_key.png")).ok()?.into_rgba8();
         let empty = image::open(root.join("food_empty.png")).ok()?.into_luma8();
         let zero = image::open(root.join("food_zero_mask.png"))
@@ -85,13 +85,13 @@ impl Food {
             empty: slots,
         })
     }
-    pub(super) fn key(&self, p: &Pixels) -> Option<(usize, usize)> {
+    pub(in crate::actions) fn key(&self, p: &Pixels) -> Option<(usize, usize)> {
         self.keys
             .iter()
             .find_map(|tpl| tpl.center(p, [1048, 575, 110, 87], 0.78, 0.80))
             .map(|(x, y)| (x as usize, y as usize))
     }
-    pub(super) fn hungry(&self, p: &Pixels, (x, y): (usize, usize)) -> bool {
+    pub(in crate::actions) fn hungry(&self, p: &Pixels, (x, y): (usize, usize)) -> bool {
         let mut count = 0;
         let mask = GrayImage::from_fn(48, 39, |i, j| {
             let [b, g, r] = p[(y - 51 + j as usize) * 1280 + x - 87 + i as usize].map(i32::from);
@@ -154,7 +154,7 @@ impl Food {
         }
         false
     }
-    fn empty(&self, p: &Pixels, (x, y): (usize, usize)) -> bool {
+    pub(in crate::actions) fn empty(&self, p: &Pixels, (x, y): (usize, usize)) -> bool {
         let patch = GrayImage::from_fn(66, 50, |i, j| {
             Luma([gray(p[(y - 54 + j as usize) * 1280 + x - 33 + i as usize])])
         });

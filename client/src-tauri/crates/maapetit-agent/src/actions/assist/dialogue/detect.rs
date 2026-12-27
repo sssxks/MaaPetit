@@ -29,7 +29,7 @@ fn bubble(pixels: &Pixels) -> bool {
     cream * 100 >= 62 * 560 * 145 && ink * 1000 >= 3 * 560 * 145
 }
 
-pub(super) struct Detector {
+pub(in crate::actions) struct Detector {
     quote: Template,
     arrows: [Template; 2],
     dots: Template,
@@ -40,7 +40,7 @@ pub(super) struct Detector {
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
-pub(super) enum State {
+pub(in crate::actions) enum State {
     None,
     Exiting,
     Typing,
@@ -53,7 +53,7 @@ impl Detector {
     pub(super) fn advance_line(&mut self, pixels: &Pixels) -> Option<super::Line> {
         (self.observe(pixels) == State::Advance).then(|| super::Line::read(pixels))
     }
-    pub(super) fn load(root: &Path) -> Option<Self> {
+    pub(in crate::actions) fn load(root: &Path) -> Option<Self> {
         let load = |name: &str| Template::load(&root.join(name));
         Some(Self {
             quote: load("dialogue/bubble_quote.png")?,
@@ -68,7 +68,7 @@ impl Detector {
             options: Vec::new(),
         })
     }
-    pub(super) fn observe(&mut self, pixels: &Pixels) -> State {
+    pub(in crate::actions) fn observe(&mut self, pixels: &Pixels) -> State {
         self.options.clear();
         if pixels.len() != 1280 * 720 || !bubble(pixels) {
             return State::None;

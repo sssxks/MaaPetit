@@ -10,6 +10,7 @@ use super::{
     input::Session,
     key::{self, Binding},
 };
+pub(in crate::actions) use hud::incoming_call;
 use hud::Hud;
 use maa_framework::context::Context;
 use std::{
