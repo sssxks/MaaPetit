@@ -47,6 +47,7 @@ mod reward;
 mod runtime;
 mod search;
 mod shore;
+mod simulation;
 mod species;
 mod survey;
 mod terrain;

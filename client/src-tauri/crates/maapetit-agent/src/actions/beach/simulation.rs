@@ -1,0 +1,180 @@
+#![cfg(test)]
+use super::{
+    super::{
+        claim::{self, Point, Roi, Screen},
+        cv::Cv,
+        start_game::Step,
+        vision::TextHit,
+    },
+    desktop::{Host, Key, Result, Stop},
+    motion::Walk,
+    options::Options,
+    reward::Reward,
+    runtime::Run,
+    Detection,
+};
+use serde_json::{json, Value};
+use std::{env, fs, path::PathBuf, rc::Rc};
+struct Frame(Vec<u8>);
+impl Screen for Frame {
+    fn read(&self, _: Roi) -> claim::Result<Vec<TextHit>> {
+        Ok(vec![])
+    }
+    fn masked_read(&self, _: [usize; 4], _: Roi) -> claim::Result<Vec<TextHit>> {
+        Ok(vec![])
+    }
+    fn locate(&self, _: &str, _: Roi, _: f64) -> Option<Point> {
+        None
+    }
+    fn pixels(&self) -> &[u8] {
+        &self.0
+    }
+}
+struct Replay {
+    frame: Rc<Frame>,
+    clock: f64,
+    events: Vec<Value>,
+    cancel: usize,
+    remaining: usize,
+}
+impl Host for Replay {
+    type Image = Frame;
+    fn check(&self) -> Result {
+        if self.events.len() >= self.cancel {
+            Err(Stop::Stopped)
+        } else {
+            Ok(())
+        }
+    }
+    fn scale(&self) -> f64 {
+        1.
+    }
+    fn now(&self) -> f64 {
+        self.clock
+    }
+    fn wait(&mut self, t: f64) -> Result {
+        self.events
+            .push(json!(["wait", (t * 1e6).round_ties_even() as i64]));
+        self.clock += t;
+        self.check()
+    }
+    fn capture(&mut self, _: &Cv) -> Result<Rc<Frame>> {
+        self.events.push(json!(["capture"]));
+        self.remaining = self.remaining.checked_sub(1).ok_or(Stop::Stopped)?;
+        Ok(self.frame.clone())
+    }
+    fn turn(&mut self, x: i32, y: i32) -> Result {
+        self.events.push(json!(["turn", x, y]));
+        Ok(())
+    }
+    fn point(&mut self, (x, y): Point, click: bool) -> Result {
+        self.events
+            .push(json!([if click { "click" } else { "move" }, x, y]));
+        Ok(())
+    }
+    fn set(&mut self, k: Key, down: bool) -> Result {
+        self.events
+            .push(json!([if down { "down" } else { "up" }, k.name()]));
+        Ok(())
+    }
+    fn tap(&mut self, k: Key, _: f64) -> Result<bool> {
+        self.events.push(json!(["tap", k.name()]));
+        Ok(true)
+    }
+    fn release(&mut self) {}
+    fn log(&self, _: &str) {}
+    fn classify(&mut self, _: &Frame, _: u8) -> Step {
+        Step::Wait
+    }
+    fn journal(
+        &mut self,
+        _: Option<&Frame>,
+        _: Option<&Value>,
+        _: Option<(Reward, bool)>,
+    ) -> Result {
+        panic!("journal disabled")
+    }
+    fn clear(&self, _: &Frame) -> bool {
+        true
+    }
+}
+#[test]
+#[ignore = "requires local Python BEACH_ORACLE simulated controller traces"]
+fn replay_events() {
+    let dir = PathBuf::from(env::var_os("BEACH_ORACLE").unwrap());
+    let sdk = PathBuf::from(env::var_os("MAAFW_BINARY_PATH").unwrap());
+    ort::init_from(sdk.join("onnxruntime_maa.dll"))
+        .unwrap()
+        .commit();
+    let rows: Vec<(String, String, Vec<Value>, u32, u32)> =
+        serde_json::from_slice(&fs::read(dir.join("events.json")).unwrap()).unwrap();
+    let read = |s: &str| Rc::new(Frame(fs::read(dir.join(s)).unwrap()));
+    let blank = read("blank.frame");
+    let yellow = read("yellow.frame");
+    let mut errors = 0;
+    for (name, code, events, attempts, frames) in rows {
+        let io = Replay {
+            frame: blank.clone(),
+            clock: 0.,
+            events: vec![],
+            cancel: if name == "cancel" { 5 } else { usize::MAX },
+            remaining: if name == "contour" { 3 } else { 220 },
+        };
+        let opts=Options::parse(&json!({"max_catches":1,"record_harvest":false,"continuous_patrol":matches!(name.as_str(),"wide"|"ring")})).unwrap();
+        let mut r = Run::load(
+            io,
+            opts,
+            Default::default(),
+            &crate::test_support::resources(),
+        )
+        .unwrap();
+        let result = match name.as_str() {
+            "survey" | "wide" => r.survey(1, None).map(drop),
+            "guard" | "cancel" => r
+                .guarded(
+                    Walk {
+                        forward: -1,
+                        side: 0,
+                    },
+                    0.28,
+                    false,
+                )
+                .map(drop),
+            "equip" => r.equip(),
+            "ring" => r.sweep(5400, 1.6, false, None).map(drop),
+            "contour" => r.contour(),
+            _ => r.pursue(
+                Detection {
+                    id: name.parse().unwrap(),
+                    rect: [615., 400., 665., 440.],
+                    score: 0.93,
+                    warning: None,
+                },
+                yellow.clone(),
+                None,
+                false,
+                true,
+                true,
+            ),
+        };
+        let actual = match result {
+            Ok(()) => "ok",
+            Err(Stop::Stopped) => "stopped",
+            Err(_) => "fail",
+        };
+        if events != r.io.events
+            || code != actual
+            || attempts != r.results.attempts
+            || frames != r.count.frames
+        {
+            let i = events
+                .iter()
+                .zip(&r.io.events)
+                .take_while(|(a, b)| a == b)
+                .count();
+            eprintln!("mismatch {name} {code}/{result:?} attempts {attempts}/{} frames {frames}/{} at {i} expected {:?} got {:?}",r.results.attempts,r.count.frames,events.get(i..).unwrap().iter().take(4).collect::<Vec<_>>(),r.io.events[i..].iter().take(4).collect::<Vec<_>>());
+            errors += 1
+        }
+    }
+    assert_eq!(errors, 0);
+}

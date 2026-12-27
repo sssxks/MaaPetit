@@ -166,7 +166,13 @@ impl<H: Host> Run<H> {
         self.pursue(t, f, None, false, true, false)?;
         Ok(true)
     }
-    fn sweep(&mut self, dx: i32, seconds: f64, follow: bool, start: Option<f64>) -> Result<bool> {
+    pub fn sweep(
+        &mut self,
+        dx: i32,
+        seconds: f64,
+        follow: bool,
+        start: Option<f64>,
+    ) -> Result<bool> {
         self.stop()?;
         let mut approach = dx;
         let mut steps = ((dx.abs() + 89) / 90).max(1);

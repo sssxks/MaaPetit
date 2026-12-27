@@ -49,7 +49,7 @@ pub(super) enum Key {
     Jump,
 }
 impl Key {
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Forward => "forward",
             Self::Back => "backward",
