@@ -360,7 +360,9 @@ pub unsafe extern "C" fn maapetit_run_bite_hud_v2(
     if session.request() != Request::Bite {
         return -1;
     }
-    let Ok(Some((hud, hook))) = std::panic::catch_unwind(|| petit_hud::observe_hook(frame)) else {
+    let Ok(Some((hud, hook))) =
+        std::panic::catch_unwind(|| petit_hud::observe_hook(frame, elapsed))
+    else {
         return -1;
     };
     let dip = match session.first_dip(frame, elapsed) {

@@ -101,8 +101,8 @@ final class PatrolTrace implements AutoCloseable {
 
     private static final class Ring {
         final Detail opening = new Detail(384, 448), release = new Detail(384, 448);
-        // Acquisition, then sparse samples past the first few knocks.
-        static final int[] WATER_MS = {1700, 1930, 2160, 2390, 3400, 4800, 6600, 9600};
+        // Splash, acquisition, then sparse samples past the first few knocks.
+        static final int[] WATER_MS = {700, 1700, 1930, 2160, 2390, 3400, 6600, 9600};
         final Detail[] water = new Detail[WATER_MS.length];
         final Detail hook = new Detail(80, 80), dip = new Detail(160, 160);
         int firstDip;
@@ -284,7 +284,7 @@ final class PatrolTrace implements AutoCloseable {
         } else if (active.slow) {
             // Archive before a long fight can overwrite the opening.
             save(Kind.OTHER, "slow aim", null);
-        } else if (missingDip && active.water[0].time >= 0 && released >= nextMissingDip) {
+        } else if (missingDip && active.water[1].time >= 0 && released >= nextMissingDip) {
             // Lighting can invalidate the detector for many casts in a row.
             // Keep at most one such example per minute, without delaying misses.
             nextMissingDip = released + 60_000;

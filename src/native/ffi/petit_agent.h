@@ -193,7 +193,8 @@ int32_t maapetit_run_bite_hud_v1(petit_run *run, const uint8_t *bgra, uint32_t l
     uint64_t elapsed_ms, int32_t *first_dip_ms);
 /* Same HUD flags, input and timing as v1. sample = [first_dip_ms, score,
  * left, top, size, hook_pixels, background_pixels] in source coordinates.
- * Partial matches require the line-out HUD. Zero means no candidate.
+ * Partial matches require the line-out HUD and 700 ms since release.
+ * Zero means no candidate.
  * Only the HUD flags drive input. */
 int32_t maapetit_run_bite_hud_v2(petit_run *run, const uint8_t *bgra, uint32_t len,
     uint64_t elapsed_ms, int32_t sample[7]);

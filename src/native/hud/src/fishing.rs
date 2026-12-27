@@ -40,13 +40,13 @@ impl HookSample {
     }
 }
 
-pub fn observe_hook(bgra: &[u8]) -> Option<(Observation, HookSample)> {
+pub fn observe_hook(bgra: &[u8], elapsed_ms: u64) -> Option<(Observation, HookSample)> {
     let mut best = HookSample::default();
     let hud = read(bgra, Some(&mut best))?;
-    // During release the gold Planetmaker button briefly remains visible.
-    // Save partial evidence only on the line-out HUD. Never discard an
-    // actual hook just because another overlay covers the rod.
-    if !hud.line_out && !hud.bite {
+    // The gold Planetmaker button outlives the rod transition by a few
+    // frames. Do not let it win the entire cast's one diagnostic crop.
+    // A complete hook is still reported on every frame, including release.
+    if !hud.bite && (!hud.line_out || elapsed_ms < 700) {
         best = HookSample::default();
     }
     Some((hud, best))
@@ -411,7 +411,7 @@ mod tests {
         {
             frame[(128 + y) * WIDTH + 632 + x] = [38, 95, 130, 255];
             if i == 7 || i == 11 {
-                let empty = observe_hook(frame.as_flattened()).unwrap();
+                let empty = observe_hook(frame.as_flattened(), 2100).unwrap();
                 assert!(!empty.0.line_out);
                 assert_eq!(empty.1.score() == 0, i == 7);
                 for (x, y) in [
@@ -424,7 +424,17 @@ mod tests {
                     frame[y * WIDTH + x] = [255; 4];
                 }
                 let raw = frame.as_flattened();
-                let (hud, patch) = observe_hook(raw).unwrap();
+                let (hud, patch) = observe_hook(raw, 700).unwrap();
+                let (early, transient) = observe_hook(raw, 76).unwrap();
+                assert_eq!(early, hud);
+                assert_eq!(
+                    transient,
+                    if hud.bite {
+                        patch
+                    } else {
+                        HookSample::default()
+                    }
+                );
                 assert_eq!(Some(hud), observe(raw));
                 assert_eq!(hud.bite, i == 11);
                 assert_eq!(patch.score(), if i == 7 { 16 } else { 18 });
@@ -443,7 +453,7 @@ mod tests {
         let pixels = frame.as_flattened();
         assert!(!observe(pixels).unwrap().bite);
         assert_eq!(
-            observe_hook(pixels),
+            observe_hook(pixels, 2100),
             observe(pixels).map(|h| (h, HookSample::default()))
         );
     }
