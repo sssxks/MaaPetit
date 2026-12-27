@@ -29,6 +29,27 @@ pub(super) const DEFAULT_ROUTE: [Step; 4] = [
     Step::Hold(b'D', Duration::from_secs(2)),
 ];
 
+/// A configured code must validate before the first game input. Missing
+/// or malformed text must never fall back to visiting a random friend.
+pub(super) struct Destination {
+    pub(super) code: Option<Code>,
+}
+
+impl Destination {
+    pub(super) fn parse(enabled: bool, value: Option<&str>) -> Result<Self> {
+        let code = if enabled {
+            Some(
+                value
+                    .and_then(Code::parse)
+                    .ok_or("请填写有效的星空码，国际服请保留区服前缀。")?,
+            )
+        } else {
+            None
+        };
+        Ok(Self { code })
+    }
+}
+
 struct Plan {
     code: Option<Code>,
     steps: Vec<Step>,
@@ -48,16 +69,12 @@ fn plan(param: &str) -> Result<Plan> {
         _ => movement::parse(param)
             .map_err(|_| "移动步骤无效，请检查方向及 0.01 到 30 秒的时长。")?,
     };
-    let code = match value.get("use_star_code").map(|v| v.as_bool()) {
-        None | Some(Some(false)) => None,
-        Some(None) => return Err("使用指定星空码复位开关无效。"),
-        Some(Some(true)) => Some(
-            value["star_code"]
-                .as_str()
-                .and_then(Code::parse)
-                .ok_or("请填写有效的星空码，国际服请保留区服前缀。")?,
-        ),
-    };
+    let use_code = value
+        .get("use_star_code")
+        .map(|value| value.as_bool().ok_or("使用指定星空码复位开关无效。"))
+        .transpose()?
+        .unwrap_or(false);
+    let Destination { code } = Destination::parse(use_code, value["star_code"].as_str())?;
     Ok(Plan { code, steps })
 }
 
