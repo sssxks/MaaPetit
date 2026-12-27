@@ -54,7 +54,7 @@ impl View<'_> {
         self.ground[(y * 192 / 720) * 320 + x / 4]
     }
     fn sea(&self, x: usize, y: usize) -> bool {
-        self.ocean[y * 1280 + x] != 0 && matches!(hsv(self.frame, x, y), [90..=119, 75.., 50..=232])
+        self.ocean[y * 1280 + x] != 0 && matches!(hsv(self.frame, x, y), [90..=119, 75..=255, 50..=232])
     }
     pub fn level(&self) -> bool {
         if count(self.pier, [480, 42, 800, 500]) > 0 {
@@ -93,7 +93,7 @@ impl View<'_> {
             let mut column = 0;
             for y in 190..380 {
                 if self.ocean[y * 1280 + x] == 0
-                    || matches!(hsv(self.frame, x, y), [92..=122, ..=115, 210..])
+                    || matches!(hsv(self.frame, x, y), [92..=122, ..=115, 210..=255])
                 {
                     continue;
                 }
@@ -180,7 +180,7 @@ impl View<'_> {
         }
         let water = |x, y| {
             self.ocean[y * 1280 + x] != 0
-                && matches!(hsv(self.frame, x, y), [86..=117, 70.., 52..=232])
+                && matches!(hsv(self.frame, x, y), [86..=117, 70..=255, 52..=232])
         };
         (45..180)
             .filter(|&y| share([400, y, 820, y + 1], water) > 0.60)
@@ -208,7 +208,7 @@ impl View<'_> {
         {
             return false;
         }
-        let warm = |x, y| matches!(hsv(self.frame, x, y), [4..=24, 91.., 101..]);
+        let warm = |x, y| matches!(hsv(self.frame, x, y), [4..=24, 91..=255, 101..=255]);
         let strip = [400, 6, 760, 156];
         share(strip, warm) >= 0.58 && self.ripples(strip, warm)
     }
