@@ -118,6 +118,10 @@ impl Patrol {
         };
     }
 
+    pub(crate) fn detouring(&self) -> bool {
+        self.detour_start.is_some()
+    }
+
     pub(crate) fn sightings(&self) -> &TargetLock {
         &self.target
     }

@@ -421,6 +421,16 @@ impl Run {
         true
     }
 
+    /// Optional menu visits must also see a ready rod on the current frame.
+    /// A request to scan can still be a pending verification or a short
+    /// attempt to find the same school after retraction.
+    pub fn can_open_menu(&self) -> bool {
+        matches!(self.phase, Phase::Searching | Phase::AfterLanding { .. })
+            && matches!(self.energy, Energy::Normal | Energy::AwaitBite)
+            && !self.confirming_target()
+            && !self.patrol.detouring()
+    }
+
     pub fn confirming_target(&self) -> bool {
         self.sightings().is_some_and(TargetLock::pending)
     }
@@ -759,6 +769,20 @@ mod tests {
     }
 
     #[test]
+    fn menus_do_not_interrupt_a_pending_target_or_reel() {
+        let mut run = Run::island();
+        assert!(run.can_open_menu());
+        assert_eq!(scan(&mut run, 0), Command::Settle);
+        assert!(!run.can_open_menu());
+        assert_eq!(scan(&mut run, 75), Command::Face(POINT));
+        assert!(!run.can_open_menu());
+        hook(&mut run, 200);
+        assert!(!run.can_open_menu());
+        run.landed(5100, Some("黄脚立".into())).unwrap();
+        assert!(run.can_open_menu());
+    }
+
+    #[test]
     fn a_visit_starts_a_fresh_search_without_losing_catches_or_resetting_the_deadline() {
         let mut run = Run::timed_island(0, 60).unwrap();
         assert_eq!(scan(&mut run, 0), Command::Settle);
@@ -853,6 +877,7 @@ mod tests {
                 )
             };
             assert_eq!(step(&mut survey), step(&mut island));
+            assert_eq!(island.can_open_menu(), edge.is_none());
         }
     }
 
