@@ -1,0 +1,22 @@
+mod model;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Detection {
+    id: u8,
+    score: f64,
+    rect: [f64; 4],
+    warning: Option<u8>,
+}
+type Point = (f64, f64);
+impl Detection {
+    fn center(self) -> Point {
+        let [a, b, c, d] = self.rect;
+        ((a + c) * 0.5, (b + d) * 0.5)
+    }
+    fn iou(self, other: Self) -> f64 {
+        let [a, b, c, d] = self.rect;
+        let [e, f, g, h] = other.rect;
+        let intersection = (c.min(g) - a.max(e)).max(0.) * (d.min(h) - b.max(f)).max(0.);
+        intersection / ((c - a) * (d - b) + (g - e) * (h - f) - intersection).max(1e-9)
+    }
+}
