@@ -153,8 +153,58 @@ pub fn boundaries(mask: &[u8]) -> (Option<Coast>, Option<Edge>) {
 /// The distant strip above a ramp can be grass misclassified as ocean.
 /// Check it in the original 1280x576 BGRA capture before steering.
 pub fn touch_boundaries(mask: &[u8], pixels: &[u8]) -> (Option<Coast>, Option<Edge>) {
-    let image = (pixels.len() == 1280 * 576 * 4).then(|| pixels.as_chunks::<4>().0);
-    shoreline(mask, image)
+    let image = (pixels.len() == 1280 * 576 * 4).then_some(pixels.as_chunks::<4>().0);
+    let pair = shoreline(mask, image);
+    if pair.0.is_none() && pair.1.is_none() && mask.len() == AREA {
+        return (None, image.and_then(outer_edge));
+    }
+    pair
+}
+
+/// A pier can fill the model's 16:9 crop even while the sea is still
+/// visible in the uncropped corner. Use a one-sided strip for a bounded
+/// detour only. A color sample alone must never make a cast possible.
+fn outer_edge(image: &[[u8; 4]]) -> Option<Edge> {
+    let side = |right: bool| {
+        let mut count = 0;
+        let mut rows = 0;
+        let (mut x, mut y) = (0, 0);
+        // Work below the top icon bar and above the joystick and rod.
+        for row in 14..50 {
+            let start = count;
+            for col in 0..44 {
+                let u = if right { 319 - col } else { col };
+                let [b, g, r, _] = image[(4 * row + 2) * 1280 + 4 * u + 2].map(i16::from);
+                if b >= 102 && g >= 55 && r <= 46 && b + 8 >= g && g - r >= 44 && b - r >= 64 {
+                    count += 1;
+                    x += u;
+                    y += row;
+                }
+            }
+            rows += i32::from(count - start >= 8);
+        }
+        (count, rows, x, y)
+    };
+    let left = side(false);
+    let right = side(true);
+    let (best, other) = if left.0 > right.0 {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    let (count, rows, x, y) = best;
+    if count < 300 || rows < 18 || count < 3 * other.0 {
+        return None;
+    }
+    // Player is at (640,336) in the full-width frame. Keep the same
+    // geometry as the 320x192 label map (3.2x3 source pixels per cell).
+    let dx = (x as f32 / count as f32 + 0.5 - 160.) * 1.25;
+    let dy = (y as f32 / count as f32 + 0.5 - 84.) * 4. / 3.;
+    let len = dx.hypot(dy);
+    Some(Edge {
+        normal: [dx / len, dy / len],
+        distance: len / HEIGHT as f32,
+    })
 }
 
 fn shoreline(mask: &[u8], image: Option<&[[u8; 4]]>) -> (Option<Coast>, Option<Edge>) {
@@ -405,6 +455,27 @@ mod tests {
             row[30..40].fill(1);
         }
         assert!(measure(&mask).is_none());
+    }
+
+    #[test]
+    fn a_one_sided_sea_outside_the_model_crop_can_guide_a_detour_only() {
+        let mask = [0; AREA];
+        let mut view = vec![0; 1280 * 576 * 4];
+        let fill = |frame: &mut [u8], right: bool, color: [u8; 4]| {
+            for row in &mut frame.as_chunks_mut::<5120>().0[64..168] {
+                let x = if right { 1184 } else { 0 };
+                row.as_chunks_mut::<4>().0[x..x + 96].fill(color);
+            }
+        };
+        fill(&mut view, true, [90, 125, 30, 255]);
+        assert!(touch_boundaries(&mask, &view).1.is_none());
+        fill(&mut view, true, [130, 97, 7, 255]);
+        let (coast, edge) = touch_boundaries(&mask, &view);
+        assert!(coast.is_none());
+        let edge = edge.unwrap();
+        assert!(edge.normal[0] > 0.85 && edge.normal[1] < 0.);
+        fill(&mut view, false, [130, 97, 7, 255]);
+        assert!(touch_boundaries(&mask, &view).1.is_none());
     }
 
     #[test]
