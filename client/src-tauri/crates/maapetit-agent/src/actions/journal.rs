@@ -221,6 +221,11 @@ pub(super) struct Journal {
 }
 
 impl Journal {
+    pub(super) fn account_key(&self) -> Option<&str> {
+        let key = self.ledger.as_ref()?.account.key();
+        (key != "default").then_some(key)
+    }
+
     pub(super) fn between_casts(&mut self, frame: &Frame<'_>) {
         self.watcher.between_casts(frame.bgr());
     }

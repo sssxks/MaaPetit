@@ -5,6 +5,7 @@ mod check;
 mod competition;
 mod equip;
 mod float;
+mod footprints;
 mod knock;
 mod landing;
 mod options;
@@ -94,6 +95,11 @@ fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, Str
     let mut exhausted = assist::exhaustion()?;
     let mut dialogue = LandingDialogue::new(session.context)?;
     let mut walker = walk::Walker::default();
+    let mut rewards = options
+        .footprints
+        .map(|plan| plan.start(node))
+        .transpose()?
+        .unwrap_or(footprints::Breaks::Disabled);
     let mut aim = aim::Aim::new(options.direct_first_move);
     let mut run = if options.patrol_only {
         Run::survey(0, 720).ok_or(INVALID)?
@@ -222,6 +228,17 @@ fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, Str
                             Area::Bridge => models.bazaar(&frame)?,
                         };
                         (scan.shore, pier) = view.boundaries();
+                        if pier.is_none()
+                            && !progress.seeking()
+                            && run.can_open_menu()
+                            && rewards.check(session, node, &frame, journal)?
+                        {
+                            mouse.check(session, &window)?;
+                            footprints::restore_pitch(session, area)?;
+                            walker = walk::Walker::default();
+                            models.relocated();
+                            continue;
+                        }
                         scan.stalled = walker.stalled(&frame);
                         if progress.seeking() && scan.shore.is_some() && pier.is_none() {
                             progress.arrived(Instant::now());
@@ -500,16 +517,27 @@ fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, Str
 }
 
 fn pitch(session: &Session<'_>, deadline: Option<Instant>) -> Result {
-    for _ in 0..12 {
+    tilt(session, deadline, 12, 240, 30, 120)
+}
+
+fn tilt(
+    session: &Session<'_>,
+    deadline: Option<Instant>,
+    steps: u32,
+    dy: i32,
+    interval: u64,
+    settle: u64,
+) -> Result {
+    for _ in 0..steps {
         if deadline.is_some_and(|end| Instant::now() >= end) {
             return Ok(());
         }
-        if !session.turn(0, 240) {
+        if !session.turn(0, dy) {
             return Err(INTERRUPTED);
         }
-        wait(session, 30)?;
+        wait(session, interval)?;
     }
-    wait(session, 120)
+    wait(session, settle)
 }
 
 fn target(

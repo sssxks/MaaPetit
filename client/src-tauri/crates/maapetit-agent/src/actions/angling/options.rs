@@ -1,7 +1,7 @@
 //! Resolve only the active fishing node. Overrides of a sibling route must
 //! never leak their limits, food preferences or recording policy into this run.
 use super::super::{input::Session, key, recovery::Destination};
-use super::{photo::Photos, progress::Limits};
+use super::{footprints::Plan, photo::Photos, progress::Limits};
 use petit_task::CastTiming;
 use serde::Deserialize;
 use std::time::Duration;
@@ -16,6 +16,7 @@ pub(super) struct Options {
     pub auto_eat: bool,
     pub record: bool,
     pub photos: Option<Photos>,
+    pub footprints: Option<Plan>,
     pub gold_only: bool,
     pub gold_priority: bool,
     pub sprint: bool,
@@ -45,6 +46,16 @@ enum Number {
     Input(String),
 }
 impl Number {
+    fn half_hour(self) -> bool {
+        match self {
+            Self::Integer(value) => value == 30,
+            Self::Decimal(value) => value == 30.,
+            Self::Input(text) => matches!(
+                text.trim().to_ascii_lowercase().as_str(),
+                "30" | "30m" | "half_hourly" | "half_hour"
+            ),
+        }
+    }
     fn count(value: Option<Self>, default: u32) -> Result<u32, &'static str> {
         match value {
             None => Ok(default),
@@ -87,6 +98,10 @@ struct Parameters {
     star_code: Option<String>,
     record_harvest: Option<bool>,
     auto_radiant_screenshot: bool,
+    auto_claim_footprints: bool,
+    auto_claim_footprints_mode: Option<String>,
+    auto_claim_footprints_time: Option<String>,
+    auto_claim_footprints_interval_minutes: Option<Number>,
     radiant_screenshot_dir: Option<String>,
     radiant_screenshot_mask_uid: Option<bool>,
     target_quality: Quality,
@@ -152,6 +167,14 @@ impl Options {
             },
             auto_eat: !patrol_only && p.auto_eat.unwrap_or(true),
             record: !patrol_only && p.record_harvest.unwrap_or(true),
+            footprints: (!patrol_only && node != BRIDGE && p.auto_claim_footprints).then(|| {
+                Plan::new(
+                    p.auto_claim_footprints_mode.as_deref(),
+                    p.auto_claim_footprints_time.as_deref(),
+                    p.auto_claim_footprints_interval_minutes
+                        .is_some_and(Number::half_hour),
+                )
+            }),
             photos: (!patrol_only && node != BRIDGE && p.auto_radiant_screenshot).then(|| {
                 Photos::new(
                     p.radiant_screenshot_dir.as_deref(),
