@@ -277,7 +277,7 @@ impl<H: Host> Run<H> {
             f = self.next_chase(&mut p, searching)?;
             let now = self.now();
             prompt = match self.update(&f, &mut p, &plan, now - last, searching) {
-                Err(Stop::Prompt) => return self.clamp(self.last.clone().unwrap(), false),
+                Err(Stop::Prompt) => return Ok(self.last.clone()),
                 other => other?,
             };
             last = now;

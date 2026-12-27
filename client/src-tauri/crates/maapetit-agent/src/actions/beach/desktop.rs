@@ -237,13 +237,16 @@ impl<'a> Host for Desktop<'a> {
                     Binding::Mouse(b) => {
                         Held::Mouse(HeldMouse::down(b).ok_or("赶海鼠标按下失败。")?)
                     }
-                    b => Held::Key(HeldKeys::begin(self.session, &[b])?),
+                    b => Held::Key(
+                        HeldKeys::begin(self.session, &[b])
+                            .map_err(|reason| self.check().err().unwrap_or(Stop::Abort(reason)))?,
+                    ),
                 });
             }
         } else if let Some(h) = self.held[i].take() {
             match h {
                 Held::Mouse(m) => self.success(m.release())?,
-                Held::Key(mut keys) => keys.release()?,
+                Held::Key(mut keys) => self.success(keys.release().is_ok())?,
             }
         }
         Ok(())

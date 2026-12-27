@@ -111,7 +111,15 @@ impl<H: Host> Run<H> {
                     self.stop()?;
                 }
                 if self.now() < until && self.prompt(&fresh, false) {
-                    return Err(Stop::Prompt);
+                    // The prompt may expire before inference finishes. Fire on
+                    // the task thread, then join before starting confirmation.
+                    return match self.clamp(fresh, false)? {
+                        Some(before) => {
+                            self.last = Some(before);
+                            Err(Stop::Prompt)
+                        }
+                        None => Err(Stop::Lost),
+                    };
                 }
                 if snow {
                     return Err(Stop::Lost);
