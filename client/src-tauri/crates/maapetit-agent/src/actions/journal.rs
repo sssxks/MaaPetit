@@ -205,10 +205,19 @@ impl Ledger {
     }
 }
 
+/// A dialogue can add a mark after the toast. Keep the species on both
+/// observations so a late upgrade cannot light up a different catch.
+#[derive(Default)]
+pub(super) struct FishingRead {
+    pub(super) landed: Option<String>,
+    pub(super) radiant: Option<String>,
+}
+
 pub(super) struct Journal {
     watcher: Watcher,
     ledger: Option<Ledger>,
     pub(super) fish: u32,
+    pub(super) casts: u32,
 }
 
 impl Journal {
@@ -249,10 +258,12 @@ impl Journal {
             watcher: Watcher::default(),
             ledger: record.then(|| Ledger::open(crate::data_dir(), mode, task)),
             fish: 0,
+            casts: 0,
         })
     }
 
     pub(super) fn fishing(&mut self, frame: &Frame<'_>, event: FishingEvent) -> Result {
+        self.casts += u32::from(matches!(event, FishingEvent::Cast));
         if let Some(ledger) = &mut self.ledger {
             ledger.probe(frame, true)?;
             let session = ledger.session(CatchKind::Fishing)?;
@@ -263,22 +274,27 @@ impl Journal {
 
     /// Return a fish name only for a new landing. A later radiant dialogue
     /// may upgrade the same fish without advancing the task's catch limit.
-    pub(super) fn observe(&mut self, frame: &Frame<'_>) -> Result<Option<String>> {
-        let mut landed = None;
+    pub(super) fn observe(&mut self, frame: &Frame<'_>) -> Result<FishingRead> {
+        let mut read = FishingRead::default();
         let events = self.watcher.observe(frame, true);
         if let Some(ledger) = &mut self.ledger {
             ledger.probe(frame, !events.is_empty())?;
         }
         for event in events {
-            if !event.upgrade && event.kind == CatchKind::Fishing && event.catch.name.is_some() {
-                self.fish += 1;
-                landed = event.catch.name.clone();
+            if event.kind == CatchKind::Fishing && event.catch.name.is_some() {
+                if !event.upgrade {
+                    self.fish += 1;
+                    read.landed.clone_from(&event.catch.name);
+                }
+                if event.catch.radiant {
+                    read.radiant.clone_from(&event.catch.name);
+                }
             }
             if let Some(ledger) = &mut self.ledger {
                 ledger.record(event)?;
             }
         }
-        Ok(landed)
+        Ok(read)
     }
 
     pub(super) fn finish(self, status: SessionEnd, reason: &str) -> Result {

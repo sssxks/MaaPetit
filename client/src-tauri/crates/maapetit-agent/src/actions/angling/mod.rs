@@ -6,6 +6,7 @@ mod competition;
 mod equip;
 mod float;
 mod knock;
+mod landing;
 mod options;
 mod progress;
 mod vision;
@@ -22,6 +23,7 @@ use super::{
     key::{self, Binding, Button},
     message, recovery,
 };
+use landing::Landing;
 use maa_framework::{context::Context, custom::ActionArgs};
 use maapetit_account::FishingEvent;
 use options::Options;
@@ -355,6 +357,7 @@ fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, Str
                     if let Some(name) = &landing.name {
                         let landed = Instant::now();
                         progress.caught(landed);
+                        notify_host(landing.event(mode, journal.casts));
                         notify_host(alerts.caught(landed.duration_since(start).as_secs_f64()));
                         message::write(node, &format!("钓到 {name}，本次共 {} 条。", journal.fish));
                     } else {
@@ -565,32 +568,6 @@ fn outcome(run: &Run) -> Result<String> {
         End::Rod(CastAction::NoBite) => Err("等待咬钩超时，未确认鱼竿收回。"),
         End::Rod(CastAction::Timeout) => Err("收线超时。"),
         End::Rod(_) => Err("抛竿中断。"),
-    }
-}
-
-struct Landing {
-    start: Instant,
-    name: Option<String>,
-}
-impl Default for Landing {
-    fn default() -> Self {
-        Self {
-            start: Instant::now(),
-            name: None,
-        }
-    }
-}
-impl Landing {
-    fn observe(&mut self, name: Option<String>) {
-        if name.is_some() {
-            self.name = name;
-        }
-    }
-    fn finished(&self, ready: bool) -> bool {
-        let elapsed = self.start.elapsed();
-        elapsed >= Duration::from_secs(6)
-            || (ready
-                && elapsed >= Duration::from_millis(if self.name.is_some() { 900 } else { 3200 }))
     }
 }
 
