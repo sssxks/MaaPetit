@@ -9,7 +9,7 @@ use std::{
 
 pub struct ImageModel {
     session: Engine,
-    profile: Option<Vec<Cost>>,
+    profile: Option<Vec<Option<Cost>>>,
 }
 
 enum Engine {
@@ -29,6 +29,15 @@ impl Engine {
         }
     }
 
+    // Reject a bad count before changing a CPU session's input layout.
+    fn accepts(&self, count: u32) -> bool {
+        match self {
+            Self::Cpu(cpu) => cpu.model().input_shape().iter().product::<usize>() == count as usize,
+            #[cfg(target_os = "android")]
+            Self::Nnapi(_) | Self::Detector(_) => true,
+        }
+    }
+
     fn input_mut(&mut self) -> Option<&mut [f32]> {
         match self {
             Self::Cpu(cpu) => Some(cpu.input_mut()),
@@ -40,11 +49,13 @@ impl Engine {
     }
 
     fn rgb_mut(&mut self) -> Option<&mut [u8]> {
-        #[cfg(target_os = "android")]
-        if let Self::Detector(d) = self {
-            return Some(d.input_mut());
+        match self {
+            Self::Cpu(cpu) => cpu.rgb_mut(),
+            #[cfg(target_os = "android")]
+            Self::Detector(d) => Some(d.input_mut()),
+            #[cfg(target_os = "android")]
+            Self::Nnapi(_) => None,
         }
-        None
     }
 
     fn fish_input(&mut self, pixels: &[u8]) -> Option<()> {
@@ -68,22 +79,25 @@ struct Args {
     op_name: &'static str,
 }
 
-#[cfg(target_os = "android")]
-fn record(costs: &mut Vec<Cost>, name: &'static str, elapsed: std::time::Duration) {
-    let i = costs
-        .iter()
-        .position(|cost| cost.args.op_name == name)
-        .unwrap_or_else(|| {
-            costs.push(Cost {
-                name: format!("{name}_kernel_time"),
-                args: Args { op_name: name },
-                dur: 0.,
-                calls: 0,
-            });
-            costs.len() - 1
-        });
-    costs[i].dur += elapsed.as_secs_f64() * 1e6;
-    costs[i].calls += 1;
+// Index by tape step, even if alternating input formats skip a prefix.
+fn record(
+    costs: &mut Vec<Option<Cost>>,
+    index: usize,
+    name: &str,
+    op_name: &'static str,
+    elapsed: std::time::Duration,
+) {
+    if costs.len() <= index {
+        costs.resize_with(index + 1, || None);
+    }
+    let cost = costs[index].get_or_insert_with(|| Cost {
+        name: format!("{name}_kernel_time"),
+        args: Args { op_name },
+        dur: 0.,
+        calls: 0,
+    });
+    cost.dur += elapsed.as_secs_f64() * 1e6;
+    cost.calls += 1;
 }
 
 impl ImageModel {
@@ -99,16 +113,23 @@ impl ImageModel {
     }
 
     fn run(&mut self) -> Option<&[f32]> {
-        let session = match &mut self.session {
-            Engine::Cpu(cpu) => cpu,
+        match &mut self.session {
+            Engine::Cpu(cpu) => {
+                let Some(costs) = &mut self.profile else {
+                    return Some(cpu.run());
+                };
+                Some(cpu.trace(|obs| {
+                    record(costs, obs.index, obs.name, obs.operation, obs.elapsed);
+                }))
+            }
             #[cfg(target_os = "android")]
             Engine::Nnapi(nn) => {
                 let start = self.profile.as_ref().map(|_| std::time::Instant::now());
                 let output = nn.run().ok()?;
                 if let (Some(costs), Some(start)) = (&mut self.profile, start) {
-                    record(costs, "NNAPI", start.elapsed());
+                    record(costs, 0, "NNAPI", "NNAPI", start.elapsed());
                 }
-                return Some(output);
+                Some(output)
             }
             #[cfg(target_os = "android")]
             Engine::Detector(d) => {
@@ -123,33 +144,13 @@ impl ImageModel {
                     }
                 });
                 if let Some(split) = split {
-                    record(costs, "NNAPI", split - start);
-                    record(costs, "Decode", split.elapsed());
+                    record(costs, 0, "NNAPI", "NNAPI", split - start);
+                    record(costs, 1, "Decode", "Decode", split.elapsed());
                 } else {
-                    record(costs, "CPU_fallback", start.elapsed());
+                    record(costs, 2, "CPU_fallback", "CPU_fallback", start.elapsed());
                 }
-                return Some(output);
+                Some(output)
             }
-        };
-        if let Some(costs) = &mut self.profile {
-            let mut i = 0;
-            Some(session.trace(|obs| {
-                if i == costs.len() {
-                    costs.push(Cost {
-                        name: format!("{}_kernel_time", obs.name),
-                        args: Args {
-                            op_name: obs.operation,
-                        },
-                        dur: 0.,
-                        calls: 0,
-                    });
-                }
-                costs[i].dur += obs.elapsed.as_secs_f64() * 1e6;
-                costs[i].calls += 1;
-                i += 1;
-            }))
-        } else {
-            Some(session.run())
         }
     }
 }
@@ -231,13 +232,14 @@ pub unsafe extern "C" fn maapetit_model_input_v1(model: *mut ImageModel, count: 
     let Some(model) = (unsafe { model.as_mut() }) else {
         return ptr::null_mut();
     };
-    let Some(data) = model.session.input_mut() else {
-        return ptr::null_mut();
-    };
-    if data.len() != count as usize {
+    if !model.session.accepts(count) {
         return ptr::null_mut();
     }
-    data.as_mut_ptr()
+    model
+        .session
+        .input_mut()
+        .filter(|data| data.len() == count as usize)
+        .map_or(ptr::null_mut(), <[f32]>::as_mut_ptr)
 }
 
 /// # Safety
@@ -259,14 +261,17 @@ pub unsafe extern "C" fn maapetit_model_accelerated_v1(model: *const ImageModel)
 }
 
 /// # Safety
-/// As for maapetit_model_input_v1. Only accelerated detectors expose
-/// interleaved RGB bytes, and count is the number of bytes.
+/// As for maapetit_model_input_v1. Returns null for incompatible graphs.
+/// Count is the number of interleaved RGB bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn maapetit_model_rgb_v1(model: *mut ImageModel, count: u32) -> *mut u8 {
     // SAFETY: caller owns this session exclusively.
     let Some(model) = (unsafe { model.as_mut() }) else {
         return ptr::null_mut();
     };
+    if !model.session.accepts(count) {
+        return ptr::null_mut();
+    }
     model
         .session
         .rgb_mut()
@@ -404,7 +409,7 @@ pub unsafe extern "C" fn maapetit_model_profile_v1(
     let Some(costs) = (unsafe { &*fish }).profile.as_ref() else {
         return 0;
     };
-    let Ok(data) = serde_json::to_vec(costs) else {
+    let Ok(data) = serde_json::to_vec(&costs.iter().flatten().collect::<Vec<_>>()) else {
         return 0;
     };
     let Ok(len) = u32::try_from(data.len()) else {

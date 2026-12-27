@@ -1,5 +1,5 @@
 // Minimal C++20 client for the Rust image inference ABI. Build the Android
-// agent with --features infer. fish-nnapi reads NHWC RGB bytes.
+// agent with --features infer. fish-rgb and fish-nnapi read NHWC RGB bytes.
 // Other inputs and all outputs contain planar f32.
 #include "../petit_agent.h"
 #include <cstdio>
@@ -9,14 +9,14 @@
 
 int main(int argc, char** argv) {
     if (argc != 5) {
-        std::fprintf(stderr, "usage: image_session fish|fish-nnapi|coast|nnapi MODEL INPUT OUTPUT\n");
+        std::fprintf(stderr, "usage: image_session fish|fish-rgb|fish-nnapi|coast|nnapi MODEL INPUT OUTPUT\n");
         return 2;
     }
     const std::string_view mode = argv[1];
-    const bool rgb = mode == "fish-nnapi";
+    const bool rgb = mode == "fish-nnapi" || mode == "fish-rgb";
     const bool fish = rgb || mode == "fish";
     if (!fish && mode != "coast" && mode != "nnapi") return 2;
-    const auto kind = rgb ? PETIT_MODEL_FISH_NNAPI : fish ? PETIT_MODEL_FISH :
+    const auto kind = mode == "fish-nnapi" ? PETIT_MODEL_FISH_NNAPI : fish ? PETIT_MODEL_FISH :
         mode == "coast" ? PETIT_MODEL_COAST : PETIT_MODEL_COAST_NNAPI_FP16;
     const uint32_t inputs = fish ? 3 * 384 * 640 : 3 * 192 * 320;
     const uint32_t outputs = fish ? 6 * 5040 : inputs;

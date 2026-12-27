@@ -70,8 +70,9 @@ int32_t maapetit_model_accelerated_v1(const petit_model *session);
  * Fill input before run, then consume output before the next session call.
  * A null pointer indicates an error. Never free either tensor pointer. */
 float *maapetit_model_input_v1(petit_model *session, uint32_t count);
-/* PETIT_MODEL_FISH_NNAPI takes 640x384 interleaved RGB bytes with the
- * same borrow rules as model_input. Other kinds return null. */
+/* Interleaved RGB bytes. Required for PETIT_MODEL_FISH_NNAPI (640x384),
+ * optional for CPU models starting with 1/255 quantization and NHWC
+ * conversion. Same borrow rules as model_input. Null if incompatible. */
 uint8_t *maapetit_model_rgb_v1(petit_model *session, uint32_t bytes);
 const float *maapetit_model_run_v1(petit_model *session, uint32_t count);
 uint32_t maapetit_model_profile_v1(const petit_model *session, uint8_t *out, uint32_t capacity);
