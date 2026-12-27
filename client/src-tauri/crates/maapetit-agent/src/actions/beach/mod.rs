@@ -45,6 +45,7 @@ mod reef;
 #[cfg(test)]
 mod replay;
 mod reward;
+mod route;
 mod runtime;
 mod sand;
 mod search;
