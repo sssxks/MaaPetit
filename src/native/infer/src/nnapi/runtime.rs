@@ -1,4 +1,5 @@
-use super::{MAGIC, Plan};
+use super::{MAGIC, Plan, partition::Partition};
+use crate::{Cpu, Model, Session};
 use anyhow::{Context, Result, ensure};
 use memmap2::MmapMut;
 use std::{
@@ -102,10 +103,18 @@ struct SharedTensor {
 }
 
 impl SharedTensor {
-    fn new(api: &'static Api, elements: usize) -> Result<Self> {
-        let size = elements
-            .checked_mul(size_of::<f32>())
+    fn new(api: &'static Api, operand: &super::Operand) -> Result<Self> {
+        let width = match operand.kind {
+            3 => size_of::<f32>(),
+            5 => size_of::<u8>(),
+            _ => anyhow::bail!("unsupported shared tensor type"),
+        };
+        let size = operand
+            .dims
+            .iter()
+            .try_fold(width, |a, &b| a.checked_mul(b as usize))
             .context("tensor too large")?;
+        ensure!((1..=64 * 1024 * 1024).contains(&size));
         // SAFETY: null requests an anonymous region. A successful call
         // transfers ownership of a new descriptor to this process.
         let fd = unsafe { ASharedMemory_create(ptr::null(), size) };
@@ -147,7 +156,7 @@ pub struct Accelerator {
     // NNAPI may borrow large constant buffers until the model is freed.
     plan: Plan,
     input: SharedTensor,
-    output: SharedTensor,
+    outputs: Vec<SharedTensor>,
 }
 
 // SAFETY: NNAPI models and compilations have no thread affinity. Only
@@ -202,25 +211,29 @@ impl Accelerator {
             );
         }
         ensure!(plan.operands.len() >= 2 && plan.operands.len() <= i32::MAX as usize);
-        let len = shape
-            .into_iter()
-            .try_fold(1usize, |a, b| a.checked_mul(b as usize))
-            .context("image too large")?;
-        ensure!((1..=16_777_216).contains(&len));
+        let last = plan.operands.len() as u32 - 1;
+        Self::open(plan, &[last], relax, device)
+    }
+
+    fn open(plan: Plan, ids: &[u32], relax: bool, device: Option<&str>) -> Result<Self> {
         let api = API.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
         let mut session = Self {
             api,
             model: ptr::null_mut(),
             compilation: ptr::null_mut(),
+            input: SharedTensor::new(api, &plan.operands[0]).context("NNAPI input")?,
+            outputs: ids
+                .iter()
+                .map(|&id| SharedTensor::new(api, &plan.operands[id as usize]))
+                .collect::<Result<_>>()
+                .context("NNAPI output")?,
             plan,
-            input: SharedTensor::new(api, len).context("NNAPI input")?,
-            output: SharedTensor::new(api, len).context("NNAPI output")?,
         };
-        session.compile(relax, device)?;
+        session.compile(relax, device, ids)?;
         Ok(session)
     }
 
-    fn compile(&mut self, relax: bool, selected: Option<&str>) -> Result<()> {
+    fn compile(&mut self, relax: bool, selected: Option<&str>, ids: &[u32]) -> Result<()> {
         let api = self.api;
         // SAFETY: indices and lengths describe live plan slices. The driver
         // validates the graph. Device pointers are borrowed from the system.
@@ -295,8 +308,13 @@ impl Accelerator {
                 ))
                 .with_context(|| format!("operation {} at {}", op.code, op.output))?;
             }
-            let last = self.plan.operands.len() as u32 - 1;
-            check((api.Model_identifyInputsAndOutputs)(m, 1, &0, 1, &last))?;
+            check((api.Model_identifyInputsAndOutputs)(
+                m,
+                1,
+                &0,
+                ids.len() as u32,
+                ids.as_ptr(),
+            ))?;
             check((api.Model_relaxComputationFloat32toFloat16)(m, relax))?;
             check((api.Model_finish)(m)).context("model finish")?;
             if let Some(name) = selected {
@@ -344,9 +362,14 @@ impl Accelerator {
     }
 
     pub fn run(&mut self) -> Result<&[f32]> {
+        self.compute()?;
+        Ok(bytemuck::cast_slice(&self.outputs[0].mapping[..]))
+    }
+
+    fn compute(&mut self) -> Result<()> {
         let api = self.api;
         let mut execution = ptr::null_mut();
-        // SAFETY: both disjoint buffers remain live until synchronous compute
+        // SAFETY: all disjoint buffers remain live until synchronous compute
         // returns and the execution is freed, including on binding failures.
         unsafe {
             check((api.Execution_create)(self.compilation, &mut execution))?;
@@ -359,19 +382,80 @@ impl Accelerator {
                     0,
                     self.input.mapping.len(),
                 ))?;
-                check((api.Execution_setOutputFromMemory)(
-                    execution,
-                    0,
-                    ptr::null(),
-                    self.output.handle,
-                    0,
-                    self.output.mapping.len(),
-                ))?;
+                for (i, output) in self.outputs.iter().enumerate() {
+                    check((api.Execution_setOutputFromMemory)(
+                        execution,
+                        i as i32,
+                        ptr::null(),
+                        output.handle,
+                        0,
+                        output.mapping.len(),
+                    ))?;
+                }
                 check((api.Execution_compute)(execution))
             })();
             (api.Execution_free)(execution);
             result?;
         }
-        Ok(bytemuck::cast_slice(&self.output.mapping[..]))
+        Ok(())
+    }
+}
+
+/// A detector taking NHWC image bytes. Only feature extraction runs on
+/// the device. Scores and box distributions use the original CPU tape.
+pub struct AcceleratedDetector {
+    device: Accelerator,
+    partition: Partition,
+    session: Session,
+    failed: bool,
+}
+
+impl AcceleratedDetector {
+    pub fn load_on(
+        model: Model,
+        threads: usize,
+        relaxed: bool,
+        device: Option<&str>,
+    ) -> Result<Self> {
+        let (plan, partition) = Partition::detector(&model, relaxed)?;
+        let device = Accelerator::open(plan, &partition.outputs, relaxed, device)?;
+        // CPU preparation may recenter signed-dot-product biases. Lower
+        // the device plan before handing ownership to the CPU session.
+        let session = Session::parallel(model, Cpu::detect(), threads)?;
+        Ok(Self {
+            device,
+            partition,
+            session,
+            failed: false,
+        })
+    }
+
+    pub fn input_mut(&mut self) -> &mut [u8] {
+        &mut self.device.input.mapping
+    }
+
+    /// Strict execution for backend comparisons. Driver errors are observable.
+    pub fn run(&mut self) -> Result<&[f32]> {
+        self.device.compute()?;
+        Ok(self
+            .partition
+            .decode(&mut self.session, |i| &self.device.outputs[i].mapping))
+    }
+
+    pub fn is_accelerated(&self) -> bool {
+        !self.failed
+    }
+
+    /// Patrol retries the current frame on CPU, and never resubmits to a
+    /// failing driver. The session-owned input stays valid in both modes.
+    pub fn run_or_cpu(&mut self) -> &[f32] {
+        if !self.failed && self.device.compute().is_ok() {
+            return self
+                .partition
+                .decode(&mut self.session, |i| &self.device.outputs[i].mapping);
+        }
+        self.failed = true;
+        self.partition
+            .retry(&mut self.session, &self.device.input.mapping)
     }
 }

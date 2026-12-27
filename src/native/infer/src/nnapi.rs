@@ -35,7 +35,7 @@ struct Operation {
 #[cfg(target_os = "android")]
 mod runtime;
 #[cfg(target_os = "android")]
-pub use runtime::Accelerator;
+pub use runtime::{AcceleratedDetector, Accelerator};
 
 #[cfg(feature = "compiler")]
 pub(crate) fn encode(model: crate::Model) -> anyhow::Result<Vec<u8>> {

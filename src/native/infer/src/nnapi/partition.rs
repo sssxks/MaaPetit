@@ -1,7 +1,11 @@
 //! Run the convolution subgraph on the accelerator. Keep the original tape
 //! and its storage plan for the detector head and for CPU fallback.
 use super::Plan;
-use crate::{Model, Session, op::Op, shape::Kind};
+use crate::{
+    Model, Session,
+    op::{Op, Quant},
+    shape::Kind,
+};
 use anyhow::{Result, ensure};
 
 pub(super) struct Partition {
@@ -11,10 +15,27 @@ pub(super) struct Partition {
 }
 
 impl Partition {
-    pub(super) fn detector(model: &Model) -> Result<(Plan, Self)> {
+    pub(super) fn detector(model: &Model, relaxed: bool) -> Result<(Plan, Self)> {
         ensure!(
             !model.calibration.is_empty(),
             "detector requires calibration"
+        );
+        // The input is already quantized and interleaved. On a failed
+        // submission the exact same bytes must also be a valid CPU input.
+        let [_, quant, layout, rest @ ..] = model.steps.as_slice() else {
+            anyhow::bail!("missing image input")
+        };
+        let Op::Quantize(unit) = quant.op else {
+            anyhow::bail!("expected image quantization")
+        };
+        ensure!(
+            unit == Quant {
+                scale: 1. / 255.,
+                zero: 0
+            } && layout.inputs == [1]
+                && matches!(&layout.op, Op::Transpose(p) if p.as_slice()==[0,2,3,1])
+                && rest.iter().all(|s| s.inputs.iter().all(|&i| i >= 2)),
+            "expected interleaved byte input"
         );
         let mut device = vec![false; model.steps()];
         for (i, step) in model.steps.iter().enumerate().rev() {
@@ -29,7 +50,7 @@ impl Partition {
             device[0] && !device[model.steps() - 1],
             "expected detector head"
         );
-        let (plan, ids) = Plan::lower(model, |i| device[i])?;
+        let (plan, ids) = Plan::lower(model, |i| device[i], Some(unit), relaxed)?;
         let partition = Self::boundary(model, &device, &ids)?;
         for &(i, slot) in &partition.schedule {
             if let Some(slot) = slot {
@@ -76,6 +97,12 @@ impl Partition {
         Ok(Self { outputs, schedule })
     }
 
+    /// Skip the same two input operations on CPU as on the device.
+    pub(super) fn retry<'a>(&self, session: &'a mut Session, input: &[u8]) -> &'a [f32] {
+        let steps = session.model().steps();
+        session.resume((2..steps).map(|i| (i, (i == 2).then_some(input))))
+    }
+
     pub(super) fn decode<'a, 'b>(
         &self,
         session: &'a mut Session,
@@ -102,7 +129,7 @@ mod tests {
     #[test]
     fn interleaved_heads_reuse_the_arena_without_overwriting_each_other() -> Result<()> {
         let q = Quant {
-            scale: 0.125,
+            scale: 1. / 255.,
             zero: 0,
         };
         let conv = |factor: u8| {
@@ -136,23 +163,24 @@ mod tests {
             step(vec![5], Op::Dequantize(q)),
             step(vec![4, 6], Op::Binary(Binary::Sub)),
         ])?;
-        assert!(Partition::detector(&model).is_err());
+        assert!(Partition::detector(&model, false).is_err());
         model.calibration = vec![Calibration::Implicit; model.steps()];
         for i in [3, 5] {
             model.calibration[i] = Calibration::Output(q);
         }
         let model = Model::load(&model.encode()?)?;
-        let (_, partition) = Partition::detector(&model)?;
+        let (_, partition) = Partition::detector(&model, false)?;
         assert_eq!(partition.outputs.len(), 2);
         assert_eq!(model.offsets[3], model.offsets[5]);
         let mut cpu = Session::new(model);
-        cpu.input_mut().fill(0.5);
+        cpu.input_mut().fill(4. / 255.);
         let expected = cpu.run().to_vec();
-        assert_eq!(expected, [-0.5; 16]);
+        assert_eq!(expected, [-4. / 255.; 16]);
         let heads = [[4; 16], [8; 16]];
         assert_eq!(partition.decode(&mut cpu, |i| &heads[i]), expected);
-        cpu.input_mut().fill(1.);
-        assert_eq!(cpu.run(), [-1.; 16]);
+        cpu.input_mut().fill(8. / 255.);
+        assert_eq!(cpu.run(), [-8. / 255.; 16]);
+        assert_eq!(partition.retry(&mut cpu, &[4; 16]), expected);
         Ok(())
     }
 }

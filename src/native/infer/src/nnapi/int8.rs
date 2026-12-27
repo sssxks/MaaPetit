@@ -140,7 +140,7 @@ impl Plan {
             model.input_shape() == model.output_shape(),
             "expected same-size image logits"
         );
-        let (mut plan, ids) = Self::lower(model, |_| true)?;
+        let (mut plan, ids) = Self::lower(model, |_| true, None, false)?;
         let perm = plan.permutation([0, 3, 1, 2]);
         plan.emit(
             37,
@@ -153,6 +153,8 @@ impl Plan {
     pub(super) fn lower(
         model: &Model,
         enabled: impl Fn(usize) -> bool,
+        input: Option<Quant>,
+        relaxed: bool,
     ) -> Result<(Self, Vec<u32>)> {
         let known = scales(model)?;
         let mut plan = Plan::default();
@@ -170,6 +172,12 @@ impl Plan {
                 Ok([n, h, w, c])
             };
             let id = match &step.op {
+                Op::Input(_) if input.is_some() => {
+                    let id = plan.operand(5, &to_nhwc()?, vec![]);
+                    plan.operands[id as usize].quant = input;
+                    id
+                }
+                Op::Quantize(_) if input.is_some() && index == 1 => args[0],
                 Op::Input(_) => {
                     let input = plan.tensor(dims, &[]);
                     let perm = plan.permutation([0, 2, 3, 1]);
@@ -229,6 +237,19 @@ impl Plan {
                     )?;
                     if c.activation.is_empty() {
                         v
+                    } else if relaxed && args[0] == 0 {
+                        // The first gate is sensitive to rounding. Keep the convolution
+                        // integer, performing only this activation in relaxed float.
+                        let x = plan.emit(6, vec![v], dims);
+                        let gate = plan.emit(14, vec![x], dims);
+                        let none = plan.int(0);
+                        let y = plan.emit(18, vec![x, gate, none], dims);
+                        plan.quantized(
+                            72,
+                            vec![y],
+                            dims,
+                            known[index].context("missing SiLU scale")?,
+                        )
                     } else {
                         // NNAPI has no SiLU. LOGISTIC requires this exact output scale.
                         let gate = plan.quantized(
