@@ -1,6 +1,18 @@
 use super::{MAGIC, Plan};
 use anyhow::{Context, Result, ensure};
-use std::{ffi::c_void, ptr, sync::LazyLock};
+use memmap2::MmapMut;
+use std::{
+    ffi::{c_char, c_void},
+    fs::File,
+    os::fd::FromRawFd,
+    ptr,
+    sync::LazyLock,
+};
+
+#[link(name = "android")]
+unsafe extern "C" {
+    fn ASharedMemory_create(name: *const c_char, size: usize) -> i32;
+}
 
 type Handle = *mut c_void;
 
@@ -62,8 +74,10 @@ bindings! {
     Compilation_finish(Handle)->i32;
     Compilation_free(Handle)->();
     Execution_create(Handle,*mut Handle)->i32;
-    Execution_setInput(Handle,i32,*const OperandType,*const c_void,usize)->i32;
-    Execution_setOutput(Handle,i32,*const OperandType,*mut c_void,usize)->i32;
+    Memory_createFromFd(usize,i32,i32,usize,*mut Handle)->i32;
+    Memory_free(Handle)->();
+    Execution_setInputFromMemory(Handle,i32,*const OperandType,Handle,usize,usize)->i32;
+    Execution_setOutputFromMemory(Handle,i32,*const OperandType,Handle,usize,usize)->i32;
     Execution_compute(Handle)->i32;
     Execution_free(Handle)->();
 }
@@ -77,6 +91,52 @@ fn check(status: i32) -> Result<()> {
 // its dispatch table loaded for the process lifetime, including between runs.
 static API: LazyLock<Result<Api>> = LazyLock::new(Api::load);
 
+/// One session-owned tensor. The mapped bytes and the NNAPI memory object
+/// share backing storage, with no live Rust slices during device execution.
+struct SharedTensor {
+    mapping: MmapMut,
+    handle: Handle,
+    api: &'static Api,
+}
+
+impl SharedTensor {
+    fn new(api: &'static Api, elements: usize) -> Result<Self> {
+        let size = elements
+            .checked_mul(size_of::<f32>())
+            .context("tensor too large")?;
+        // SAFETY: null requests an anonymous region. A successful call
+        // transfers ownership of a new descriptor to this process.
+        let fd = unsafe { ASharedMemory_create(ptr::null(), size) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error()).context("creating NNAPI shared memory");
+        }
+        // SAFETY: the descriptor is fresh, uniquely owned and size-stable.
+        // NNAPI gets its own duplicate; the original closes at scope exit.
+        let file = unsafe { File::from_raw_fd(fd) };
+        // SAFETY: the region is private to this session. Only synchronous
+        // NNAPI calls may write it and those require exclusive session access.
+        let mapping = unsafe { memmap2::MmapOptions::new().len(size).map_mut(&file) }?;
+        let mut handle = ptr::null_mut();
+        // SAFETY: file is live and maps exactly size bytes from offset zero.
+        check(unsafe {
+            (api.Memory_createFromFd)(size, libc::PROT_READ | libc::PROT_WRITE, fd, 0, &mut handle)
+        })?;
+        Ok(Self {
+            mapping,
+            handle,
+            api,
+        })
+    }
+}
+
+impl Drop for SharedTensor {
+    fn drop(&mut self) {
+        // SAFETY: all executions finish before either memory object is
+        // released. The mapping is still live and drops immediately after.
+        unsafe { (self.api.Memory_free)(self.handle) }
+    }
+}
+
 /// A synchronous single-image execution on non-CPU Android devices.
 pub struct Accelerator {
     api: &'static Api,
@@ -84,8 +144,8 @@ pub struct Accelerator {
     compilation: Handle,
     // NNAPI may borrow large constant buffers until the model is freed.
     plan: Plan,
-    input: Vec<f32>,
-    output: Vec<f32>,
+    input: SharedTensor,
+    output: SharedTensor,
 }
 
 // SAFETY: NNAPI models and compilations have no thread affinity. Only
@@ -134,13 +194,14 @@ impl Accelerator {
             .try_fold(1usize, |a, b| a.checked_mul(b as usize))
             .context("image too large")?;
         ensure!((1..=16_777_216).contains(&len));
+        let api = API.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
         let mut session = Self {
-            api: API.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?,
+            api,
             model: ptr::null_mut(),
             compilation: ptr::null_mut(),
             plan,
-            input: vec![0.; len],
-            output: vec![0.; len],
+            input: SharedTensor::new(api, len).context("NNAPI input")?,
+            output: SharedTensor::new(api, len).context("NNAPI output")?,
         };
         session.compile(relax)?;
         Ok(session)
@@ -235,7 +296,7 @@ impl Accelerator {
     }
 
     pub fn input_mut(&mut self) -> &mut [f32] {
-        &mut self.input
+        bytemuck::cast_slice_mut(&mut self.input.mapping[..])
     }
 
     pub fn run(&mut self) -> Result<&[f32]> {
@@ -246,25 +307,27 @@ impl Accelerator {
         unsafe {
             check((api.Execution_create)(self.compilation, &mut execution))?;
             let result = (|| {
-                check((api.Execution_setInput)(
+                check((api.Execution_setInputFromMemory)(
                     execution,
                     0,
                     ptr::null(),
-                    self.input.as_ptr().cast(),
-                    self.input.len() * 4,
+                    self.input.handle,
+                    0,
+                    self.input.mapping.len(),
                 ))?;
-                check((api.Execution_setOutput)(
+                check((api.Execution_setOutputFromMemory)(
                     execution,
                     0,
                     ptr::null(),
-                    self.output.as_mut_ptr().cast(),
-                    self.output.len() * 4,
+                    self.output.handle,
+                    0,
+                    self.output.mapping.len(),
                 ))?;
                 check((api.Execution_compute)(execution))
             })();
             (api.Execution_free)(execution);
             result?;
         }
-        Ok(&self.output)
+        Ok(bytemuck::cast_slice(&self.output.mapping[..]))
     }
 }

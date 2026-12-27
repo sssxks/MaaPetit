@@ -28,3 +28,5 @@ required-features = ["compiler"]
 
 [target.'cfg(target_os = "android")'.dependencies]
 libloading = "0.8"
+libc.workspace = true
+memmap2 = "0.9"
