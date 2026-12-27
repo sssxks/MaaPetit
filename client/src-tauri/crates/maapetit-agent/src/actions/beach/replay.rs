@@ -222,3 +222,107 @@ fn replay_shore() {
         plan * 125. / rows.len() as f64
     );
 }
+
+#[test]
+#[ignore = "requires local Python BEACH_ORACLE oblique route masks"]
+fn replay_sand() {
+    use super::{
+        lane, returning,
+        route::{self, Mode},
+        sand,
+    };
+    use serde_json::{json, Value};
+    let cv = Cv::load().unwrap();
+    let dir = PathBuf::from(env::var_os("BEACH_ORACLE").unwrap());
+    let rows: Vec<Vec<Value>> =
+        serde_json::from_slice(&fs::read(dir.join("routes.json")).unwrap()).unwrap();
+    for (i, row) in rows.iter().enumerate() {
+        let read = |suffix: &str| fs::read(dir.join(format!("{i}.{suffix}"))).unwrap();
+        let (m, p, o) = (read("mask"), read("pier"), read("ocean"));
+        let f = fs::read(dir.join(format!("{}.bgr", i % 9))).unwrap();
+        let mut h = m.clone();
+        sand::heal(&cv, &mut h, &f, Some(&p), Some(&o));
+        assert_eq!(
+            h.iter()
+                .zip(read("healed"))
+                .filter(|(a, b)| **a != *b)
+                .count(),
+            0,
+            "heal {i}"
+        );
+        let sea = lane::ocean(&cv, &h, Some(&o));
+        assert_eq!(
+            sand::infer(&h, &sea, false),
+            row[0].as_i64().unwrap() as i8,
+            "direction {i}"
+        );
+        assert_eq!(
+            sand::infer(&h, &sea, true),
+            row[1].as_i64().unwrap() as i8,
+            "strict {i}"
+        );
+        let ocean = sand::shrink(&cv, Some(&o));
+        let pier = sand::shrink(&cv, Some(&p));
+        let hint = returning::hint(
+            &cv,
+            &m,
+            &f,
+            &lane::ocean(&cv, &m, Some(&o)),
+            &ocean,
+            &pier,
+            false,
+        );
+        assert_eq!(hint.is_none(), row[2].is_null(), "hint {i}");
+        if let Some(v) = hint {
+            assert!(
+                (v.score - row[2][0].as_f64().unwrap()).abs() < 1e-7
+                    && (v.yaw - row[2][1].as_f64().unwrap()).abs() < 1e-7,
+                "hint {i} {v:?} {:?}",
+                row[2]
+            )
+        }
+        for (j, side) in [0, -1, 1].into_iter().enumerate() {
+            let keys = returning::step(&cv, &m, Some(&f), &ocean, &pier, &[], side);
+            assert_eq!(
+                json!([keys.forward, keys.side]),
+                row[4 + 2 * j],
+                "return {i} {side}"
+            );
+            let plan = route::plan(&cv, &h, side, &[], Some(&p), &sea, false);
+            let expected = &row[3 + 2 * j];
+            assert_eq!(plan.is_none(), expected.is_null(), "route {i} {side}");
+            if let Some(v) = plan {
+                assert_eq!(
+                    match v.mode {
+                        Mode::Sand => "sand_edge",
+                        Mode::Dry => "dry_sand",
+                        Mode::Deep => "deep_edge",
+                        Mode::Drift => "shoal_drift",
+                    },
+                    expected[0],
+                    "mode {i} {side}"
+                );
+                assert!(
+                    (v.bearing - expected[1].as_f64().unwrap()).abs() < 1e-7,
+                    "bearing {i} {side} {v:?} {expected}"
+                );
+                assert_eq!(
+                    json!([v.clear, v.shallow, v.wall]),
+                    json!([expected[2], expected[3], expected[4]])
+                );
+                assert_eq!(
+                    v.camera.map(|a| (a * 1e6).round()),
+                    expected[5].as_f64().map(|a| (a * 1e6).round())
+                );
+                assert_eq!(
+                    v.strafe,
+                    match expected[6].as_str() {
+                        Some("left") => -1,
+                        Some("right") => 1,
+                        _ => 0,
+                    }
+                );
+            }
+        }
+    }
+}
