@@ -47,19 +47,41 @@ fn other_tool(frame: &[Pixel]) -> bool {
         0x001c_3e3e_7b81_0000, // watering bucket
         0x0644_48e8_fc7e_1e08, // paint roller
     ];
+    let action = silhouette::<8>(frame, 1106, 389, 24, white);
+    if TOOLS.iter().any(|bits| (action ^ bits).count_ones() <= 4) {
+        return true;
+    }
+    // Empty hands have no action button. Require the light palm on
+    // the selector itself, including the notch between thumb and fingers.
+    let palm = silhouette::<5>(frame, 1142, 267, 13, |[b, g, r, _]| {
+        r >= 246 && g >= 245 && (220..=245).contains(&b)
+    });
+    (palm ^ 0x0000_3eff_f820_0000).count_ones() <= 3
+}
+
+fn silhouette<const TILE: usize>(
+    frame: &[Pixel],
+    left: usize,
+    top: usize,
+    minimum: usize,
+    matches: impl Fn(Pixel) -> bool,
+) -> u64 {
     let mut icon = 0_u64;
     for i in 0..64 {
-        let start = (389 + i / 8 * 8) * WIDTH + 1106 + i % 8 * 8;
+        let start = (top + i / 8 * TILE) * WIDTH + left + i % 8 * TILE;
         let mut count = 0;
-        for y in 0..8 {
+        for y in 0..TILE {
             let row = start + y * WIDTH;
-            count += frame[row..row + 8].iter().filter(|&&p| white(p)).count();
+            count += frame[row..row + TILE]
+                .iter()
+                .filter(|&&p| matches(p))
+                .count();
         }
-        if count >= 24 {
+        if count >= minimum {
             icon |= 1 << i;
         }
     }
-    TOOLS.iter().any(|bits| (icon ^ bits).count_ones() <= 4)
+    icon
 }
 
 fn rod_in_menu(frame: &[Pixel]) -> bool {
