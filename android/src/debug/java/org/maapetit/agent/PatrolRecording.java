@@ -101,6 +101,7 @@ final class PatrolRecording implements AutoCloseable {
         out.endArray();
         if (scene != null && scene.reticle() != null) {
             out.name("reticle").beginArray().value(scene.reticle().cx()).value(scene.reticle().cy()).endArray();
+            out.name("reticle_state").value(scene.reticle().state().name());
         }
         out.endObject().endObject();
     }
