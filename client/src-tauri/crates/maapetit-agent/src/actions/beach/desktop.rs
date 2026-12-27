@@ -1,5 +1,4 @@
 use super::super::{
-    assist,
     claim::{Point, Screen},
     cv::Cv,
     input::{HeldKeys, HeldMouse, Session},
@@ -97,7 +96,6 @@ pub(super) trait Host {
         progress: Option<&Value>,
         event: Option<(Reward, bool)>,
     ) -> Result;
-    fn clear(&self, frame: &Self::Image) -> bool;
 }
 
 enum Held<'a> {
@@ -262,8 +260,5 @@ impl<'a> Host for Desktop<'a> {
         self.journal
             .beach(f, progress, event.map(|(r, u)| (r.catch(), u)))?;
         Ok(())
-    }
-    fn clear(&self, f: &Self::Image) -> bool {
-        assist::clear_hud(f)
     }
 }

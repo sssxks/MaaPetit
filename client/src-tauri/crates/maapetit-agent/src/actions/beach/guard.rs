@@ -139,7 +139,10 @@ impl<H: Host> Run<H> {
         Err("网络重连超时，未回到游戏主界面。".into())
     }
     pub fn low_toast(&self, f: &Image<H>) -> bool {
-        let Some(t) = &self.toast else { return false };
+        self.toast_matches(f, self.toast.as_ref())
+    }
+    fn toast_matches(&self, f: &Image<H>, tpl: Option<&image::GrayImage>) -> bool {
+        let Some(t) = tpl else { return false };
         let p = f.pixels().as_chunks::<3>().0;
         let mut dark = [0usize; 108];
         for (j, n) in dark.iter_mut().enumerate() {
@@ -212,69 +215,253 @@ impl<H: Host> Run<H> {
         if !self.opts.auto_eat || (forced && self.recoveries >= 2) {
             return Err(LOW.into());
         }
-        let mut img = f.clone();
-        for attempt in 1..=2 {
-            let deadline = self.now() + 5.2;
-            let mut last = None;
+        self.recover_food(f.clone(), zero, forced)?;
+        self.grace = self.now() + 5.;
+        self.recoveries = if forced { self.recoveries + 1 } else { 0 };
+        Err(Stop::Rescan)
+    }
+    fn tool_idle(&self, f: &Image<H>) -> bool {
+        self.tackle
+            .as_ref()
+            .map_or_else(|| self.tab(f), |t| t.resting(f.pixels()))
+    }
+    fn ready_to_eat(&mut self, f: &Image<H>) -> bool {
+        self.tool_idle(f)
+            && !self.tackle.as_ref().is_some_and(|t| t.shifted(f.pixels()))
+            && !overlay::map(&self.cv, f.pixels())
+            && !assist::incoming_call(f.pixels().as_chunks::<3>().0)
+            && overlay::cue(f.pixels()).is_none()
+            && self.bubble(f) == DialogueState::None
+    }
+    fn slot(&self, f: &Image<H>) -> Option<(bool, bool)> {
+        let p = f.pixels().as_chunks::<3>().0;
+        let key = self.food.key(p)?;
+        Some((self.food.hungry(p, key), !self.food.empty(p, key)))
+    }
+    fn restored(&self, f: &Image<H>, forced: bool) -> Result<bool> {
+        Ok(self.tool_idle(f)
+            && !self.slot(f).is_some_and(|s| s.0)
+            && (!forced || !self.low_toast(f) && !low_text(&center(f.as_ref())?)))
+    }
+    fn close_bag(&mut self, f: &mut Image<H>, guard: &mut super::meal::BagGuard) -> Result {
+        self.tap(Key::Menu, 0.)?;
+        let mut empty = false;
+        for _ in 0..20 {
+            self.io.wait(0.18)?;
+            *f = self.capture()?;
+            let slot = self.slot(f);
+            let visible = slot.is_none()
+                && self
+                    .bag
+                    .as_ref()
+                    .is_some_and(|b| b.visible(&self.cv, f.pixels()));
+            if guard.close(visible, self.now()) {
+                self.tap(Key::Menu, 0.)?
+            }
+            if let Some((_, configured)) = slot.filter(|_| self.ready_to_eat(f)) {
+                if configured {
+                    return Ok(());
+                }
+                if empty {
+                    break;
+                }
+                empty = true
+            } else {
+                empty = false
+            }
+        }
+        Err(LOW.into())
+    }
+    fn settle_food(&mut self, f: &mut Image<H>, miracle: bool, forced: bool) -> Result<bool> {
+        *f = self.capture()?;
+        for pass in 0..=2 {
+            let deadline = self.now() + if miracle { 4.2 } else { 1.2 };
+            loop {
+                if self.restored(f, forced)? {
+                    return Ok(true);
+                }
+                if self.slot(f).is_some_and(|s| s.0) {
+                    return Ok(false);
+                }
+                let rem = deadline - self.now();
+                if rem <= 0. {
+                    break;
+                }
+                self.io.wait(rem.min(0.4))?;
+                *f = self.capture()?;
+            }
+            if pass == 2 || self.food_dialog(f, pass + 1)?.is_none() {
+                break;
+            }
+            *f = self.capture()?;
+        }
+        Err(LOW.into())
+    }
+    fn recover_food(&mut self, mut f: Image<H>, zero: bool, forced: bool) -> Result {
+        #[derive(PartialEq, Clone, Copy)]
+        enum State {
+            Ready,
+            Empty,
+            Recovered,
+        }
+        let (mut animation, mut spent, mut retries) = (false, 0., 0);
+        if !self.tool_idle(&f) && self.slot(&f).is_none() {
+            if let Some(miracle) = self.food_dialog(&f, 0)? {
+                if self.settle_food(&mut f, miracle, forced)? {
+                    return Ok(());
+                }
+            }
+        }
+        'attempt: for attempt in 1..=2 {
+            let started = self.now();
+            let deadline = started + 13.2 - spent;
+            let mut end = deadline.min(started + 5.2);
+            let mut previous = None;
             loop {
                 self.io.check()?;
-                if self.now() >= deadline {
-                    return Err(LOW.into());
-                }
-                let p = img.pixels().as_chunks::<3>().0;
-                let state = self
-                    .food
-                    .key(p)
-                    .filter(|_| self.tab(&img) && self.io.clear(&img))
-                    .map(|key| {
-                        if zero && !self.food.hungry(p, key) && !self.low_toast(&img) {
-                            0
-                        } else if self.food.empty(p, key) {
-                            1
-                        } else {
-                            2
-                        }
-                    });
-                if state == last {
-                    match state {
-                        Some(0) => {
-                            self.grace = self.now() + 5.;
-                            return Err(Stop::Rescan);
-                        }
-                        Some(1) => return Err(LOW.into()),
-                        Some(2) => break,
-                        _ => {}
+                if self.now() >= end {
+                    if retries >= 2 || self.now() >= deadline {
+                        return Err(LOW.into());
                     }
-                }
-                last = state;
-                self.io.wait(if state.is_some() { 0.35 } else { 0.20 })?;
-                img = self.capture()?;
-            }
-            self.tap(Key::Food, 0.)?;
-            self.io
-                .log(&format!("已发送第 {attempt} 次进食按键，等待体力恢复。"));
-            let start = self.now();
-            let mut animation = false;
-            while self.now() - start < 4.2 {
-                self.io
-                    .wait((4.2 - (self.now() - start)).clamp(0.001, 0.45))?;
-                img = self.capture()?;
-                let p = img.pixels().as_chunks::<3>().0;
-                let key = self.food.key(p);
-                if key.is_none() && !self.tab(&img) {
-                    animation = true;
+                    if retries == 0
+                        && overlay::cue(f.pixels()).is_some()
+                        && !overlay::map(&self.cv, f.pixels())
+                        && self.bubble(&f) == DialogueState::None
+                        && !assist::incoming_call(f.pixels().as_chunks::<3>().0)
+                    {
+                        let fresh = self.capture()?;
+                        if overlay::cue(fresh.pixels()).is_some() {
+                            if let Step::Dismiss(p) | Step::Pass(p) = self.io.classify(&fresh, 0) {
+                                self.io.point(p, true)?;
+                                self.io.wait(0.8)?
+                            }
+                        }
+                    } else if retries == 1 {
+                        self.release()
+                    }
+                    end = deadline.min(self.now() + [3., 5.][retries]);
+                    retries += 1;
+                    previous = None;
+                    f = self.capture()?;
                     continue;
                 }
-                if !key.is_some_and(|k| self.food.hungry(p, k))
-                    && (key.is_some() || animation)
-                    && !self.low_toast(&img)
-                    && !low_text(&center(img.as_ref())?)
-                    && (!forced || animation || self.now() - start >= 0.9)
+                let mut state = None;
+                let slot = self.slot(&f);
+                if !self.toast_matches(&f, self.rejected.as_ref()) && self.ready_to_eat(&f) {
+                    if (animation || zero && slot.is_some())
+                        && !self.low_toast(&f)
+                        && self.restored(&f, forced)?
+                    {
+                        state = Some(State::Recovered)
+                    } else if let Some((_, configured)) = slot {
+                        state = Some(if configured {
+                            State::Ready
+                        } else {
+                            State::Empty
+                        })
+                    }
+                } else if slot.is_none() && !self.tool_idle(&f) {
+                    if let Some(miracle) = self.food_dialog(&f, 0)? {
+                        if self.settle_food(&mut f, miracle, forced)? {
+                            return Ok(());
+                        }
+                    }
+                }
+                if self.now() >= end {
+                    continue;
+                }
+                if state == previous {
+                    match state {
+                        Some(State::Recovered) => return Ok(()),
+                        Some(State::Empty) => return Err(LOW.into()),
+                        Some(State::Ready) => break,
+                        None => {}
+                    }
+                }
+                previous = state;
+                self.io
+                    .wait((end - self.now()).max(0.).min(if state.is_some() {
+                        0.35
+                    } else {
+                        0.2
+                    }))?;
+                f = self.capture()?;
+            }
+            spent += self.now() - started;
+            let mut bag = super::meal::BagGuard::default();
+            animation = false;
+            let press = self.now();
+            if !self.io.tap(Key::Food, 0.)? {
+                self.io.check()?;
+                f = self.capture()?;
+                continue;
+            }
+            self.io
+                .log(&format!("已发送第 {attempt} 次进食按键，等待体力恢复。"));
+            let mut deadline = press + 4.2;
+            let mut confirms = 0;
+            loop {
+                let remaining = deadline - self.now();
+                if remaining > 0. {
+                    self.io
+                        .wait(remaining.min(if bag.hits > 0 { 0.18 } else { 0.45 }))?
+                }
+                f = self.capture()?;
+                let slot = self.slot(&f);
+                let idle = self.tool_idle(&f);
+                let in_bag = slot.is_none()
+                    && self
+                        .bag
+                        .as_ref()
+                        .is_some_and(|b| b.visible(&self.cv, f.pixels()));
+                if bag.close(in_bag, self.now()) {
+                    animation = false;
+                    self.close_bag(&mut f, &mut bag)?;
+                    continue 'attempt;
+                }
+                if in_bag {
+                    animation = false;
+                    if self.now() >= deadline {
+                        return Err(LOW.into());
+                    }
+                    continue;
+                }
+                if self.toast_matches(&f, self.rejected.as_ref()) {
+                    animation = false;
+                    break;
+                }
+                animation |= !idle;
+                let evidence = animation || zero && slot.is_some_and(|s| !s.0);
+                if (slot.is_some() || evidence)
+                    && self.restored(&f, forced)?
+                    && (!forced || evidence || self.now() - press >= 0.9 || self.now() >= deadline)
                 {
-                    self.recoveries = if forced { self.recoveries + 1 } else { 0 };
-                    self.grace = self.now() + 5.;
                     self.io.log("已自动按 Z 补充食物。");
-                    return Err(Stop::Rescan);
+                    return Ok(());
+                }
+                if !idle && slot.is_none() {
+                    match self.food_dialog(&f, confirms)? {
+                        Some(true) => {
+                            confirms += 1;
+                            deadline = deadline.max(self.now() + 4.2);
+                            continue;
+                        }
+                        Some(false) => {
+                            if self.settle_food(&mut f, false, forced)? {
+                                return Ok(());
+                            }
+                            continue 'attempt;
+                        }
+                        None => {}
+                    }
+                }
+                if self.now() >= deadline {
+                    break;
+                }
+            }
+            if let Some(miracle) = self.food_dialog(&f, 0)? {
+                if self.settle_food(&mut f, miracle, forced)? {
+                    return Ok(());
                 }
             }
         }

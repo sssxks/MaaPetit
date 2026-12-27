@@ -98,9 +98,6 @@ impl Host for Replay {
     ) -> Result {
         panic!("journal disabled")
     }
-    fn clear(&self, _: &Frame) -> bool {
-        true
-    }
 }
 #[test]
 #[ignore = "requires local Python BEACH_ORACLE simulated controller traces"]
