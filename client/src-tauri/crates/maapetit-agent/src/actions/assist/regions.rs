@@ -2,14 +2,14 @@ use image::{GrayImage, Luma};
 use imageproc::region_labelling::{connected_components, Connectivity};
 
 #[derive(Default)]
-pub(super) struct Region {
-    pub(super) count: u32,
-    pub(super) x_sum: u32,
-    pub(super) y_sum: u32,
-    pub(super) min_x: u32,
-    pub(super) max_x: u32,
-    pub(super) min_y: u32,
-    pub(super) max_y: u32,
+pub(in crate::actions) struct Region {
+    pub(in crate::actions) count: u32,
+    pub(in crate::actions) x_sum: u32,
+    pub(in crate::actions) y_sum: u32,
+    pub(in crate::actions) min_x: u32,
+    pub(in crate::actions) max_x: u32,
+    pub(in crate::actions) min_y: u32,
+    pub(in crate::actions) max_y: u32,
 }
 
 impl Region {
@@ -28,7 +28,7 @@ impl Region {
     }
 }
 
-pub(super) fn regions(mask: &GrayImage) -> Vec<Region> {
+pub(in crate::actions) fn regions(mask: &GrayImage) -> Vec<Region> {
     let labels = connected_components(mask, Connectivity::Eight, Luma([0]));
     let mut components = Vec::<Region>::new();
     for (x, y, p) in labels.enumerate_pixels() {

@@ -5,7 +5,7 @@ pub(super) mod fishing;
 mod food;
 mod jump;
 mod pickup;
-mod regions;
+pub(super) mod regions;
 mod sprint;
 mod workshop;
 
