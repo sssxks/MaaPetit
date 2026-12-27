@@ -34,7 +34,7 @@ impl Point {
         ]
     }
 }
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Tree {
     index: usize,
     center: Point,
@@ -185,3 +185,6 @@ fn picker(dir: &Path, state: Value) -> Result {
 }
 mod harvest;
 mod ledger;
+
+mod motion;
+mod navigation;
