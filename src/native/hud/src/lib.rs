@@ -25,7 +25,7 @@ pub use aim::{Center, ROD_BUTTON, aim_offset, aligned, aligned_boxes, drag, drag
 pub use beacon::{RADIUS as BEACON_RADIUS, near_beacon};
 pub use bite::{
     BITE_CC_THRESHOLD, BITE_SCALES, BITE_SEARCH_ROI, BITE_SQ_THRESHOLD, BiteHit, BiteIcons,
-    BiteProbe, BiteSearch, BiteWindows,
+    BiteProbe,
 };
 pub use bobber::{Bobber, Dip};
 pub use catch::{

@@ -1,4 +1,4 @@
-use petit_hud::{BiteProbe, BiteSearch, BiteWindows};
+use petit_hud::BiteProbe;
 use pyo3::{buffer::PyBuffer, exceptions::PyValueError, prelude::*};
 
 #[pyclass]
@@ -22,25 +22,53 @@ impl BiteSchedule {
     }
 }
 
-#[pyfunction]
-fn bite_windows(
-    half: PyBuffer<u8>,
-    width: usize,
-    height: usize,
-    icon: usize,
-    peaks: &Bound<'_, PyAny>,
-) -> PyResult<Vec<Rect>> {
-    let invalid = || PyValueError::new_err("expected a half-size H×W×3 BGR bite crop");
-    let search = BiteSearch::new(width, height, icon).ok_or_else(invalid)?;
-    if half.shape() != [height / 2, width / 2, 3] {
-        return Err(invalid());
+#[pyclass]
+struct BiteIcons(petit_hud::BiteIcons);
+
+fn width(frame: &PyBuffer<u8>) -> PyResult<usize> {
+    match frame.shape() {
+        [height, width, 3] if (1..=4096).contains(height) && (1..=4096).contains(width) => {
+            Ok(*width)
+        }
+        _ => Err(PyValueError::new_err("expected an H×W×3 BGR image")),
     }
-    let pixels = half.to_vec(peaks.py())?;
-    let windows = match search.windows(&pixels).ok_or_else(invalid)? {
-        BiteWindows::Direct(boxes) => boxes,
-        BiteWindows::Pyramid => search.refine(peaks.call0()?.extract()?),
-    };
-    Ok(windows.into_iter().map(Into::into).collect())
+}
+
+#[pymethods]
+impl BiteIcons {
+    #[new]
+    fn new() -> Self {
+        Self(Default::default())
+    }
+
+    fn add(&mut self, py: Python<'_>, full: PyBuffer<u8>, half: PyBuffer<u8>) -> PyResult<()> {
+        let (w, sw) = (width(&full)?, width(&half)?);
+        self.0
+            .add(&full.to_vec(py)?, w, &half.to_vec(py)?, sw)
+            .ok_or_else(|| PyValueError::new_err("invalid hook template"))
+    }
+
+    fn windows(
+        &self,
+        py: Python<'_>,
+        half: PyBuffer<u8>,
+        w: usize,
+        h: usize,
+    ) -> PyResult<Vec<Rect>> {
+        let invalid = || PyValueError::new_err("expected a half-size H×W×3 BGR bite crop");
+        if half.shape() != [h / 2, w / 2, 3] || w > 4096 || h > 4096 {
+            return Err(invalid());
+        }
+        let boxes = self.0.windows(half.to_vec(py)?, w, h).ok_or_else(invalid)?;
+        Ok(boxes.into_iter().map(Into::into).collect())
+    }
+
+    fn best(&self, py: Python<'_>, crop: PyBuffer<u8>) -> PyResult<Option<(f64, f64, f64, Rect)>> {
+        let w = width(&crop)?;
+        let pixels = crop.to_vec(py)?;
+        let hit = py.detach(|| self.0.best(pixels, w));
+        Ok(hit.map(|p| (p.scale, p.cc_score, p.sq_score, p.bounds.into())))
+    }
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -52,5 +80,5 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     m.add("BITE_CC_THRESHOLD", petit_hud::BITE_CC_THRESHOLD)?;
     m.add("BITE_SQ_THRESHOLD", petit_hud::BITE_SQ_THRESHOLD)?;
-    m.add_function(wrap_pyfunction!(bite_windows, m)?)
+    m.add_class::<BiteIcons>()
 }

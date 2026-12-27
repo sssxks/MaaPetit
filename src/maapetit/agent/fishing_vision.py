@@ -27,7 +27,7 @@ from maapetit._native import (
     RED_HOLD_S,
     RED_RELEASE_S,
     FishingReel,
-    bite_windows,
+    BiteIcons,
 )
 from maapetit.agent import video_annotations
 from maapetit.agent.img_types import Frame
@@ -1707,8 +1707,7 @@ class FishingVision:
         self._horizontal_scale_fn = horizontal_scale_fn
         self._horizontal_scale = 1.0
         self._bite_templates: list[tuple[float, Frame]] = []
-        self._bite_templates_half: list[tuple[float, Frame]] = []
-        self._max_bite_dim: int = 32
+        self._bite_icons: BiteIcons
         self._tool_tab: Frame | None = None
         self._rod_action_templates: list[Frame] = []
         self._wheel_rod_mask: Frame | None = None
@@ -1750,7 +1749,7 @@ class FishingVision:
     def _load_templates(self) -> None:
         hx = self._horizontal_scale
         self._bite_templates.clear()
-        self._bite_templates_half.clear()
+        self._bite_icons = BiteIcons()
         self._rod_action_templates = []
         self._wheel_rod_templates = []
         self._tool_tab = None
@@ -1758,7 +1757,6 @@ class FishingVision:
         bite = self._load_bgr("bite_icon.png")
         if bite is not None:
             bh, bw = bite.shape[:2]
-            max_dim = 0
             for scale in BITE_SCALES:
                 sw = max(8, int(round(bw * scale * hx)))
                 sh = max(8, int(round(bh * scale)))
@@ -1770,13 +1768,10 @@ class FishingVision:
                 )
                 scaled_c = np.ascontiguousarray(scaled)
                 self._bite_templates.append((scale, scaled_c))
-                max_dim = max(max_dim, sw, sh)
                 hw = max(5, int(round(sw * 0.5)))
                 hh = max(5, int(round(sh * 0.5)))
                 half = cv2.resize(scaled_c, (hw, hh), interpolation=cv2.INTER_AREA)
-                self._bite_templates_half.append((scale, np.ascontiguousarray(half)))
-            if max_dim > 0:
-                self._max_bite_dim = max_dim
+                self._bite_icons.add(scaled_c, half)
         self._tool_tab = self._load_bgr("tool_tab.png")
         if self._tool_tab is not None and abs(hx - 1.0) > 1e-3:
             th, tw = self._tool_tab.shape[:2]
@@ -1805,38 +1800,6 @@ class FishingVision:
     @property
     def rod_action_ready(self) -> bool:
         return bool(self._rod_action_templates)
-
-    def _match_bite_in_crop(
-        self,
-        sub: Frame,
-        ox: int,
-        oy: int,
-        best: BiteHit | None,
-    ) -> BiteHit | None:
-        sh, sw = sub.shape[:2]
-        for scale, tpl in self._bite_templates:
-            th, tw = tpl.shape[:2]
-            if sh < th or sw < tw:
-                continue
-            cc_map = cv2.matchTemplate(sub, tpl, cv2.TM_CCOEFF_NORMED)
-            _, max_val, _, max_loc = cv2.minMaxLoc(cc_map)
-            cc_score = float(max_val)
-            if cc_score < BITE_CC_THRESHOLD:
-                continue
-            lx, ly = int(max_loc[0]), int(max_loc[1])
-            patch = sub[ly : ly + th, lx : lx + tw]
-            sq_val = float(cv2.matchTemplate(patch, tpl, cv2.TM_SQDIFF_NORMED)[0, 0])
-            sq_score = 1.0 - sq_val
-            if sq_score < BITE_SQ_THRESHOLD:
-                continue
-            if best is None or cc_score > best.cc_score:
-                best = BiteHit(
-                    scale=scale,
-                    cc_score=cc_score,
-                    sq_score=sq_score,
-                    box=(ox + lx, oy + ly, tw, th),
-                )
-        return best
 
     @video_annotations.show_hook
     @timed_fn("recognition")
@@ -1868,19 +1831,14 @@ class FishingVision:
             (max(8, cw // 2), max(8, ch // 2)),
             interpolation=cv2.INTER_AREA,
         )
-        def pyramid_peaks() -> list[tuple[float, int, int]]:
-            peaks: list[tuple[float, int, int]] = []
-            for _, tpl in self._bite_templates_half:
-                if crop_half.shape[0] < tpl.shape[0] or crop_half.shape[1] < tpl.shape[1]:
-                    continue
-                scores = cv2.matchTemplate(crop_half, tpl, cv2.TM_CCOEFF_NORMED)
-                _, score, _, (x, y) = cv2.minMaxLoc(scores)
-                peaks.append((float(score), int(x), int(y)))
-            return peaks
-
         best: BiteHit | None = None
-        for x0, y0, x1, y1 in bite_windows(crop_half, cw, ch, self._max_bite_dim, pyramid_peaks):
-            best = self._match_bite_in_crop(crop[y0:y1, x0:x1], rx + x0, ry + y0, best)
+        for x0, y0, x1, y1 in self._bite_icons.windows(crop_half, cw, ch):
+            hit = self._bite_icons.best(crop[y0:y1, x0:x1])
+            if hit is None:
+                continue
+            scale, cc, sq, (x, y, w, h) = hit
+            if best is None or cc > best.cc_score:
+                best = BiteHit(scale, cc, sq, (rx + x0 + x, ry + y0 + y, w, h))
         return best
 
     def tool_tab_scores(self, frame: Frame) -> tuple[float, float]:

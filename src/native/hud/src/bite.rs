@@ -134,13 +134,13 @@ impl BiteIcons {
 /// Either match each half-open full-resolution box or find the best
 /// half-resolution template peaks before refining just those boxes.
 #[derive(Debug, PartialEq)]
-pub enum BiteWindows {
+enum BiteWindows {
     Direct(Vec<[usize; 4]>),
     Pyramid,
 }
 
 #[derive(Clone, Copy)]
-pub struct BiteSearch {
+struct BiteSearch {
     width: usize,
     height: usize,
     icon: usize,
