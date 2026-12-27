@@ -31,6 +31,7 @@ mod equip;
 mod frame;
 mod guard;
 mod horizon;
+mod landmarks;
 mod lane;
 mod motion;
 mod options;
