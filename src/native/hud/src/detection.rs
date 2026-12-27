@@ -25,11 +25,29 @@ impl Fish {
     }
 }
 
-fn overlaps([x, y, w, h]: [f32; 4], [ox, oy, ow, oh]: [f32; 4]) -> bool {
+fn intersection([x, y, w, h]: [f32; 4], [ox, oy, ow, oh]: [f32; 4]) -> f32 {
     let dx = (x + w).min(ox + ow) - x.max(ox);
     let dy = (y + h).min(oy + oh) - y.max(oy);
-    let intersection = dx.max(0.) * dy.max(0.);
-    intersection > 0.45 * (w * h + ow * oh - intersection)
+    dx.max(0.) * dy.max(0.)
+}
+
+fn overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
+    let both = intersection(a, b);
+    both > 0.45 * (a[2] * a[3] + b[2] * b[3] - both)
+}
+
+// Foam beside a dark fish can yield a second box enclosing both. Its IoU
+// with the fish is small, yet its center can be a full fish-width away.
+// Do not infer duplicate targets from overlap alone, especially in schools.
+fn includes_wake(fish: Fish, wide: Fish) -> bool {
+    let [x, _, w, h] = fish.bounds;
+    let [left, _, width, height] = wide.bounds;
+    !fish.gold
+        && !wide.gold
+        && fish.score > wide.score
+        && width * height >= 4. * w * h
+        && (left + width / 2. - (x + w / 2.)).abs() >= w
+        && intersection(fish.bounds, wide.bounds) >= 0.8 * w * h
 }
 
 const NORMAL_MIN: f64 = 0.28;
@@ -104,6 +122,12 @@ fn decode(
         let cutoff = if b.gold { gold_minimum } else { normal_minimum };
         f64::from(b.score) >= cutoff && (65.0..=bottom).contains(&b.center()[1])
     });
+    // Still score-ordered. Apply this only to an isolated pair of survivors.
+    if let [strong, weak] = boxes.as_slice()
+        && includes_wake(*strong, *weak)
+    {
+        boxes.pop();
+    }
     boxes.sort_by(|a, b| a.distance_squared().total_cmp(&b.distance_squared()));
     boxes
 }
@@ -153,6 +177,36 @@ mod tests {
 
     fn detect(rows: &[[f32; 6]]) -> Vec<Fish> {
         fish(&planes(rows))
+    }
+
+    #[test]
+    fn foam_enclosing_a_dark_fish_cannot_authorize_a_cast_beside_it() {
+        // Recorded at 88.951 s. A solid reticle over the foam passed the
+        // ellipse of the 222 x 109 box, 88 pixels from the actual fish.
+        let fish = [296.25, 142.75, 31.5, 33.5, 0.738, 0.];
+        let foam = [336.5, 150.25, 111., 54.5, 0.472, 0.];
+        let output = planes(&[fish, foam]);
+        for found in [super::fish(&output), coastal_shadows(&output, 1., 1.)] {
+            assert_eq!(found.len(), 1);
+            let [x, y] = found[0].center();
+            assert_eq!([x, y], [592.5, 261.5]);
+            let ring = [678., 281.];
+            assert!(!crate::aligned_boxes(ring, &[[x, y, 63., 67.]]));
+            assert_eq!(
+                crate::drag(crate::ROD_BUTTON, ring, &[[x, y]]),
+                Some([2085, 778])
+            );
+        }
+        let other = [150., 152., 31., 31., 0.8, 0.];
+        assert_eq!(detect(&[fish, foam, other]).len(), 3);
+        for adjacent in [
+            [336.5, 150.25, 111., 54.5, 0., 0.47], // gold
+            [336.5, 150.25, 111., 54.5, 0.85, 0.], // stronger large detection
+            [303., 150.25, 111., 54.5, 0.47, 0.],  // centered
+            [360., 150.25, 111., 54.5, 0.47, 0.],  // only partly inside
+        ] {
+            assert_eq!(detect(&[fish, adjacent]).len(), 2);
+        }
     }
 
     #[test]
