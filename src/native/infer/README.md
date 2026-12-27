@@ -68,3 +68,25 @@ cargo build --release --locked -p petit-agent --features infer --example catches
 ```
 
 每行以小端 u32 写入缩放后的宽度 W，紧跟 3 × 48 × W 个小端 float32 数，按 BGR 分平面，范围为 [-1, 1]。只在收线后的渔获确认阶段读取鱼名。移动端回放一致不保证桌面长文本、数字和拜访码正确，切换桌面 OCR 前需单独验证。
+
+## Android NNAPI 和 C++ 调用
+
+`petitc nnapi` 在主机解析单输入、同尺寸输出的浮点 NCHW 图，离线转换卷积权重和内部布局，生成独立的 `.nn` 文件。当前覆盖海岸模型需要的卷积、逐通道卷积、ReLU、ReLU6、逐元素运算和半像素双线性插值。应用在 Android 11 及以上加载系统 NNAPI，排除 CPU 设备，编译整图。驱动可以选择加速设备，允许 FP16 不保证实际计算精度。CPU 回退需要另一个 `.petit` 文件。构建及回放参数见 [Android 说明](../../../android/README.md)。
+
+C++ 客户端可直接链接开启 `infer` 特性的 `libpetit_agent.so`。参考 [C 头文件](../ffi/petit_agent.h) 和 [C++20 示例](../ffi/examples/image_session.cpp)。可以继续使用原有的裁剪、色彩变换、坐标映射和解码。模型按会话独占，输入和输出都由库持有，下一次会话调用前必须消费完输出。多路并行时每一路使用独立会话。
+
+| 示例参数 | 模型文件 | float32 输入 | float32 输出 |
+| --- | --- | --- | --- |
+| fish | fish_det.petit | 1×3×384×640 | 1×6×5040 |
+| coast | coastal_seg.petit | 1×3×192×320 | 1×3×192×320 |
+| nnapi | coastal_seg.nn | 1×3×192×320 | 1×3×192×320 |
+
+下面的命令在已经构建好 Android 原生库后运行。示例从文件读取连续的小端 float32 帧。集成时可以直接在 `maapetit_model_input_v1` 返回的缓冲区中预处理图像。
+
+```powershell
+$lib = 'target/aarch64-linux-android/release'
+$clang = "$env:ANDROID_NDK_HOME/toolchains/llvm/prebuilt/windows-x86_64/bin/clang.exe"
+& $clang --target=aarch64-linux-android28 -std=c++20 -O2 -fno-exceptions src/native/ffi/examples/image_session.cpp "$lib/libpetit_agent.so" -o "$lib/image_session"
+```
+
+在手机上将示例、动态库、模型和输入帧放在同一可执行目录，运行 `LD_LIBRARY_PATH=. ./image_session nnapi coastal_seg.nn coast.f32 logits.f32`。使用同一份预处理数据对比原始输出。已有的第三方 INT8 QDQ 图未必能直接导入，优先用原浮点权重和目标场景样本校准。
