@@ -1211,3 +1211,34 @@ impl Preset {
         Err(Stop::Budget)
     }
 }
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires local Python TREE_ORACLE replay data"]
+fn replay_tiles() {
+    let path = std::env::var_os("TREE_ORACLE").unwrap();
+    let dir = std::path::Path::new(&path).parent().unwrap();
+    for i in 0..18 {
+        let img = std::fs::read(dir.join(if i < 4 {
+            format!("frame{}.bgr", i + 1)
+        } else {
+            format!("road{i}.bgr")
+        }))
+        .unwrap();
+        for (j, base) in ["square_stone_tan", "fan_stone_tan"].iter().enumerate() {
+            let mut preset = Preset::parse(&serde_json::json!({"tile_preset":base})).unwrap();
+            preset.calibrate(&img, None);
+            let m = preset.masks(&img);
+            let mut diff = [0; 3];
+            for (k, mask) in [&m.path, &m.chop, &m.canopy].iter().enumerate() {
+                let expected = std::fs::read(dir.join(format!("tile{i}-{j}-{k}.bin"))).unwrap();
+                diff[k] = mask
+                    .iter()
+                    .enumerate()
+                    .filter(|&(idx, &v)| (v != 0) != ((expected[idx / 8] >> (idx % 8)) & 1 != 0))
+                    .count();
+            }
+            assert_eq!(diff, [0; 3], "frame {i}, preset {base}");
+        }
+    }
+}

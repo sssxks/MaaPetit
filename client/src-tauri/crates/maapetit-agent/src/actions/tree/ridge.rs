@@ -5,34 +5,48 @@ const H: usize = 270;
 const SIZE: usize = W * H;
 
 pub(super) fn lab([b, g, r]: [u8; 3]) -> [u8; 3] {
-    static LUT: std::sync::OnceLock<[f64; 256]> = std::sync::OnceLock::new();
-    let table = LUT.get_or_init(|| {
-        std::array::from_fn(|i| {
-            let x = i as f64 / 255.;
-            if x < 0.04045 {
+    // OpenCV's 8-bit path quantizes linear RGB to 0..2040 before XYZ.
+    // The cube root is truncated to a single-precision mantissa before
+    // rounding the transfer function to Q15. One Lab unit can flip a gate.
+    static TABLES: std::sync::OnceLock<([i32; 256], [i32; 2041])> = std::sync::OnceLock::new();
+    let (linear, curve) = TABLES.get_or_init(|| {
+        let linear = std::array::from_fn(|n| {
+            let x = n as f64 / 255.;
+            let value = if x <= 0.04045 {
                 x / 12.92
             } else {
                 ((x + 0.055) / 1.055).powf(2.4)
-            }
-        })
+            };
+            (2040. * value).round_ties_even() as i32
+        });
+        let curve = std::array::from_fn(|n| {
+            let x = n as f32 * (1. / 2040.);
+            let value = if x > 216. / 24389. {
+                let root = f64::from(x).cbrt();
+                let rounded = root as f32;
+                if f64::from(rounded) > root {
+                    rounded.next_down()
+                } else {
+                    rounded
+                }
+            } else {
+                x.mul_add(841. / 108., 16. / 116.)
+            };
+            (32768. * value).round_ties_even() as i32
+        });
+        (linear, curve)
     });
-    let [b, g, r] = [b, g, r].map(|c| table[c as usize]);
-    let curve = |t: f64| {
-        if t > 0.008856 {
-            t.cbrt()
-        } else {
-            7.787 * t + 16. / 116.
-        }
-    };
-    let x = curve((0.412453 * r + 0.35758 * g + 0.180423 * b) / 0.950456);
-    let y = curve(0.212671 * r + 0.71516 * g + 0.072169 * b);
-    let z = curve((0.019334 * r + 0.119193 * g + 0.950227 * b) / 1.088754);
+    let [b, g, r] = [b, g, r].map(|v| linear[v as usize]);
+    let xyz = |cr: i32, cg: i32, cb: i32| curve[((r * cr + g * cg + b * cb + 2048) >> 12) as usize];
+    let x = xyz(1777, 1541, 778);
+    let y = xyz(871, 2929, 296);
+    let z = xyz(73, 448, 3575);
     [
-        2.55 * (116. * y - 16.),
-        500. * (x - y) + 128.,
-        200. * (y - z) + 128.,
+        296 * y - (16 * 255 * 32768 + 50) / 100,
+        500 * (x - y) + (128 << 15),
+        200 * (y - z) + (128 << 15),
     ]
-    .map(|v| v.round_ties_even() as u8)
+    .map(|v| ((v + 16384) >> 15).clamp(0, 255) as u8)
 }
 fn color(bgr: &[[u8; 3]], x: usize, y: usize) -> [u8; 3] {
     const WEIGHTS: [&[u16]; 3] = [&[3, 3, 2], &[1, 3, 3, 1], &[2, 3, 3]];
@@ -249,4 +263,20 @@ fn replay_ridge() {
         }
     }
     assert_eq!(differences, 0)
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires an OpenCV BGR to Lab table (all 24-bit colors, blue changing fastest) beside TREE_ORACLE"]
+fn compare_lab() {
+    let path = std::env::var_os("TREE_ORACLE").unwrap();
+    let bytes = std::fs::read(std::path::Path::new(&path).with_file_name("lab.bin")).unwrap();
+    assert_eq!(bytes.len(), 3 << 24);
+    let mut mismatches = 0;
+    for (i, p) in bytes.chunks_exact(3).enumerate() {
+        if lab([i as u8, (i >> 8) as u8, (i >> 16) as u8]) != p {
+            mismatches += 1;
+        }
+    }
+    assert_eq!(mismatches, 0);
 }
