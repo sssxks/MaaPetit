@@ -927,3 +927,5 @@ pub(super) fn grid_skew(bgr: &[u8], sun: Sun) -> Option<f64> {
         yaw::edges(&scene.line, &scene.soil)
     })
 }
+mod tiles;
+pub(super) use tiles::Preset;

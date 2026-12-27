@@ -362,3 +362,8 @@ pub(super) fn progress(a: &View, b: &View, expected: f64, shift: f64) -> Option<
     samples.sort_by(f64::total_cmp);
     Some((samples[samples.len() / 2] + samples[(samples.len() - 1) / 2]) * 0.5)
 }
+impl Track {
+    pub(super) fn remembered(&self, dx: f64, dy: f64, r: f64) -> bool {
+        self.done.iter().any(|t| (t.dx - dx).hypot(t.dy - dy) <= r)
+    }
+}

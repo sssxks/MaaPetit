@@ -59,7 +59,7 @@ fn walk(h: &impl Host, key: &str, time: f64) -> Result {
     h.wait(0.05)
 }
 
-fn forward(h: &impl Host, time: f64, dx: f64) -> Result {
+pub(super) fn forward(h: &impl Host, time: f64, dx: f64) -> Result {
     let lateral = (0.8 * dx.abs() / 300.).min(0.26);
     if dx.abs() <= 14. || lateral < 0.04 {
         return walk(h, "forward", time);
@@ -361,7 +361,7 @@ impl Plan {
         .run()
     }
 }
-fn delta(a: Option<f64>, b: Option<f64>) -> f64 {
+pub(super) fn delta(a: Option<f64>, b: Option<f64>) -> f64 {
     a.zip(b).map_or(0., |(a, b)| a - b)
 }
 

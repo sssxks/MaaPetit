@@ -180,6 +180,7 @@ fn execute(h: &desktop::Desktop<'_>, p: &Value) -> std::result::Result<bool, Str
     } else {
         let cfg = settings(p)?;
         match style.as_str() {
+            "tiles" => line::Preset::parse(p)?.run(h, &cfg, &mut stats),
             "low_angle_backward" => low::Patrol {
                 hold: match cfg.chop.swing {
                     Swing::Held(s) => s,
