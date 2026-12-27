@@ -1,4 +1,5 @@
 use super::super::{claim::Screen, cv::LINEAR};
+use super::guard::BLOCKED;
 use super::{
     associate::crop,
     desktop::{Host, Result},
@@ -8,7 +9,6 @@ use super::{
     tracking::{dist, priority, project},
     Detection,
 };
-pub(super) const BLOCKED: &str = "检测到地图、对话或弹窗遮挡，已停止赶海。";
 pub(super) struct Sighting<H: Host> {
     pub target: Detection,
     pub frame: Image<H>,

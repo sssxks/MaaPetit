@@ -1,4 +1,5 @@
 mod model;
+pub(super) use session::run;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Detection {
@@ -54,6 +55,7 @@ mod route;
 mod runtime;
 mod sand;
 mod search;
+mod session;
 mod shore;
 mod simulation;
 mod species;

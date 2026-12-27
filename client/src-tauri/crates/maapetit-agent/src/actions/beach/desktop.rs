@@ -75,6 +75,9 @@ pub(super) trait Host {
     type Image: Screen;
     fn now(&self) -> f64;
     fn check(&self) -> Result;
+    fn resume(&mut self) -> Result {
+        self.check()
+    }
     fn wait(&mut self, s: f64) -> Result;
     fn scale(&self) -> f64;
     fn capture(&mut self, cv: &Cv) -> Result<Rc<Self::Image>>;
@@ -149,6 +152,14 @@ impl<'a> Host for Desktop<'a> {
         } else {
             Ok(())
         }
+    }
+    fn resume(&mut self) -> Result {
+        while self.check() == Err(Stop::Rescan) {
+            if !self.session.wait(Duration::from_millis(120)) {
+                return Err(Stop::Stopped);
+            }
+        }
+        self.check()
     }
     fn wait(&mut self, s: f64) -> Result {
         let end = self.now() + s;
