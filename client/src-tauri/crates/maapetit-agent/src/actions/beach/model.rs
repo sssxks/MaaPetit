@@ -81,6 +81,10 @@ impl Model {
     pub fn load(path: &Path, threads: usize) -> Option<Self> {
         let session = Session::builder()
             .ok()?
+            .with_intra_op_spinning(false)
+            .ok()?
+            .with_inter_op_spinning(false)
+            .ok()?
             .with_intra_threads(threads)
             .ok()?
             .commit_from_file(path)
@@ -115,7 +119,7 @@ impl Model {
                 .zip(bgr.chunks_exact(w * 3))
             {
                 for (v, p) in row[px..px + w].iter_mut().zip(src.chunks_exact(3)) {
-                    *v = f32::from(p[2 - c]) * (1. / 255.);
+                    *v = f32::from(p[2 - c]) / 255.;
                 }
             }
         }
@@ -146,7 +150,7 @@ impl Model {
         let [w, h] = size.map(|v| (v as f64 * scale).round_ties_even() as usize);
         let pad = [(self.width - w) / 2, (self.height - h) / 2];
         if w != self.width || h != self.height {
-            self.input.fill(114. * (1. / 255.));
+            self.input.fill(114. / 255.);
         }
         self.prepare(&cv.resize(src, size[0], 3, (w, h), LINEAR), w, pad);
         let transform = Letterbox {
