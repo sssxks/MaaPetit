@@ -25,6 +25,7 @@ mod desktop;
 mod frame;
 mod motion;
 mod options;
+mod overlay;
 mod recording;
 #[cfg(test)]
 mod replay;
