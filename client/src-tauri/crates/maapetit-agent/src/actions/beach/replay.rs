@@ -53,3 +53,99 @@ fn replay_vision() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires local Python BEACH_ORACLE chase trace"]
+fn replay_chase() {
+    use super::{
+        motion::Walk,
+        species::{Chase, Decision, Observation},
+        tracking::{priority, project},
+        Detection,
+    };
+    use serde_json::Value;
+    let dir = PathBuf::from(env::var_os("BEACH_ORACLE").unwrap());
+    let trace: Vec<Value> =
+        serde_json::from_slice(&fs::read(dir.join("plan.json")).unwrap()).unwrap();
+    let hit = |v: &Value| {
+        v.as_array().map(|a| Detection {
+            id: a[0].as_u64().unwrap() as u8,
+            score: a[1].as_f64().unwrap(),
+            rect: std::array::from_fn(|i| a[i + 2].as_f64().unwrap()),
+            warning: None,
+        })
+    };
+    let walk = |v: &Value| {
+        let has = |key: &str| v.as_array().unwrap().iter().any(|s| s == key) as i8;
+        Walk {
+            side: has("right") - has("left"),
+            forward: has("forward") - has("backward"),
+        }
+    };
+    let mut chase = None;
+    for (i, row) in trace.iter().enumerate() {
+        let num = |k: &str| row[k].as_f64().unwrap();
+        let d = hit(&row["target"]).unwrap();
+        if row["start"] == true {
+            chase = Some(Chase::new(d));
+        }
+        let c = chase.as_mut().unwrap();
+        c.target = d;
+        c.misses = num("misses") as u32;
+        c.occluded = row["occluded"] == true;
+        let (yaw, dy, scale) = (num("yaw"), num("dy") as i32, num("scale"));
+        let shift = project(yaw, dy, scale);
+        let hits: Vec<_> = row["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(hit)
+            .collect();
+        assert_eq!(d.associate(&hits, shift), hit(&row["match"]), "match {i}");
+        assert_eq!(priority(hits.iter().copied()), hit(&row["best"]));
+        assert_eq!(d.preempt(&hits, 0.25), hit(&row["preempt"]));
+        c.motion.predict(num("dt"), shift);
+        if c.misses == 0 {
+            c.motion.update(d.center(), false, yaw, dy);
+        }
+        let plan = c.plan(Observation {
+            now: num("now"),
+            prompt: row["prompt"] == true,
+            held: row["held"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "primary_action"),
+            walk: walk(&row["held"]),
+            feet: num("feet"),
+            scale,
+            pitch: num("pitch") as i32,
+            confidence: 0.25,
+        });
+        let expected = match plan.action {
+            Decision::Tap => "catch_tap",
+            Decision::Release => "catch_release",
+            Decision::Wait => "wait_pose",
+            Decision::Hold => "start_sneak",
+            Decision::Approach => "approach",
+        };
+        assert_eq!(row["act"], expected, "frame {i}");
+        assert_eq!(row["confirmed"], c.lock.confirmed);
+        assert_eq!(row["waiting"], c.lock.waiting);
+        let s = plan.steer;
+        assert_eq!(s.walk, walk(&row["walk"]));
+        let (x, y) = c.motion.pos;
+        let (u, v) = c.motion.vel;
+        let (a, b) = c.motion.lead(0.25);
+        for (j, value) in [x, y, u, v, a, b, s.angle, s.ahead, s.radial, s.bearing]
+            .into_iter()
+            .enumerate()
+        {
+            let oracle = row["values"][j].as_f64().unwrap();
+            assert!(
+                (value - oracle).abs() < 1e-8,
+                "frame {i} value {j} {value} vs {oracle}"
+            );
+        }
+    }
+}
