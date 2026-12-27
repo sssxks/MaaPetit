@@ -121,6 +121,64 @@ impl Cv {
             2,
         )
     }
+
+    pub fn gray_coeff(&self, src: &[u8], w: usize, tpl: &[u8], tw: usize) -> Vec<f32> {
+        self.scores(
+            self.header(src.as_ptr().cast_mut(), src.len(), w, 1, 0),
+            self.header(tpl.as_ptr().cast_mut(), tpl.len(), tw, 1, 0),
+            5,
+        )
+    }
+
+    pub fn edges(&self, gray: &[u8], width: usize) -> Option<Vec<u8>> {
+        type Canny = unsafe extern "C" fn(*const Mat, *mut Mat, f64, f64, i32);
+        let src = self.header(gray.as_ptr().cast_mut(), gray.len(), width, 1, 0);
+        let mut out = vec![0u8; gray.len()];
+        let mut dst = self.header(out.as_mut_ptr(), out.len(), width, 1, 0);
+        // SAFETY: imgproc_c.h cvCanny on disjoint, equally sized CV_8UC1 matrices.
+        unsafe {
+            let canny = std::mem::transmute::<*const c_void, Canny>(
+                self._library.GetProcAddress("cvCanny").ok()?,
+            );
+            canny(&src, &mut dst, 50., 100., 3);
+        }
+        Some(out)
+    }
+
+    pub fn line_mask(
+        &self,
+        size: (usize, usize),
+        start: (i32, i32),
+        end: (i32, i32),
+        thickness: i32,
+    ) -> Option<Vec<u8>> {
+        #[repr(C)]
+        struct Point(i32, i32);
+        #[repr(C)]
+        struct Scalar([f64; 4]);
+        type Line = unsafe extern "C" fn(*mut Mat, Point, Point, Scalar, i32, i32, i32);
+        assert!((1..=4096).contains(&size.0) && (1..=4096).contains(&size.1));
+        assert!((1..=256).contains(&thickness));
+        let mut out = vec![0u8; size.0 * size.1];
+        let mut dst = self.header(out.as_mut_ptr(), out.len(), size.0, 1, 0);
+        // SAFETY: cvLine takes CvPoint and CvScalar by value and clips to
+        // the writable CV_8UC1 destination. The DLL remains borrowed throughout.
+        unsafe {
+            let line = std::mem::transmute::<*const c_void, Line>(
+                self._library.GetProcAddress("cvLine").ok()?,
+            );
+            line(
+                &mut dst,
+                Point(start.0, start.1),
+                Point(end.0, end.1),
+                Scalar([1.; 4]),
+                thickness,
+                8,
+                0,
+            );
+        }
+        Some(out)
+    }
     pub fn best(
         &self,
         src: &[u8],
