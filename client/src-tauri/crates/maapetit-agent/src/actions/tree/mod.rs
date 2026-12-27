@@ -69,6 +69,7 @@ mod tests;
 
 mod desktop;
 mod food;
+mod glyph;
 mod light;
 mod line;
 mod low;

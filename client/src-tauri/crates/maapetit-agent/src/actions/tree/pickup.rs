@@ -1,23 +1,20 @@
-use super::super::{
-    color_template::{Pixels, Template},
-    vision::Frame,
-    zh,
-};
+use super::super::{color_template::Pixels, vision::Frame, zh};
+use super::glyph::Glyph;
 use super::Prompt;
 use image::GrayImage;
 use imageproc::contours::{find_contours, BorderType};
 use std::path::Path;
 
 pub(super) struct Pickup {
-    key: Template,
-    label: Template,
+    key: Glyph,
+    label: Glyph,
 }
 
 impl Pickup {
     pub(super) fn load(root: &Path) -> Option<Self> {
         Some(Self {
-            key: Template::load(&root.join("interact_f.png"))?,
-            label: Template::load(&root.join("pickup_text.png"))?,
+            key: Glyph::new(&image::open(root.join("interact_f.png")).ok()?.into_rgba8())?,
+            label: Glyph::new(&image::open(root.join("pickup_text.png")).ok()?.into_rgba8())?,
         })
     }
 

@@ -1,9 +1,5 @@
-use super::super::{
-    assist,
-    color_template::{Pixels, Template},
-    template::hsv,
-    vision::Frame,
-};
+use super::super::{assist, color_template::Pixels, template::hsv, vision::Frame};
+use super::glyph::Glyph;
 use super::{
     desktop::{contains, Desktop},
     Host, Result, Stop,
@@ -16,7 +12,7 @@ use imageproc::region_labelling::{connected_components, Connectivity};
 use std::path::Path;
 
 pub(super) struct Food {
-    keys: Vec<Template>,
+    keys: Vec<Glyph>,
     zero: GrayImage,
     empty: Vec<GrayImage>,
 }
@@ -70,7 +66,7 @@ impl Food {
         let mut slots = vec![];
         for s in [1., 0.9, 1.06] {
             let height = |h: u32| (f64::from(h) * s).round_ties_even() as u32;
-            keys.push(Template::from_image(&resize(
+            keys.push(Glyph::new(&resize(
                 &key,
                 key.width(),
                 height(key.height()),
