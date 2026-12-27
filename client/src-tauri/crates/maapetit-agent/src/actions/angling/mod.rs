@@ -7,6 +7,7 @@ mod equip;
 mod float;
 mod knock;
 mod options;
+mod progress;
 mod vision;
 mod walk;
 
@@ -19,7 +20,7 @@ use super::{
     input::{self, GameWindow, HeldMouse, Session},
     journal::Journal,
     key::{self, Binding, Button},
-    message,
+    message, recovery,
 };
 use maa_framework::{context::Context, custom::ActionArgs};
 use maapetit_account::FishingEvent;
@@ -27,6 +28,7 @@ use options::Options;
 use petit_game::{reticle_chunks, ReticleControl};
 use petit_hud::DesktopFishing;
 use petit_task::{CastAction, CastObservation, Command, End, Gear, Request, Run, Scan};
+use progress::{Decision, Problem};
 use std::time::{Duration, Instant};
 
 type Result<T = ()> = std::result::Result<T, &'static str>;
@@ -39,8 +41,7 @@ pub(super) fn run(context: &Context, args: &ActionArgs<'_>) -> bool {
         let result = execute(session, args.node_name);
         if !session.stopping() {
             let note = match &result {
-                Ok(reason) => reason.as_str(),
-                Err(error) => *error,
+                Ok(reason) | Err(reason) => reason,
             };
             message::notify(context, args.node_name, note);
         }
@@ -55,13 +56,13 @@ enum Area {
     Bridge,
 }
 
-fn execute(session: &Session<'_>, node: &str) -> Result<String> {
+fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, String> {
     let options = Options::read(session, node)?;
     let (area, mode) = match node {
         "MaaPetit_CoastalFishing" | "MaaPetit_CoastalPatrolTest" => (Area::Coast, "coastal"),
         "MaaPetit_InlandLakeFishing" => (Area::Lake, "inland_lake"),
         "MaaPetit_BazaarBridgeFishing" => (Area::Bridge, "bazaar_bridge"),
-        _ => return Err("不支持的钓鱼路线。"),
+        _ => return Err("不支持的钓鱼路线。".into()),
     };
     let (_, window) = session.foreground().ok_or(INTERRUPTED)?;
     let mut models = vision::Vision::load()?;
@@ -89,7 +90,7 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
         let mut mouse = Mouse::default();
         let mut next_alert = Instant::now();
         let start = Instant::now();
-        let mut last_catch = start;
+        let mut progress = options.limits.start(start, options.recovery.is_some());
         let mut hook = start;
         let mut landing = Landing::default();
         let mut timed_out = false;
@@ -98,18 +99,52 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
         let mut verifying = None::<check::Check>;
         loop {
             let phase = run.request();
-            if phase == Request::Scan {
-                if let Some(reason) =
-                    options.stop(start.elapsed(), last_catch.elapsed(), journal.fish)
-                {
-                    return Ok(reason);
+            let lost = matches!(run.summary(), Some((End::LostCoast, _)));
+            if phase == Request::Scan || lost {
+                match progress.check(Instant::now(), journal.fish, lost) {
+                    Decision::Continue => {}
+                    Decision::Finish(goal) => return Ok(goal.to_string()),
+                    Decision::Stop(Problem::LostCoast) => {
+                        return outcome(&run).map_err(String::from)
+                    }
+                    Decision::Stop(idle) => return Err(idle.to_string()),
+                    Decision::Visit(problem) => {
+                        mouse.release()?;
+                        mouse.check(session, &window)?;
+                        let destination = options.recovery.as_ref().ok_or(INVALID)?;
+                        message::write(node, &format!("{problem}，尝试自动复位。"));
+                        let arrived = recovery::recover_position(
+                            session,
+                            node,
+                            progress.deadline(),
+                            destination.code.as_ref(),
+                            &recovery::DEFAULT_ROUTE,
+                            true,
+                        );
+                        if let Some(goal) = progress.goal(Instant::now(), journal.fish) {
+                            return Ok(goal.to_string());
+                        }
+                        if !arrived {
+                            return Err("码头自动脱离失败。".into());
+                        }
+                        if !run.relocated() {
+                            return Err(INVALID.into());
+                        }
+                        walker = walk::Walker::default();
+                        verifying = None;
+                        aim = aim::Aim::new(options.direct_first_move);
+                        models.relocated();
+                        equip::ensure(session, &rod)?;
+                        pitch(session, progress.deadline())?;
+                        continue;
+                    }
                 }
             }
             mouse.check(session, &window)?;
             if phase == Request::Scan {
                 if let Some(yaw) = verifying.take().and_then(check::Check::restore) {
                     if !session.turn(yaw, 0) {
-                        return Err(INTERRUPTED);
+                        return Err(INTERRUPTED.into());
                     }
                     wait(session, 80)?;
                     mouse.check(session, &window)?;
@@ -117,7 +152,7 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
             }
             let frame = session.capture().ok_or("钓鱼截图失败。")?;
             if (frame.width(), frame.height()) != (1280, 720) {
-                return Err("钓鱼需要 1280×720 的识别画面。");
+                return Err("钓鱼需要 1280×720 的识别画面。".into());
             }
             let observed_at = start.elapsed().as_secs_f64();
             let pixels = frame.bgr();
@@ -157,7 +192,11 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
                         };
                         (scan.shore, pier) = view.boundaries();
                         scan.stalled = walker.stalled(&frame);
-                        if !options.patrol_only {
+                        if progress.seeking() && scan.shore.is_some() && pier.is_none() {
+                            progress.arrived(Instant::now());
+                            message::write(node, "复位后已重新识别海岸，继续巡逻。");
+                        }
+                        if !options.patrol_only && !progress.seeking() {
                             if let Some((point, grade)) =
                                 target(&run, &view, options.gold_only, options.gold_priority)
                             {
@@ -179,7 +218,7 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
                                 if let Some(yaw) = yaw {
                                     mouse.check(session, &window)?;
                                     if !session.turn(yaw, 0) {
-                                        return Err(INTERRUPTED);
+                                        return Err(INTERRUPTED.into());
                                     }
                                 }
                                 wait(session, check.delay_ms()?)?;
@@ -230,7 +269,7 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
                     match step {
                         aim::Step::Withdraw | aim::Step::Reject => {
                             if !run.cancel_aim(at) {
-                                return Err(INVALID);
+                                return Err(INVALID.into());
                             }
                             if matches!(area, Area::Coast) && step == aim::Step::Reject {
                                 models.missed_probe(aim.gold());
@@ -294,24 +333,28 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
                         continue;
                     }
                     if let Some(name) = &landing.name {
-                        last_catch = Instant::now();
+                        progress.caught(Instant::now());
                         message::write(node, &format!("钓到 {name}，本次共 {} 条。", journal.fish));
                     } else {
                         journal.fishing(&frame, FishingEvent::Escape)?;
                     }
                     run.landed(now(), landing.name.take())
                 }
-                Request::Done => return outcome(&run),
+                Request::Done => return outcome(&run).map_err(String::from),
             }
             .ok_or(INVALID)?;
             mouse.check(session, &window)?;
             match command {
                 Command::Stop => {
                     mouse.release()?;
+                    if matches!(run.summary(), Some((End::LostCoast, _))) {
+                        // Drop the old island's frame before a possible visit.
+                        continue;
+                    }
                     if matches!(run.summary(), Some((End::Rod(CastAction::Timeout), _))) {
                         journal.fishing(&frame, FishingEvent::Timeout)?;
                     }
-                    return outcome(&run);
+                    return outcome(&run).map_err(String::from);
                 }
                 Command::Walk(direction, short) => {
                     walker.walk(session, direction, short, options.sprint)?
@@ -345,7 +388,7 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
                             mouse.check(session, &window)?;
                         }
                         if !session.turn(dx, dy) {
-                            return Err("移动准星失败。");
+                            return Err("移动准星失败。".into());
                         }
                     }
                     wait(session, aim.sent(now()))?;
@@ -383,7 +426,7 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
                 }
                 Command::Retract => {
                     if !session.press(Binding::Mouse(Button::Left), Duration::from_millis(70)) {
-                        return Err("收回鱼竿失败。");
+                        return Err("收回鱼竿失败。".into());
                     }
                     wait(session, 250)?;
                 }
@@ -396,7 +439,7 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
                         || !window.active()
                         || !session.press(food, Duration::from_millis(60))
                     {
-                        return Err("无法确认进食条件。");
+                        return Err("无法确认进食条件。".into());
                     }
                     journal.fishing(&frame, FishingEvent::Eat)?;
                     wait(session, 1000)?;
@@ -417,6 +460,19 @@ fn execute(session: &Session<'_>, node: &str) -> Result<String> {
             }
         }
     })
+}
+
+fn pitch(session: &Session<'_>, deadline: Option<Instant>) -> Result {
+    for _ in 0..12 {
+        if deadline.is_some_and(|end| Instant::now() >= end) {
+            return Ok(());
+        }
+        if !session.turn(0, 240) {
+            return Err(INTERRUPTED);
+        }
+        wait(session, 30)?;
+    }
+    wait(session, 120)
 }
 
 fn target(

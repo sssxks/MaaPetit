@@ -335,6 +335,10 @@ impl Vision {
         Ok((fish, ring))
     }
 
+    pub(super) fn relocated(&mut self) {
+        self.held_sea = None;
+    }
+
     pub(super) fn scan(&mut self, frame: &Frame<'_>, now: f64) -> Result<Scan> {
         self.prepare(frame)?;
         let scan = self.observe(Scene::Coast)?;

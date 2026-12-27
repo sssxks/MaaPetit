@@ -227,18 +227,18 @@ impl Journal {
         Ok(())
     }
 
-    pub(super) fn scope<T: AsRef<str>>(
+    pub(super) fn scope<T: AsRef<str>, E: AsRef<str> + From<&'static str>>(
         session: &super::input::Session<'_>,
         mode: &'static str,
         record: bool,
-        work: impl FnOnce(&mut Self) -> Result<T>,
-    ) -> Result<T> {
+        work: impl FnOnce(&mut Self) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
         let mut journal = Self::new(mode, session.context.task_id(), record)?;
         let result = work(&mut journal);
         let (status, reason) = match &result {
             _ if session.stopping() => (SessionEnd::Stopped, "用户停止"),
             Ok(reason) => (SessionEnd::Completed, reason.as_ref()),
-            Err(reason) => (SessionEnd::Failed, *reason),
+            Err(reason) => (SessionEnd::Failed, reason.as_ref()),
         };
         journal.finish(status, reason)?;
         result

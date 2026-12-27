@@ -1,6 +1,7 @@
 //! Resolve only the active fishing node. Overrides of a sibling route must
 //! never leak their limits, food preferences or recording policy into this run.
-use super::super::{input::Session, key};
+use super::super::{input::Session, key, recovery::Destination};
+use super::progress::Limits;
 use petit_task::CastTiming;
 use serde::Deserialize;
 use std::time::Duration;
@@ -22,9 +23,8 @@ pub(super) struct Options {
     pub avoid_competition: bool,
     pub patrol_only: bool,
     pub direct_first_move: bool,
-    target: u32,
-    minutes: u32,
-    idle_minutes: u32,
+    pub limits: Limits,
+    pub recovery: Option<Destination>,
 }
 
 #[derive(Default, Deserialize)]
@@ -81,6 +81,9 @@ struct Parameters {
     bite_timeout: Option<Number>,
     reel_timeout: Option<Number>,
     auto_eat: Option<bool>,
+    auto_recover: bool,
+    use_star_code: bool,
+    star_code: Option<String>,
     record_harvest: Option<bool>,
     target_quality: Quality,
     cast_strategy: Option<String>,
@@ -165,37 +168,26 @@ impl Options {
                     p.cast_strategy.as_deref().map(str::trim),
                     Some("center_recheck")
                 ),
-            target,
-            minutes,
-            idle_minutes,
+            limits: Limits {
+                target,
+                minutes,
+                idle_minutes,
+            },
+            recovery: if node == COAST && !patrol_only && p.auto_recover {
+                Some(Destination::parse(p.use_star_code, p.star_code.as_deref())?)
+            } else {
+                None
+            },
         })
-    }
-
-    /// The caller supplies active durations. A catch resets only the idle
-    /// timer. If both deadlines passed between observations, settle the first.
-    pub(super) fn stop(&self, elapsed: Duration, idle: Duration, fish: u32) -> Option<String> {
-        if self.target > 0 && fish >= self.target {
-            return Some(format!("已钓够 {} 条", self.target));
-        }
-        let overdue = |duration: Duration, minutes: u32| {
-            if minutes == 0 {
-                return None;
-            }
-            duration.checked_sub(Duration::from_secs(u64::from(minutes) * 60))
-        };
-        let total = overdue(elapsed, self.minutes);
-        let dry = overdue(idle, self.idle_minutes);
-        if dry > total {
-            return Some(format!("连续 {} 分钟未有鱼获", self.idle_minutes));
-        }
-        total.map(|_| format!("已达到 {} 分钟", self.minutes))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::progress::{Decision, Goal, Problem};
     use super::*;
     use serde_json::{json, Value};
+    use std::time::Instant;
     fn resolve(node: &str, params: Value) -> Result<Options, &'static str> {
         Options::resolve(node, serde_json::from_value(params).unwrap())
     }
@@ -246,32 +238,64 @@ mod tests {
             assert_eq!(p.line_model, "v7");
             assert_eq!(p.avoid_competition, node == BRIDGE);
             assert_eq!(p.patrol_only, node == PATROL);
+            assert!(p.recovery.is_none());
             assert_eq!(p.direct_first_move, matches!(node, COAST | LAKE));
             assert_eq!(p.auto_eat, node != PATROL);
             assert_eq!(p.record, node != PATROL);
-            assert_eq!(
-                p.stop(Duration::from_secs(300), Duration::from_secs(300), 0)
-                    .is_some(),
-                matches!(node, LAKE | COAST)
-            );
+            assert_eq!(p.limits.idle_minutes == 5, matches!(node, LAKE | COAST));
         }
     }
     #[test]
-    fn custom_limits_override_preset_and_settle_first_expired_deadline() {
-        let p=resolve(COAST,json!({"max_catches":20,"custom_stop":true,"custom_target_catches":"700","custom_max_duration_minutes":10,"no_catch_stop_minutes":"5"})).unwrap();
-        let secs = Duration::from_secs;
-        assert_eq!(p.stop(secs(599), secs(299), 699), None);
+    fn visits_use_only_an_explicit_coastal_destination() {
+        let mut param = json!({"auto_recover":true,"use_star_code":true,"star_code":"bad"});
+        assert!(resolve(COAST, param.clone()).is_err());
+        for node in [BRIDGE, LAKE, PATROL] {
+            assert!(resolve(node, param.clone()).unwrap().recovery.is_none());
+        }
+        param["star_code"] = json!("aSIa-AbcD1234");
+        assert!(resolve(COAST, param.clone())
+            .unwrap()
+            .recovery
+            .unwrap()
+            .code
+            .is_some());
+        param["use_star_code"] = json!(false);
+        assert!(resolve(COAST, param.clone())
+            .unwrap()
+            .recovery
+            .unwrap()
+            .code
+            .is_none());
+        param["patrol_only"] = json!(true);
+        assert!(resolve(COAST, param).unwrap().recovery.is_none());
+    }
+
+    #[test]
+    fn completed_goals_win_even_when_the_idle_deadline_came_first() {
+        let p = resolve(
+            COAST,
+            json!({
+                "max_catches":20, "custom_stop":true, "custom_target_catches":"700",
+                "custom_max_duration_minutes":10, "no_catch_stop_minutes":"5"
+            }),
+        )
+        .unwrap();
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut progress = p.limits.start(start, false);
+        progress.caught(at(299));
+        assert_eq!(progress.check(at(598), 699, false), Decision::Continue);
         assert_eq!(
-            p.stop(secs(620), secs(320), 699).as_deref(),
-            Some("已达到 10 分钟")
+            progress.check(at(599), 699, false),
+            Decision::Stop(Problem::Idle(5))
         );
         assert_eq!(
-            p.stop(secs(620), secs(321), 699).as_deref(),
-            Some("连续 5 分钟未有鱼获")
+            progress.check(at(620), 699, false),
+            Decision::Finish(Goal::Time(10))
         );
         assert_eq!(
-            p.stop(secs(300), secs(0), 700).as_deref(),
-            Some("已钓够 700 条")
+            progress.check(at(620), 700, false),
+            Decision::Finish(Goal::Catches(700))
         );
         assert!(resolve(
             LAKE,
@@ -279,7 +303,13 @@ mod tests {
         )
         .is_err());
         let only_time=resolve(LAKE,json!({"custom_stop":true,"custom_target_catches":"","custom_max_duration_minutes":"10","no_catch_stop_minutes":0})).unwrap();
-        assert!(only_time.stop(secs(599), secs(599), 900).is_none());
+        assert_eq!(
+            only_time
+                .limits
+                .start(start, false)
+                .check(at(599), 900, false),
+            Decision::Continue
+        );
     }
     #[test]
     fn legacy_clamps_and_patrol_guards() {
@@ -288,13 +318,19 @@ mod tests {
         assert_eq!(p.timing.bite, Duration::from_secs(8));
         assert_eq!(p.timing.reel, Duration::from_secs(60));
         assert!(p.gold_only && !p.gold_priority && p.sprint && !p.record);
+        let start = Instant::now();
         assert_eq!(
-            p.stop(Duration::ZERO, Duration::ZERO, 500).as_deref(),
-            Some("已钓够 500 条")
+            p.limits.start(start, false).goal(start, 500),
+            Some(Goal::Catches(500))
         );
         let p = resolve(PATROL, params).unwrap();
         assert!(p.patrol_only && !p.auto_eat && !p.record);
-        assert_eq!(p.stop(Duration::MAX, Duration::MAX, u32::MAX), None);
+        assert_eq!(
+            p.limits
+                .start(start, false)
+                .check(start + Duration::from_secs(86400), u32::MAX, false),
+            Decision::Continue
+        );
         assert!(
             resolve(LAKE, json!({"target_quality":"gold_priority"}))
                 .unwrap()
