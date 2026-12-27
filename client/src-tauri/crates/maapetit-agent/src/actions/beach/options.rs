@@ -136,3 +136,34 @@ fn pipeline_and_task_cases() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires the staged MaaFramework DLLs and MAAPETIT_TEST_RESOURCE"]
+fn bundled_pipeline() -> Result<(), Box<dyn std::error::Error>> {
+    crate::test_support::with_tasker(|tasker| {
+        let node = tasker
+            .resource()
+            .unwrap()
+            .get_node_data("MaaPetit_Beachcombing")?
+            .unwrap();
+        let node: Value = serde_json::from_str(&node)?;
+        let action = &node["action"]["param"];
+        assert_eq!(action["custom_action"], "maapetit.beachcombing");
+        let params = &action["custom_action_param"];
+        let opts = Options::parse(params).unwrap();
+        assert_eq!(
+            (opts.limit, opts.confidence, opts.rechase),
+            (20, 0.25, 0.18)
+        );
+        assert!(opts.dir.is_none() && opts.auto_eat && opts.record && !opts.debug && opts.contour);
+        let root = crate::test_support::resources();
+        let task: Value = serde_json::from_slice(&std::fs::read(
+            root.parent().unwrap().join("tasks/Beachcombing.json"),
+        )?)?;
+        let mut task_src: Value =
+            serde_json::from_str(include_str!("../../../../../../../tasks/Beachcombing.json"))?;
+        task_src["task"][0]["controller"] = serde_json::json!(["petit_windows"]);
+        assert_eq!(task, task_src);
+        Ok(())
+    })
+}
