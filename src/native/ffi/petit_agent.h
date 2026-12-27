@@ -88,6 +88,18 @@ petit_fish *maapetit_fish_new_v1(const uint8_t *model, uint32_t len, uint32_t th
 /* 1280x720 BGRA. Output rows and short buffer behavior match maapetit_fish_boxes_v1. */
 int32_t maapetit_fish_detect_v1(petit_fish *fish, const uint8_t *bgra, uint32_t len,
                                 float *out, uint32_t capacity);
+#ifdef __ANDROID__
+/* Two exclusive accelerator sessions on the same 1280x720 BGRA view.
+ * Submit the detector first, run segmentation while it is in flight, and
+ * return both results synchronously. Provide a 320x192 byte mask. Optional
+ * times[5] receives elapsed nanoseconds at detector submission, coast input,
+ * coast scores, mask, and detector completion (before CPU decode).
+ * Same box contract as fish_detect. -2: use independent calls. -1: error. */
+int32_t maapetit_coastal_pair_v1(petit_model *fish, petit_model *coast,
+                                 const uint8_t *bgra, uint32_t len, float *out,
+                                 uint32_t capacity, uint8_t *mask, uint32_t mask_len,
+                                 uint64_t *times);
+#endif
 /* UTF-8 JSON. Returns required bytes, writes only if the entire result fits. */
 uint32_t maapetit_fish_profile_v1(const petit_fish *fish, uint8_t *out, uint32_t capacity);
 void maapetit_fish_free_v1(petit_fish *fish);

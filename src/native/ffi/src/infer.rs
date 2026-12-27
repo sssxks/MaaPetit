@@ -1,4 +1,7 @@
 //! Exclusive compiled image-model sessions shared by the mobile adapters.
+#[cfg(target_os = "android")]
+mod scan;
+
 use petit_hud::{CatchReader, TOAST_WIDTH};
 use petit_infer::{Cpu, Model, Observation, Output, Session};
 use serde::Serialize;
