@@ -139,7 +139,22 @@ fn patrol_sprint(
     )
 }
 
+#[pyfunction]
+fn align_tree_tiles(known: Vec<(f64, u32)>, seen: Vec<f64>) -> f64 {
+    petit_game::align_tree_tiles(known.into_iter(), &seen)
+}
+
+type Point = (f64, f64);
+
+#[pyfunction]
+fn fit_tree_road(points: Vec<Point>) -> Option<(f64, f64, Vec<Point>)> {
+    let road = petit_game::fit_tree_road(&points)?;
+    Some((road.center_y, road.slope, road.inliers))
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(align_tree_tiles, m)?)?;
+    m.add_function(wrap_pyfunction!(fit_tree_road, m)?)?;
     m.add_function(wrap_pyfunction!(patrol_shoreline_turn, m)?)?;
     m.add_function(wrap_pyfunction!(patrol_contour_turn, m)?)?;
     m.add_function(wrap_pyfunction!(patrol_nudge_budget, m)?)?;

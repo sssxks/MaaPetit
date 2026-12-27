@@ -24,6 +24,7 @@ from typing import Any
 import cv2
 import numpy as np
 
+from maapetit._native import align_tree_tiles, fit_tree_road
 from maapetit.agent.img_types import Frame, MaskBool
 from .vision import GRID_STEP_X, GRID_STEP_Y, build_chop_hud_mask
 
@@ -75,10 +76,6 @@ SHADE_CHROMA = (0.3, 0.95)
 SHADE_B_MIN = 8.0
 SHADE_LINE_CHROMA = 0.8
 CANDS_PER_COL = 3
-FIT_TOL = 4.0  # Points this close to the fitted line belong to the road.
-SLOPE_MAX = 0.25  # Up to ~14 deg: a skewed camera must still be read to be straightened.
-FEET_RANGE = (-80, 95)  # Road center relative to the feet row.
-MIN_INLIERS = 8
 GAP_END_BINS = 4
 BRIDGE_PX = 300  # A gap this short with the road going on in line after it is one road (prompt, crown, player).
 BRIDGE_FREE_PX = 64  # Gaps up to this are bridged as they are (crossings, the character's shadow)...
@@ -243,43 +240,6 @@ def _bins() -> Frame:
 _BINS = _bins()
 
 
-def _fit(pts: Frame) -> tuple[float, float, Frame] | None:
-    """Robust line `y = y0 + k (x - OX)`: the one with most inliers, the one nearest the feet on a tie."""
-    if len(pts) < MIN_INLIERS:
-        return None
-    rng = np.random.default_rng(1)
-    x, y = pts[:, 0], pts[:, 1]
-    i = rng.integers(0, len(pts), 400)
-    j = rng.integers(0, len(pts), 400)
-    dxp = x[j] - x[i]
-    ok = np.abs(dxp) >= 40
-    i, j, dxp = i[ok], j[ok], dxp[ok]
-    if not len(i):
-        return None
-    k = (y[j] - y[i]) / dxp
-    y0 = y[i] + k * (OX - x[i])
-    ok = (np.abs(k) <= SLOPE_MAX) & (y0 - OY >= FEET_RANGE[0]) & (y0 - OY <= FEET_RANGE[1])
-    k, y0 = k[ok], y0[ok]
-    if not len(k):
-        return None
-    res = np.abs(y[None, :] - (y0[:, None] + k[:, None] * (x[None, :] - OX)))
-    cnt = (res < FIT_TOL).sum(axis=1)
-    b = int(np.argmax(cnt - 1e-3 * np.abs(y0 - OY)))
-    if cnt[b] < MIN_INLIERS:
-        return None
-    q = pts[res[b] < FIT_TOL]
-    A = np.c_[q[:, 0] - OX, np.ones(len(q))]
-    kk, yy = np.linalg.lstsq(A, q[:, 1], rcond=None)[0]
-    # One point per column (the closest to the line), then least squares again.
-    r = np.abs(q[:, 1] - (yy + kk * (q[:, 0] - OX)))
-    order = np.lexsort((r, q[:, 0]))
-    q, xs_sorted = q[order], q[order, 0]
-    q = q[np.r_[True, xs_sorted[1:] != xs_sorted[:-1]]]
-    A = np.c_[q[:, 0] - OX, np.ones(len(q))]
-    kk, yy = np.linalg.lstsq(A, q[:, 1], rcond=None)[0]
-    return float(yy), float(kk), q
-
-
 def _occluded(tex: Frame, hudm: MaskBool, x0: int, x1: int, yc: float) -> bool:
     y0, y1 = int(max(0, yc - 30)), int(min(H, yc + 30))
     if y1 <= y0:
@@ -366,10 +326,11 @@ def find_road(img: Frame, lab: Frame | None = None, tex: Frame | None = None) ->
     cands = _peaks(score, valid)
     if not cands:
         return None
-    got = _fit(np.array([(_BINS[i] + ROAD_BIN / 2, y0s + j) for i, j, _s in cands], float))
+    got = fit_tree_road([(float(_BINS[i] + ROAD_BIN / 2), float(y0s + j)) for i, j, _s in cands])
     if got is None:
         return None
-    y0, k, q = got
+    y0, k, inliers = got
+    q = np.asarray(inliers, dtype=float)
     road_cols = {int(x - ROAD_BIN / 2) for x in q[:, 0]}
     left = _scan_side("left", y0, k, road_cols, tex, hudm)
     right = _scan_side("right", y0, k, road_cols, tex, hudm)
@@ -718,9 +679,6 @@ def tile_shift(prev_tiles: list[tuple[float, float]], cur_tiles: list[tuple[floa
 # once the road is seen running well past them.
 TILE_MATCH_PX = 60.0
 TILE_NEW_GAP_PX = 110.0
-FIX_AGREE_PX = 20.0
-SHIFT_MAX_PX = 95.0  # Whole-row alignment moves the position at most this much (under half a tile spacing).
-FIX_ONE_MAX_PX = 40.0
 TILE_N_MAX = 8
 END_MATCH_PX = 60.0
 CONFIRM = 2
@@ -863,29 +821,8 @@ class LegTrack:
 
     def _align(self, seen: list[tuple[float, SideTile]]) -> float:
         """Shift of the position that lines this frame's tiles up with the recorded ones (whole row at once)."""
-        recs = [r for r in self.tiles if not (r.kinds == "i" and r.n <= 2)]
-        if not seen or not recs:
-            return 0.0
-        cands = sorted({round(r.u - u, 1) for u, _ in seen for r in recs if abs(r.u - u) <= SHIFT_MAX_PX})
-        best = None
-        for d in cands:
-            res = []
-            for u, _ in seen:
-                r = min(recs, key=lambda q: abs(q.u - (u + d)))
-                if abs(r.u - (u + d)) <= FIX_AGREE_PX:
-                    res.append((r.u - u, r.n))
-            if not res:
-                continue
-            key = (len(res), sum(n for _, n in res), -abs(d))
-            if best is None or key > best[0]:
-                best = (key, res)
-        if best is None:
-            return 0.0
-        res = best[1]
-        if len(res) >= 2:
-            return float(np.mean([r for r, _ in res]))
-        r, n = res[0]
-        return 0.5 * r if n >= 2 and abs(r) <= FIX_ONE_MAX_PX else 0.0
+        known = [(r.u, r.n) for r in self.tiles if not (r.kinds == "i" and r.n <= 2)]
+        return align_tree_tiles(known, [u for u, _ in seen])
 
     def _nearest_tile(self, u: float) -> TileRec | None:
         return min(self.tiles, key=lambda r: abs(r.u - u)) if self.tiles else None
