@@ -136,11 +136,31 @@ fn scan(mut fish: Vec<Fish>, mask: Vec<u8>, scene: Scene) -> Scan {
     Scan { fish, mask }
 }
 
+/// The held camera starts at a different angle from the patrol camera.
+pub(super) enum AimView {
+    Ready,
+    Inland,
+    Coast { refresh: bool, tracking: bool },
+}
+
+fn glare(ring: Option<ReticleCandidate>, tracking: bool) -> Option<[i32; 2]> {
+    // The first association after zoom and the solid hit verification
+    // must be able to see the target underneath the ring.
+    ring.filter(|r| tracking && r.state == hud::ReticleState::Miss)
+        .map(|r| [r.cx, r.cy])
+}
+
+fn inside_glare(fish: &Fish, [cx, cy]: [i32; 2]) -> bool {
+    let [x, y] = fish.center();
+    ((x - f64::from(cx)) / 78.).powi(2) + ((y - f64::from(cy)) / 54.).powi(2) <= 1.
+}
+
 pub(in crate::actions::angling) struct Vision {
     root: PathBuf,
     view: Vec<u8>,
     detector: FishDetector,
     sea: Segmenter,
+    held_sea: Option<Vec<u8>>,
     pond: Option<Segmenter>,
     version: inland::Version,
     classifier: Reticle,
@@ -170,6 +190,7 @@ impl Vision {
             detector: FishDetector::load(root)?,
             sea: Segmenter::three_classes(&root.join("model/coastal/coastal_seg.onnx"))?,
             classifier: Reticle::load(root)?,
+            held_sea: None,
             pond: None,
             version: inland::Version::V7,
         })
@@ -235,16 +256,53 @@ impl Vision {
                 .any(|fish| water::near_sea(&mask, fish.center())))
     }
 
+    fn held_shadows(&mut self, refresh: bool, exclude: Option<[i32; 2]>) -> Result<Vec<Fish>> {
+        if refresh {
+            self.held_sea = None;
+        }
+        let mut fish = self.shadows(hud::coastal_shadows)?;
+        if let Some(center) = exclude {
+            fish.retain(|f| !inside_glare(f, center));
+        }
+        if fish.is_empty() {
+            return Ok(fish);
+        }
+
+        // A pier or player exclusion at this new camera angle would lose
+        // shallow fish. Only check distance to open sea, as for the float.
+        let sea = match &mut self.held_sea {
+            Some(mask) => mask,
+            None => self
+                .held_sea
+                .insert(self.sea.segment(&self.view, water::coast)?),
+        };
+        if water::open_sea(sea) {
+            fish.retain(|f| water::near_sea(sea, f.center()));
+        } else {
+            fish.clear();
+        }
+        Ok(fish)
+    }
+
     /// Both detectors must see the same capture. Convert BGR to the
     /// model view once, even during a held cast with a visible ring.
     pub(super) fn aim(
         &mut self,
         frame: &Frame<'_>,
-        held: bool,
+        view: AimView,
     ) -> Result<(Vec<Fish>, Option<ReticleCandidate>)> {
         self.prepare(frame)?;
-        let fish = self.shadows(hud::detect_fish)?;
-        let ring = if held { self.locate()? } else { None };
+        let ring = if matches!(view, AimView::Ready) {
+            None
+        } else {
+            self.locate()?
+        };
+        let fish = match view {
+            AimView::Ready | AimView::Inland => self.shadows(hud::detect_fish)?,
+            AimView::Coast { refresh, tracking } => {
+                self.held_shadows(refresh, glare(ring, tracking))?
+            }
+        };
         Ok((fish, ring))
     }
 

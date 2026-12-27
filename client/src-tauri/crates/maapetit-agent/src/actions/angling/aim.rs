@@ -3,6 +3,7 @@ mod feedback;
 mod sensitivity;
 mod track;
 
+use super::{vision::AimView, Area};
 use feedback::{Feedback, Input, Response, Sample};
 use petit_game::{
     AimCamera, CenterNudge, CenterTarget, Centering, Correction, FlickObservation, ProbeFrame,
@@ -85,24 +86,32 @@ impl Aim {
         self.gains.finish(&mut self.adaptation, success);
     }
 
-    pub fn follow(
-        &mut self,
-        now: f64,
-        shadows: &[Fish],
-        gold_only: bool,
-        held_view: Option<&[u8]>,
-    ) -> bool {
-        let Some(pixels) = held_view else {
-            return self.target.ready(shadows);
+    pub fn capture(&mut self, now: f64, area: Area, held: Option<&[u8]>) -> AimView {
+        let Some(pixels) = held else {
+            return AimView::Ready;
         };
         self.frame += 1;
         self.captured_at = now;
-        self.camera.observe(pixels);
+        let [dx, dy] = self.camera.observe(pixels);
+        match area {
+            Area::Coast => AimView::Coast {
+                refresh: self.frame == 1 || dx.hypot(dy) > 4.,
+                tracking: self.target.confirmed(),
+            },
+            Area::Lake | Area::Bridge => AimView::Inland,
+        }
+    }
+
+    pub fn follow(&mut self, shadows: &[Fish], gold_only: bool) -> bool {
+        if self.frame == 0 {
+            return self.target.ready(shadows);
+        }
         let shift = self.camera.consume_fish_shift();
         if let Some(probe) = &mut self.probe {
             probe.shift(shift);
         }
-        self.target.follow(now, shadows, gold_only, shift)
+        self.target
+            .follow(self.captured_at, shadows, gold_only, shift)
     }
 
     pub fn opening(&self, now: u64) -> bool {
@@ -307,7 +316,8 @@ mod tests {
             score: 0.9,
             gold: false,
         };
-        assert!(aim.follow(at as f64 / 1000., &[fish], false, Some(&[])));
+        aim.capture(at as f64 / 1000., Area::Coast, Some(&[]));
+        assert!(aim.follow(&[fish], false));
         let ring = ReticleCandidate {
             cx: 640 + dx,
             cy: 360 + dy,
@@ -315,6 +325,34 @@ mod tests {
             score: 0.95,
         };
         aim.guide(ring, true, at, &[])
+    }
+
+    #[test]
+    fn coast_resets_water_and_reticle_exclusion_between_casts() {
+        let mut aim = Aim::new(true);
+        let fish = Fish {
+            bounds: [500., 300., 24., 10.],
+            score: 0.99,
+            gold: false,
+        };
+        for start in [1., 10.] {
+            aim.lock([0.4, 0.42], false);
+            assert!(matches!(
+                aim.capture(start, Area::Coast, Some(&[])),
+                AimView::Coast {
+                    refresh: true,
+                    tracking: false
+                }
+            ));
+            assert!(aim.follow(&[fish], false));
+            assert!(matches!(
+                aim.capture(start + 0.15, Area::Coast, Some(&[])),
+                AimView::Coast {
+                    refresh: false,
+                    tracking: true
+                }
+            ));
+        }
     }
 
     #[test]
@@ -432,7 +470,8 @@ mod tests {
             let mut aim = Aim::new(flick);
             aim.lock([0.5, 0.5], false);
             aim.pressed(1000);
-            assert!(aim.follow(1.20, &[fish], false, Some(&[])));
+            aim.capture(1.20, Area::Coast, Some(&[]));
+            assert!(aim.follow(&[fish], false));
             assert_eq!(aim.guide(ring(640 - small), true, 1200, &[]), Step::Release);
             // The ordinary and flick paths have different first-nudge thresholds.
             assert!(matches!(
@@ -440,7 +479,8 @@ mod tests {
                 Step::Adjust([1..=160, 0])
             ));
             aim.sent(1220);
-            assert!(aim.follow(1.48, &[fish], false, Some(&[])));
+            aim.capture(1.48, Area::Coast, Some(&[]));
+            assert!(aim.follow(&[fish], false));
             assert_eq!(aim.guide(ring(618), true, 1480, &[]), Step::Release);
             assert_eq!(aim.nudges, 1);
             aim.lock([0.5, 0.5], false);
@@ -592,7 +632,8 @@ mod tests {
         };
         let miss = ring(560, ReticleState::Miss);
         let see = |aim: &mut Aim, t| {
-            assert!(aim.follow(t, &[fish], false, Some(&[])));
+            aim.capture(t, Area::Coast, Some(&[]));
+            assert!(aim.follow(&[fish], false));
         };
         see(&mut aim, 1.28);
         assert_eq!(aim.guide(miss, true, 1280, &[]), Step::Adjust([998, 0]));

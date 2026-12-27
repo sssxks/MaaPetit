@@ -73,6 +73,28 @@ fn shore_buffer_keeps_shallow_fish_but_never_the_pier_or_a_small_pool() {
 }
 
 #[test]
+fn hold_excludes_a_halo_only_after_reacquiring_the_target() {
+    use hud::ReticleState::{Hit, Miss, Red};
+    let ring = |state| {
+        Some(ReticleCandidate {
+            cx: 420,
+            cy: 300,
+            state,
+            score: 0.98,
+        })
+    };
+    assert!(glare(ring(Miss), false).is_none());
+    for state in [Red, Hit] {
+        assert!(glare(ring(state), true).is_none());
+    }
+    let mask = glare(ring(Miss), true).unwrap();
+    assert!(inside_glare(&fish(498., 300.), mask));
+    assert!(inside_glare(&fish(420., 246.), mask));
+    assert!(!inside_glare(&fish(420., 245.), mask));
+    assert!(!inside_glare(&fish(482., 340.), mask));
+}
+
+#[test]
 #[ignore = "requires MAAFW_BINARY_PATH containing onnxruntime_maa.dll"]
 fn packaged_fishing_models() {
     let mut v = Vision::open(&crate::test_support::resources()).unwrap();
