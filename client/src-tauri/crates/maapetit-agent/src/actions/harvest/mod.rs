@@ -3,6 +3,8 @@ mod catalog;
 mod screen;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(super) use tests::toast;
 
 use super::vision::{Frame, TextHit};
 use maapetit_account::{Catch, CatchKind, Rarity};
@@ -17,6 +19,10 @@ pub(super) struct Event {
     pub(super) kind: CatchKind,
     pub(super) catch: Catch,
     pub(super) upgrade: bool,
+}
+
+pub(super) fn has_toast(bgr: &[u8]) -> bool {
+    bgr.len() == 1280 * 720 * 3 && screen::visible(bgr.as_chunks::<3>().0)
 }
 
 #[derive(Default)]

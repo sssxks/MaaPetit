@@ -8,6 +8,7 @@ mod float;
 mod knock;
 mod landing;
 mod options;
+mod photo;
 mod progress;
 mod vision;
 mod walk;
@@ -111,6 +112,17 @@ fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, Str
             petit_task::CatchWatch::new(session.context.task_id(), 0., NO_CATCH_MINUTES);
         let mut hook = start;
         let mut landing = Landing::default();
+        let read = |landing: &mut Landing,
+                    journal: &mut Journal,
+                    frame: &super::vision::Frame<'_>|
+         -> Result {
+            if landing.observe(journal.observe(frame)?) {
+                if let Some(photos) = &options.photos {
+                    photos.save(node, frame)?;
+                }
+            }
+            Ok(())
+        };
         let mut timed_out = false;
         let mut since_release = start;
         let mut float = None;
@@ -346,7 +358,7 @@ fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, Str
                     mouse.advance(&mut run, now(), sample)
                 }
                 Request::Evidence => {
-                    landing.observe(journal.observe(&frame)?);
+                    read(&mut landing, journal, &frame)?;
                     if landing.name.is_some() && !ready() {
                         dialogue.tick(session, &frame)?;
                     }
@@ -481,7 +493,7 @@ fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, Str
                 }
             }
             if phase == Request::Reel && hook.elapsed() >= Duration::from_millis(800) {
-                landing.observe(journal.observe(&frame)?);
+                read(&mut landing, journal, &frame)?;
             }
         }
     })

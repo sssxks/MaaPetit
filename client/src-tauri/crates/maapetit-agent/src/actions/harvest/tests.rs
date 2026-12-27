@@ -22,7 +22,7 @@ fn canvas() -> Vec<u8> {
     vec![180; 1280 * 720 * 3]
 }
 
-fn toast(frame: &mut [u8], cy: usize, width: usize, friend: bool) {
+pub(in crate::actions) fn toast(frame: &mut [u8], cy: usize, width: usize, friend: bool) {
     let px = frame.as_chunks_mut::<3>().0;
     for y in cy - 23..cy + 23 {
         px[y * 1280 + 66..y * 1280 + 260].fill([35; 3]);

@@ -52,7 +52,7 @@ pub(super) fn bubble(pixels: &Pixels) -> Option<Signature> {
 fn strip(pixels: &Pixels, y: usize) -> &Pixels {
     &pixels[y * WIDTH + 66..y * WIDTH + 220]
 }
-fn visible(pixels: &Pixels) -> bool {
+pub(super) fn visible(pixels: &Pixels) -> bool {
     let mut count = 0;
     let mut left = 0;
     for y in 396..426 {

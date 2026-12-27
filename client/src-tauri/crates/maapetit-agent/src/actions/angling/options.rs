@@ -1,7 +1,7 @@
 //! Resolve only the active fishing node. Overrides of a sibling route must
 //! never leak their limits, food preferences or recording policy into this run.
 use super::super::{input::Session, key, recovery::Destination};
-use super::progress::Limits;
+use super::{photo::Photos, progress::Limits};
 use petit_task::CastTiming;
 use serde::Deserialize;
 use std::time::Duration;
@@ -15,6 +15,7 @@ pub(super) struct Options {
     pub timing: CastTiming,
     pub auto_eat: bool,
     pub record: bool,
+    pub photos: Option<Photos>,
     pub gold_only: bool,
     pub gold_priority: bool,
     pub sprint: bool,
@@ -85,6 +86,9 @@ struct Parameters {
     use_star_code: bool,
     star_code: Option<String>,
     record_harvest: Option<bool>,
+    auto_radiant_screenshot: bool,
+    radiant_screenshot_dir: Option<String>,
+    radiant_screenshot_mask_uid: Option<bool>,
     target_quality: Quality,
     cast_strategy: Option<String>,
     always_sprint: bool,
@@ -148,6 +152,12 @@ impl Options {
             },
             auto_eat: !patrol_only && p.auto_eat.unwrap_or(true),
             record: !patrol_only && p.record_harvest.unwrap_or(true),
+            photos: (!patrol_only && node != BRIDGE && p.auto_radiant_screenshot).then(|| {
+                Photos::new(
+                    p.radiant_screenshot_dir.as_deref(),
+                    p.radiant_screenshot_mask_uid.unwrap_or(true),
+                )
+            }),
             gold_only: matches!(p.target_quality, Quality::GoldOnly),
             gold_priority: matches!(p.target_quality, Quality::GoldPriority),
             sprint,
