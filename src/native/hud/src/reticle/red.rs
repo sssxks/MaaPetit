@@ -142,44 +142,6 @@ impl Detector {
     }
 }
 
-fn combine<const ERODE: bool>(dst: &mut [u8], src: &[u8]) {
-    for (a, &b) in dst.iter_mut().zip(src) {
-        *a = if ERODE { (*a).min(b) } else { (*a).max(b) };
-    }
-}
-
-// The horizontal radii at |dy|=0..7 are 7,7,7,6,6,5,4,0. Accumulate
-// horizontal extremes once and reuse them for both halves of the ellipse.
 fn ellipse<const ERODE: bool>(src: &[u8], dst: &mut [u8]) {
-    dst.fill(if ERODE { 255 } else { 0 });
-    for (y, src) in src.as_chunks::<W>().0.iter().enumerate() {
-        let mut span = *src;
-        let mut offer = |dy: usize, row: &[u8; W]| {
-            if y + dy < H {
-                combine::<ERODE>(&mut dst[(y + dy) * W..][..W], row);
-            }
-            if dy != 0 && y >= dy {
-                combine::<ERODE>(&mut dst[(y - dy) * W..][..W], row);
-            }
-        };
-        offer(7, &span);
-        for dx in 1..=7 {
-            combine::<ERODE>(&mut span[dx..], &src[..W - dx]);
-            combine::<ERODE>(&mut span[..W - dx], &src[dx..]);
-            match dx {
-                4 => offer(6, &span),
-                5 => offer(5, &span),
-                6 => {
-                    offer(3, &span);
-                    offer(4, &span);
-                }
-                7 => {
-                    offer(0, &span);
-                    offer(1, &span);
-                    offer(2, &span);
-                }
-                _ => {}
-            }
-        }
-    }
+    crate::morphology::ellipse::<ERODE>(src, dst, &mut [0; W], &[7, 7, 7, 6, 6, 5, 4, 0]);
 }

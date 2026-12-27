@@ -13,6 +13,7 @@ mod heading;
 mod inventory;
 mod landing;
 mod line;
+mod morphology;
 mod navigation;
 #[cfg(target_arch = "aarch64")]
 mod planar;
