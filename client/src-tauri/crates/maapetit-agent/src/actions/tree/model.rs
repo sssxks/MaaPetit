@@ -44,7 +44,7 @@ fn prepare(view: &[u8], out: &mut [f32]) {
         }
     }
 }
-fn hud(x: usize, y: usize) -> bool {
+pub(super) fn hud(x: usize, y: usize) -> bool {
     y < 92 || (y < 270 && x < 384) || (y >= 615 && x < 225) || (y >= 520 && x >= 955)
 }
 fn sample(p: &[f32], x: usize, y: usize) -> f32 {

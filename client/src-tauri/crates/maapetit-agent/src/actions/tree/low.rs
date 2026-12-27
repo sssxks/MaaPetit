@@ -119,79 +119,25 @@ fn branch(line: &[u8]) -> Option<(bool, f64, usize)> {
     Some((side == 1, (row(n / 2) + row((n - 1) / 2)) * 0.5, n))
 }
 
-// Binary 19x5 closing. Sweeping two axes avoids scanning 95 neighbours per pixel.
-fn close(mut mask: Vec<u8>) -> Vec<u8> {
-    let mut tmp = vec![0; mask.len()];
-    for dilate in [true, false] {
-        for (src, dst) in mask.chunks_exact(1280).zip(tmp.chunks_exact_mut(1280)) {
-            if !src.iter().any(|&v| v != 0) {
-                dst.fill(0);
-                continue;
-            }
-            let mut n = 0i32;
-            for x in 0..1289 {
-                if x < 1280 {
-                    n += i32::from((src[x] != 0) == dilate)
-                }
-                if x >= 19 {
-                    n -= i32::from((src[x - 19] != 0) == dilate)
-                }
-                if x >= 9 {
-                    dst[x - 9] = u8::from((n > 0) == dilate);
-                }
-            }
-        }
-        for y in 0usize..720 {
-            let row = &mut mask[y * 1280..(y + 1) * 1280];
-            row.copy_from_slice(&tmp[y * 1280..(y + 1) * 1280]);
-            for r in y.saturating_sub(2)..=(y + 2).min(719) {
-                if r == y {
-                    continue;
-                }
-                for (a, &b) in row.iter_mut().zip(&tmp[r * 1280..(r + 1) * 1280]) {
-                    *a = if dilate { *a | b } else { *a & b };
-                }
-            }
-        }
-    }
-    mask
-}
-
-fn tiles(mask: Vec<u8>, center: f64) -> Vec<Tile> {
+fn tiles(mut mask: Vec<u8>, center: f64) -> Vec<Tile> {
     let mut samples = Vec::new();
     if !mask.iter().any(|&v| v != 0) {
         return samples;
     }
-    let mut mask = close(mask);
-    let mut stack = Vec::new();
-    for i in 0..mask.len() {
-        if mask[i] == 0 {
-            continue;
-        }
-        mask[i] = 0;
-        stack.push(i);
-        let (mut sx, mut sy, mut area) = (0usize, 0usize, 0usize);
-        while let Some(k) = stack.pop() {
-            let (x, y) = (k % 1280, k / 1280);
-            sx += x;
-            sy += y;
-            area += 1;
-            for r in y.saturating_sub(1)..=(y + 1).min(719) {
-                for c in x.saturating_sub(1)..=(x + 1).min(1279) {
-                    let j = r * 1280 + c;
-                    if mask[j] != 0 {
-                        mask[j] = 0;
-                        stack.push(j);
-                    }
-                }
-            }
-        }
-        let dx = sx as f64 / area as f64 - center;
-        let y = sy as f64 / area as f64;
-        if (420..=26000).contains(&area) && y >= 450. && (75.0..=420.0).contains(&dx.abs()) {
-            samples.push(Tile { dx, y, area });
-        }
+    let mut tmp = vec![0; mask.len()];
+    for dilate in [true, false] {
+        super::mask::morph(&mut mask, &mut tmp, 9, 2, dilate);
     }
+    super::mask::components(mask, |r, _| {
+        let dx = r.cx - center;
+        if (420..=26000).contains(&r.area) && r.cy >= 450. && (75.0..=420.0).contains(&dx.abs()) {
+            samples.push(Tile {
+                dx,
+                y: r.cy,
+                area: r.area,
+            });
+        }
+    });
     samples.sort_by(|a, b| {
         a.right()
             .cmp(&b.right())

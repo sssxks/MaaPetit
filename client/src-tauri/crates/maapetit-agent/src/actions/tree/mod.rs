@@ -68,6 +68,9 @@ mod tests;
 
 mod desktop;
 mod food;
+mod light;
+mod line;
 mod low;
+mod mask;
 mod model;
 mod pitch;
