@@ -26,6 +26,7 @@ mod associate;
 mod clamp;
 mod desktop;
 mod detect;
+mod edge;
 mod equip;
 mod frame;
 mod guard;
