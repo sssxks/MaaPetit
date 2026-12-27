@@ -10,7 +10,7 @@
     <string name="food_authorize">请先回到首页连接 Shizuku</string>
     <string name="flower_entry">花田排阵</string>
     <string name="last_run">上次运行</string>
-    <string name="coast_hint">装备鱼竿，面朝大海，俯视水面。</string>
+    <string name="coast_hint">站在岸边俯视海面，巡逻时会自动换竿。</string>
     <string name="more">更多</string>
     <string name="patrol_hint">体力耗尽自动吃快捷食物，切出游戏即停。</string>
     <string name="probe">只识别鱼影</string>

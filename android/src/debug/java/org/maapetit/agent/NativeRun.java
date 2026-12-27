@@ -209,7 +209,7 @@ final class NativeRun implements AutoCloseable {
                 case "lost" -> "未找到海岸";
                 case "blocked" -> "通行受阻";
                 case "exhausted" -> "体力不足，请检查快捷食物";
-                case "not_ready" -> "鱼竿未就绪";
+                case "not_ready" -> "无法确认鱼竿，请检查右侧工具栏";
                 case "no_fish" -> "未发现鱼影";
                 case "no_bite" -> "未等到咬钩，请检查鱼竿";
                 case "cancelled" -> "鱼竿已收回，未等到咬钩";
