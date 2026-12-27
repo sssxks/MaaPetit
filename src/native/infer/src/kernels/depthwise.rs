@@ -1,6 +1,9 @@
 //! Quantized NHWC depthwise convolution. Adjacent lanes are independent channels.
 use crate::op::Depthwise;
 
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+mod arm;
+
 #[inline(always)]
 fn block<const N: usize, const T: usize>(
     c: &Depthwise,
@@ -98,6 +101,18 @@ fn run<const T: usize>(
         (c.bias.len(), c.weights.len(), c.scale.len()),
         (channels, T * channels, channels)
     );
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    if T == 9 && channels.is_multiple_of(16) && std::arch::is_aarch64_feature_detected!("dotprod") {
+        // SAFETY: runtime CPU and complete-block checks above. Parameter
+        // lengths were checked against T and channels, strides by the model.
+        unsafe {
+            match sx {
+                1 => return arm::dot::<1>(c, src, dims, start, dst),
+                2 => return arm::dot::<2>(c, src, dims, start, dst),
+                _ => unreachable!("validated horizontal stride"),
+            }
+        }
+    }
     #[cfg(target_arch = "aarch64")]
     if std::arch::is_aarch64_feature_detected!("neon") {
         return rows::<T>(c, sx, src, dims, start, dst, |c, p, b| {
@@ -270,6 +285,46 @@ fn all_block_sizes_preserve_signed_products_at_borders() {
         }
     }
 }
+#[test]
+fn paired_columns_match_scalar_across_worker_splits() {
+    for (w, h, channels) in [
+        (1usize, 2usize, 16usize),
+        (4, 5, 16),
+        (9, 8, 48),
+        (20, 7, 32),
+        (41, 13, 16),
+    ] {
+        let dims = [1, h, w, channels];
+        let src = (0..h * w * channels)
+            .map(|i| ((i * 379 + i / 9) & 255) as u8)
+            .collect::<Vec<_>>();
+        for (sx, sy) in [(1usize, 1usize), (2, 2), (1, 2)] {
+            for input_zero in [0, 1, 127, 128, 173, 255] {
+                let c = Depthwise {
+                    stride: sy,
+                    input_zero,
+                    zero: 126,
+                    weights: (0..9 * channels).map(|i| (i * 157 + 128) as u8).collect(),
+                    bias: (0..channels).map(|i| i as i32 * 17 - 211).collect(),
+                    scale: (0..channels).map(|i| (i + 1) as f32 / 8192.).collect(),
+                };
+                let mut expected = vec![0; h.div_ceil(sy) * w.div_ceil(sx) * channels];
+                rows::<9>(&c, sx, &src, &dims, 0, &mut expected, portable);
+                for block in [3, 7, 64] {
+                    let mut actual = vec![0; expected.len()];
+                    for (i, part) in actual.chunks_mut(block * channels).enumerate() {
+                        depthwise(&c, sx, &src, &dims, i * block, part);
+                    }
+                    assert_eq!(
+                        actual, expected,
+                        "{dims:?}, {sx}x{sy} stride, offset {input_zero}, block {block}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn rectangular_windows_and_vertical_downsampling_use_the_correct_coordinates() {
     let n = 19;
