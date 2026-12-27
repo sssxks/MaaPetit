@@ -43,6 +43,12 @@ impl HookSample {
 pub fn observe_hook(bgra: &[u8]) -> Option<(Observation, HookSample)> {
     let mut best = HookSample::default();
     let hud = read(bgra, Some(&mut best))?;
+    // During release the gold Planetmaker button briefly remains visible.
+    // Save partial evidence only on the line-out HUD. Never discard an
+    // actual hook just because another overlay covers the rod.
+    if !hud.line_out && !hud.bite {
+        best = HookSample::default();
+    }
     Some((hud, best))
 }
 
@@ -409,12 +415,25 @@ mod tests {
         {
             frame[(128 + y) * WIDTH + 632 + x] = [38, 95, 130, 255];
             if i == 7 || i == 11 {
+                let empty = observe_hook(frame.as_flattened()).unwrap();
+                assert!(!empty.0.line_out);
+                assert_eq!(empty.1.score() == 0, i == 7);
+                for (x, y) in [
+                    (1120, 452),
+                    (1124, 440),
+                    (1128, 428),
+                    (1140, 420),
+                    (1152, 412),
+                ] {
+                    frame[y * WIDTH + x] = [255; 4];
+                }
                 let raw = frame.as_flattened();
                 let (hud, patch) = observe_hook(raw).unwrap();
                 assert_eq!(Some(hud), observe(raw));
                 assert_eq!(hud.bite, i == 11);
                 assert_eq!(patch.score(), if i == 7 { 16 } else { 18 });
                 assert_eq!([patch.x, patch.y, patch.size], [632, 128, 20]);
+                frame[452 * WIDTH + 1120] = [0; 4];
             }
         }
     }
