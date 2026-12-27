@@ -2,7 +2,7 @@
 mod angling;
 #[cfg(windows)]
 mod assist;
-#[cfg(all(windows, test))]
+#[cfg(windows)]
 mod beach;
 mod claim;
 #[cfg(windows)]
@@ -53,6 +53,8 @@ pub(super) fn register_recognition() -> maa_framework::MaaResult<()> {
 pub(super) const ACTIONS: &[(&str, Action)] = &[
     #[cfg(windows)]
     ("maapetit.exploration", assist::run),
+    #[cfg(windows)]
+    ("maapetit.beachcombing", beach::run),
     #[cfg(windows)]
     ("maapetit.coastal_fishing", angling::run),
     #[cfg(windows)]

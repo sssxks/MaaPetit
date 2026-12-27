@@ -1,11 +1,12 @@
 use super::{
     super::cv::NEAREST,
     desktop::{Host, Result},
+    guard::BLOCKED,
     horizon, lane,
     motion::Walk,
     runtime::Run,
     shore::{count, ratio},
-    survey::{Sighting, BLOCKED},
+    survey::Sighting,
     tracking::dist,
 };
 
