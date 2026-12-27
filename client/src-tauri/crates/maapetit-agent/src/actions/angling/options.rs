@@ -14,6 +14,7 @@ const PATROL: &str = "MaaPetit_CoastalPatrolTest";
 pub(super) struct Options {
     pub timing: CastTiming,
     pub auto_eat: bool,
+    pub fast_bite: bool,
     pub record: bool,
     pub photos: Option<Photos>,
     pub footprints: Option<Plan>,
@@ -90,6 +91,7 @@ impl Number {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Parameters {
+    fast_bite: bool,
     bite_timeout: Option<Number>,
     reel_timeout: Option<Number>,
     auto_eat: Option<bool>,
@@ -166,6 +168,7 @@ impl Options {
                 reel: Number::seconds(p.reel_timeout, 45., 15., 60.)?,
             },
             auto_eat: !patrol_only && p.auto_eat.unwrap_or(true),
+            fast_bite: node == LAKE && !patrol_only && p.fast_bite,
             record: !patrol_only && p.record_harvest.unwrap_or(true),
             footprints: (!patrol_only && node != BRIDGE && p.auto_claim_footprints).then(|| {
                 Plan::new(
@@ -264,6 +267,9 @@ mod tests {
             assert_eq!(p.timing.bite, Duration::from_secs(secs));
             assert_eq!(p.timing.reel, Duration::from_secs(45));
             assert_eq!(p.sprint, sprint);
+            assert!(!p.fast_bite);
+            let requested = resolve(node, json!({"fast_bite":true})).unwrap();
+            assert_eq!(requested.fast_bite, node == LAKE);
             assert_eq!(
                 p.knock_silence,
                 (node == LAKE).then_some(Duration::from_secs(8))

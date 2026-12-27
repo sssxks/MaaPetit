@@ -1,6 +1,7 @@
 //! Desktop adapter for the shared patrol, cast, bite and tension state machines.
 mod aim;
 mod alert;
+mod bite;
 mod check;
 mod competition;
 mod equip;
@@ -136,6 +137,7 @@ fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, Str
         let mut timed_out = false;
         let mut since_release = start;
         let mut float = None;
+        let mut bite = bite::Bite::default();
         let mut verifying = None::<check::Check>;
         loop {
             let phase = run.request();
@@ -341,8 +343,15 @@ fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, Str
                         aim::Step::Adjust(delta) => movement = delta,
                         aim::Step::Release => {
                             release_time = Some(at);
-                            if matches!(area, Area::Coast) {
-                                float = ring.map(|r| float::Float::new(at, [r.cx, r.cy]));
+                            let drop = ring.map(|r| [r.cx, r.cy]);
+                            match area {
+                                Area::Coast => {
+                                    float = drop.map(|target| float::Float::new(at, target))
+                                }
+                                Area::Lake => {
+                                    bite = bite::Bite::pond(drop.filter(|_| options.fast_bite))
+                                }
+                                Area::Bridge => {}
                             }
                         }
                     }
@@ -353,8 +362,8 @@ fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, Str
                     let idle = tab(&frame);
                     sample.ready = idle && rod.matches(pixels, 1104, 108);
                     sample.line_out = !idle && rod.matches(pixels, 1176, 90);
-                    sample.bite =
-                        sample.line_out && detector.as_ref().ok_or(INVALID)?.find(pixels).is_some();
+                    sample.bite = sample.line_out
+                        && bite.observe(observed_at, pixels, detector.as_ref().ok_or(INVALID)?);
                     if sample.line_out && !sample.bite {
                         if let Some(released) = monitor.as_mut().and_then(knock::Monitor::missed) {
                             run.missed_release(released);
@@ -475,6 +484,7 @@ fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, Str
                     mouse.hold()?;
                     if phase == Request::Bite {
                         hook = Instant::now();
+                        bite.held(hook);
                     }
                     wait(session, 20)?;
                 }
@@ -504,6 +514,11 @@ fn execute(session: &Session<'_>, node: &str) -> std::result::Result<String, Str
                 }
                 Command::Settle => wait(session, 150)?,
                 Command::Wait => wait(session, 60)?,
+            }
+            if matches!(phase, Request::Bite | Request::Reel)
+                && !matches!(run.request(), Request::Bite | Request::Reel)
+            {
+                bite.finish(journal.casts);
             }
             if phase == Request::Bite && !timed_out && run.request() != Request::Reel {
                 if since_release.elapsed() >= options.timing.bite {

@@ -76,7 +76,11 @@ impl BiteDetector {
         Some(Self { cv, icons })
     }
 
-    fn detect(&self, pixels: &[u8], [left, top, w, h]: Region) -> Option<BiteHit> {
+    pub(in crate::actions) fn detect(
+        &self,
+        pixels: &[u8],
+        [left, top, w, h]: Region,
+    ) -> Option<BiteHit> {
         if pixels.len() != 1280 * 720 * 3 || left + w > 1280 || top + h > 720 {
             return None;
         }
