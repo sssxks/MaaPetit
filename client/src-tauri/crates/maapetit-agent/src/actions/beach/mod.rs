@@ -25,4 +25,5 @@ mod motion;
 #[cfg(test)]
 mod replay;
 mod species;
+mod terrain;
 mod tracking;
