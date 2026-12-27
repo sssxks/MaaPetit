@@ -104,7 +104,8 @@ final class PatrolTrace implements AutoCloseable {
         // Acquisition, then sparse samples past the first few knocks.
         static final int[] WATER_MS = {1700, 1930, 2160, 2390, 3400, 4800, 6600, 9600};
         final Detail[] water = new Detail[WATER_MS.length];
-        final Detail hook = new Detail(80, 80);
+        final Detail hook = new Detail(80, 80), dip = new Detail(160, 160);
+        int firstDip;
         final int[] cue = new int[7];
         final int[] anchor = new int[2];
         int nextWater, left, top;
@@ -118,7 +119,7 @@ final class PatrolTrace implements AutoCloseable {
 
         void resetAim(long ms) {
             aim.clear();
-            opening.time = release.time = hook.time = -1;
+            opening.time = release.time = hook.time = dip.time = -1;
             cue[1] = 0;
             nextWater = water.length;
             for (Detail patch : water) patch.time = -1;
@@ -169,6 +170,7 @@ final class PatrolTrace implements AutoCloseable {
                     hook.encode(zip, "hook-" + cue[2] + "-" + cue[3] + "-" + cue[4]
                             + "-" + cue[5] + "-" + cue[6]);
                 }
+                if (dip.time >= 0) dip.encode(zip, "dip-" + left + "-" + top + "-" + firstDip);
                 for (Detail patch : water) {
                     if (patch.time >= 0) patch.encode(zip, "water-" + left + "-" + top);
                 }
@@ -251,6 +253,14 @@ final class PatrolTrace implements AutoCloseable {
             int left = Math.max(0, Math.min(1280 - 80, sample[2] + sample[4] / 2 - 40));
             int top = Math.max(0, Math.min(576 - 80, sample[3] + sample[4] / 2 - 40));
             active.hook.set(waitMs, pixels, left, top);
+            measure(start);
+        }
+        // Rust reports the original onset once a second observation
+        // confirms the dip. Keep that confirmation and both timestamps.
+        if (sample[0] > 0 && active.dip.time < 0) {
+            long start = SystemClock.elapsedRealtimeNanos();
+            active.firstDip = sample[0];
+            active.dip.set(waitMs, pixels, active.left, active.top);
             measure(start);
         }
         if (hooked) return;
