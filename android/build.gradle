@@ -15,10 +15,6 @@ def compiledReticle = reticleModel.get().endsWith('.petit')
 def recModel = providers.gradleProperty('recModel').orElse('../resource/model/ocr/rec.onnx')
 def compiledRec = recModel.get().endsWith('.petit')
 def ortRequired = !(compiledShore && compiledRec && compiledReticle && petitModels.present)
-def nnapiModel = providers.gradleProperty('nnapiModel')
-if (nnapiModel.present && !compiledShore) throw new GradleException('nnapiModel needs a compiled coastModel fallback')
-if (nnapiModel.present && !file(nnapiModel.get()).isFile())
-    throw new GradleException("Missing NNAPI plan: ${nnapiModel.get()}")
 if (compiledShore && !file(coastModel.get()).isFile())
     throw new GradleException("Missing CPU fallback: ${coastModel.get()}")
 def compiledFish = []
@@ -155,7 +151,6 @@ android {
     if (ortRequired) sourceSets.debug.java.srcDir 'src/ort/java'
     buildTypes.debug {
         buildConfigField 'OnnxModel.Factory', 'ONNX', ortRequired ? 'OrtModel::new' : 'null'
-        buildConfigField 'boolean', 'PETIT_NNAPI', nnapiModel.present.toString()
         buildConfigField 'boolean', 'PETIT_SHORE', compiledShore.toString()
         buildConfigField 'boolean', 'PETIT_RETICLE', compiledReticle.toString()
         buildConfigField 'boolean', 'PETIT_REC', compiledRec.toString()
@@ -194,7 +189,6 @@ emit('dishPlan.js', compile('dishPlan') + String.fromCharCode(10) +
 
 def coastalModels = tasks.register('coastalModels', Sync) {
     from foodAssets
-    if (nnapiModel.present) from(nnapiModel) { rename { 'coastal_seg.nn' } }
     from(coastModel) {
         rename { compiledShore ? 'coastal_seg.petit' : 'coastal_seg.onnx' }
     }

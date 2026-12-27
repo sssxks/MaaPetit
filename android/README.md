@@ -195,7 +195,7 @@ adb install -r android/build/outputs/apk/debug/MaaPetitFlower-debug.apk
 
 Android 10 及以上的实机任务默认用 `-e capture auto`。仅在创建非安全虚拟显示时借用测试 shell 的 CAPTURE_VIDEO_OUTPUT 权限。显示输出直接缩放到 1280×576，ImageReader 只保留最新帧。触摸按下、抬起、取消和抛竿前复核会丢弃已排队的帧。镜像启动不支持时使用 UiAutomation 截图，行走中最多预取一帧，停车后丢弃。可指定 `-e capture ui` 或 `-e capture mirror` 固定路径。镜像模式已经持续取帧，实机巡逻不会再加预取线程。
 
-巡逻和路线测试默认使用 3 个鱼影推理线程。海岸分割默认 `-e shoreProvider auto`，Android 10 及以上优先尝试 NNAPI 并允许 FP16，启动时先试跑一次，无法初始化时退回串行 CPU。强制选择 `cpu`、`nnapi` 或 `nnapi16` 时不做应用层自动降级。`-e parallel yes` 让鱼影和海岸模型处理同一视口，实机自动模式仅在选用 NNAPI 时默认开启。要检查实际算子分配，请以 ORT 跟踪中的 provider 字段为准。
+巡逻和路线测试默认使用 3 个鱼影推理线程。海岸分割默认 `-e shoreProvider auto`，编译版从 Android 11 起、ORT 版从 Android 10 起优先尝试 NNAPI 并允许浮点算子使用 FP16，启动时先试跑一次，无法初始化时退回串行 CPU。强制选择 `cpu`、`nnapi` 或 `nnapi16` 时不做应用层自动降级。`-e parallel yes` 让鱼影和海岸模型处理同一视口，实机自动模式仅在选用 NNAPI 时默认开启。要检查实际算子分配，请以 ORT 跟踪中的 provider 字段为准。
 
 用已有的 1280×576 回放帧测量巡逻。设置 $runner 为上文的 instrumentation 组件名。在 PowerShell 中分开运行普通计时和算子分析。
 
@@ -219,7 +219,7 @@ gradle -p android assembleDebug "-PpetitModels=$models/fish"
 gradle -p android assembleDebug "-PpetitModels=$models/fish" "-PcoastModel=$models/coastal/coastal_seg.petit"
 ```
 
-第一行构建命令只切换鱼影，巡逻仍优先让 NNAPI 处理海岸。第二行同时让 CPU 运行海岸分割，便于在没有合适 NNAPI 驱动的设备上对照。可以单独用 `-PreticleModel=绝对路径/reticle_cls.petit` 指定已校准的准星分类器。未指定时继续用随仓库提供的 ONNX。加上 `"-PrecModel=$models/ocr/rec.petit"` 可切换收竿后的鱼名识别。鱼影、岸线、准星和咬钩判断不调用文字识别。未切换到编译模型的环节仍可用 ONNX Runtime。
+第一行构建命令只切换鱼影，巡逻仍优先让 NNAPI 处理海岸。第二行同时切换到共享的 INT8 海岸模型，巡逻时优先使用 NNAPI。可以单独用 `-PreticleModel=绝对路径/reticle_cls.petit` 指定已校准的准星分类器。未指定时继续用随仓库提供的 ONNX。加上 `"-PrecModel=$models/ocr/rec.petit"` 可切换收竿后的鱼名识别。鱼影、岸线、准星和咬钩判断不调用文字识别。未切换到编译模型的环节仍可用 ONNX Runtime。
 
 - 启用编译版鱼影时，移动中才使用快速搜索，至少每隔 300 ms 重新运行完整检测。在移动中复核目标、靠近和瞄准时都用完整模型。
 - 跑离线画面时用 `-e mode replay -e format png -e scan yes -e threads 3 -e shoreProvider auto -e search auto`。分别用 `full` 和 `fast` 固定检测分辨率。用 `-e operators yes` 另采算子耗时。用 `-e masks yes` 可导出逐帧的 320×192 分割类别。
@@ -228,17 +228,15 @@ gradle -p android assembleDebug "-PpetitModels=$models/fish" "-PcoastModel=$mode
 
 ### 不含 ONNX Runtime 的 Android 构建
 
-同时指定编译好的鱼影、海岸、准星和文字模型后，Gradle 会移除 ORT 依赖及对应 Java 实现。海岸有两个执行计划。CPU 使用校准后的 INT8 模型，NNAPI 使用同一版浮点模型生成的独立计划。请确保两者来自同一份权重。先按上面的说明准备各个 `.petit` 文件，再从仓库根目录运行以下命令。
+同时指定编译好的鱼影、海岸、准星和文字模型后，Gradle 会移除 ORT 依赖及对应 Java 实现。海岸只打包 `coastal_seg.petit`，NNAPI 与 CPU 共用同一份 INT8 权重。先按上面的说明准备各个 `.petit` 文件，再从仓库根目录运行以下命令。
 
 ```powershell
 $models = (Resolve-Path .build/int8).Path
-$plan = "$models/coastal/coastal_seg.nn"
-cargo run --locked -p petit-infer --features compiler --bin petitc -- nnapi resource/model/coastal/coastal_seg.onnx $plan
 gradle -p android assembleDebug "-PpetitModels=$models/fish" "-PcoastModel=$models/coastal/coastal_seg.petit" `
-    "-PnnapiModel=$plan" "-PreticleModel=$models/coastal/reticle_cls.petit" "-PrecModel=$models/ocr/rec.petit"
+    "-PreticleModel=$models/coastal/reticle_cls.petit" "-PrecModel=$models/ocr/rec.petit"
 ```
 
-巡逻默认使用 `auto`。Android 11 及以上先尝试系统 NNAPI，允许 FP16，排除 NNAPI 的 CPU 设备。启动时用一帧空输入验证驱动。没有计划、系统版本过低或初始化失败时，改用 Rust CPU 串行扫描。运行中出错会结束这次任务，避免在触控过程中更换模型。显式指定 `-e shoreProvider nnapi16` 可以让错误直接暴露。用 `cpu` 强制测试 CPU 路径。
+巡逻默认使用 `auto`。Android 11 及以上先尝试系统 NNAPI，允许 FP16，排除 NNAPI 的 CPU 设备。启动时用一帧空输入验证驱动。系统版本过低或初始化失败时，改用 Rust CPU 串行扫描。运行中出错会结束这次任务，避免在触控过程中更换模型。显式指定 `-e shoreProvider nnapi16` 可以让错误直接暴露。用 `cpu` 强制测试 CPU 路径。这里的 `nnapi16` 允许浮点算子使用 FP16，卷积仍提交为 INT8。`nnapi` 禁止这种放宽，部分驱动无法编译。
 
 ```powershell
 $runner = 'org.maapetit.flower.preview/org.maapetit.agent.CoastalRun'

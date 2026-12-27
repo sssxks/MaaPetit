@@ -36,12 +36,12 @@ final class CoastMask implements AutoCloseable {
 
     private final ScanOptions.Shore provider;
 
-    String configuration() { return "shore=" + (compiled != null ? "PETIT_" + provider : provider) + " parallel=" + (worker != null); }
+    String configuration() { return "shore=" + (compiled != null ? "PETIT_INT8_" + provider : provider) + " parallel=" + (worker != null); }
 
     static CoastMask open(Context context, ScanOptions options, String profile) throws IOException {
         if (options.shore() != ScanOptions.Shore.AUTO) return new CoastMask(context, options, profile);
         int minApi = BuildConfig.PETIT_SHORE ? 30 : 29;
-        if (android.os.Build.VERSION.SDK_INT >= minApi && (!BuildConfig.PETIT_SHORE || BuildConfig.PETIT_NNAPI)) {
+        if (android.os.Build.VERSION.SDK_INT >= minApi) {
             try {
                 var mask = new CoastMask(context, options.withShore(ScanOptions.Shore.NNAPI_FP16), profile);
                 // Some drivers defer compilation until the first run. Probe once
@@ -65,16 +65,13 @@ final class CoastMask implements AutoCloseable {
         if (BuildConfig.PETIT_SHORE) {
             input = logits = null;
             session = null;
-            boolean cpu = provider == ScanOptions.Shore.CPU;
-            if (!cpu && !BuildConfig.PETIT_NNAPI) throw new IOException("Missing NNAPI coast plan");
             int kind = switch (provider) {
                 case CPU -> NativeModel.COAST;
                 case NNAPI -> NativeModel.COAST_NNAPI;
                 case NNAPI_FP16 -> NativeModel.COAST_NNAPI_FP16;
                 default -> throw new IllegalArgumentException("Unresolved coast provider");
             };
-            compiled = new NativeModel(CoastalModels.asset(context.getAssets(),
-                    cpu ? "coastal_seg.petit" : "coastal_seg.nn"), kind,
+            compiled = new NativeModel(CoastalModels.asset(context.getAssets(), "coastal_seg.petit"), kind,
                     tuning.shoreThreads() == 0 ? 2 : tuning.shoreThreads(), profile);
         } else {
             compiled = null;
