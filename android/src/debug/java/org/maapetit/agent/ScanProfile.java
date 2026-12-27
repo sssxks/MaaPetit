@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 /** One writer on the decision thread. Keep scalar samples, serialize after the run. */
 final class ScanProfile {
     private static final int LIMIT = 16384;
+    private static final int HAS_INPUT = 16, MOVING = 32;
     private static final String[] CLOCKS = {
         "start", "checked", "delivered", "acquired", "read", "begin", "hud",
         "view", "submitted", "fish", "shore_start", "prepared", "infer_start", "inferred", "shore",
@@ -35,7 +36,7 @@ final class ScanProfile {
         return (short)differences;
     }
 
-    void record(ScanFrames.Frame frame, CoastalModels.Scan scan, boolean tracking,
+    void record(ScanFrames.Frame frame, CoastalModels.Scan scan, NativeRun.Input input, boolean tracking,
             long begin, long hud, long joined, long decision, long dispatch, long finished) {
         int slot = (int)(count++ % LIMIT);
         int i = slot * CLOCKS.length;
@@ -45,6 +46,7 @@ final class ScanProfile {
         changed[slot] = compare(frame.core().pixels());
         flags[slot] = (byte)((scan == null ? 1 : 0) | (scan != null && scan.fast() ? 2 : 0)
                 | (tracking ? 4 : 0) | (frame.prefetched() ? 8 : 0));
+        if (input != null) flags[slot] |= HAS_INPUT | (input.moving() ? MOVING : 0);
         times[i++] = t.start();
         times[i++] = t.checked();
         times[i++] = t.delivered();
@@ -83,6 +85,8 @@ final class ScanProfile {
                     .append(",\"tracking\":").append((flags[slot] & 4) != 0)
                     .append(",\"prefetched\":").append((flags[slot] & 8) != 0);
                 if (n > 0) line.append(",\"changed\":").append(changed[slot]);
+                if ((flags[slot] & HAS_INPUT) != 0)
+                    line.append(",\"moving\":").append((flags[slot] & MOVING) != 0);
                 if (sequences[slot] > 0) {
                     line.append(",\"sequence\":").append(sequences[slot])
                         .append(",\"image_ns\":").append(sources[slot]);

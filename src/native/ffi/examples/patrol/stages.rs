@@ -15,6 +15,7 @@ struct Scan {
     sequence: Option<u64>,
     image_ns: Option<i64>,
     changed: Option<u16>,
+    moving: Option<bool>,
     start: u64,
     checked: u64,
     delivered: u64,
@@ -93,7 +94,7 @@ impl Scan {
 
 /// Count pairs in the original order, never across HUD-only scans or a
 /// break for casting. Keep slow captures and dispatches in the denominator.
-fn cadence(scans: &[Scan]) -> Value {
+fn cadence(scans: &[Scan], moving_only: bool) -> Value {
     let pairs = scans
         .windows(2)
         .map(|pair| (&pair[0], &pair[1]))
@@ -105,7 +106,10 @@ fn cadence(scans: &[Scan]) -> Value {
     let mut sample_us = 0;
     let mut skipped = 0;
     for (a, b) in pairs {
-        if b.start.saturating_sub(a.finished) > 150_000 {
+        if moving_only && a.moving != Some(true) {
+            continue;
+        }
+        if !moving_only && b.start.saturating_sub(a.finished) > 150_000 {
             gaps += 1;
             continue;
         }
@@ -206,7 +210,8 @@ pub(super) fn report(text: &str) -> Result<Value> {
     let age = tail(Scan::delivered_age);
     Ok(json!({
         "discarded": first, "retained": scans.len(),
-        "cadence": cadence(&scans),
+        "cadence": cadence(&scans, false),
+        "moving_cadence": scans.iter().any(|s| s.moving.is_some()).then(|| cadence(&scans, true)),
         "all": breakdown(&scans.iter().collect::<Vec<_>>()),
         "hud_only": breakdown(&hud),
         "scene": breakdown(&scene),
@@ -231,19 +236,26 @@ mod tests {
             }))
             .unwrap()
         };
-        let samples = [
+        let mut samples: [Scan; 4] = [
             scan(0, 0, 1, None),
             scan(1, 20_000, 2, Some(0)),
             scan(2, 50_000, 4, Some(80)),
             scan(3, 2_000_000, 100, Some(288)),
         ];
-        let result = cadence(&samples);
+        let result = cadence(&samples, false);
         assert_eq!(result["decision_hz"], 40.0);
         assert_eq!(result["changed_hz"], 20.0);
         assert_eq!(result["repeated_samples"], 1);
         assert_eq!(result["gaps"], 1);
         assert_eq!(result["skipped_deliveries"], 1);
         assert_eq!(result["image_interval_us"]["p50"], 22_500);
+        samples[1].moving = Some(false);
+        samples[2].moving = Some(true);
+        // A slow movement must not be discarded as a planned pause.
+        assert_eq!(
+            cadence(&samples, true)["decision_interval_us"]["sum"],
+            1_950_000
+        );
     }
 
     #[test]

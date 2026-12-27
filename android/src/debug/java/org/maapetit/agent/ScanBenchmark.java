@@ -23,7 +23,7 @@ final class ScanBenchmark {
                 long end = now();
                 long cpuEnd = Process.getElapsedCpuTime();
                 if (i >= 0) {
-                    if (stages != null) stages.record(frame, scan, false, begin, hud, end, end, end, end);
+                    if (stages != null) stages.record(frame, scan, null, false, begin, hud, end, end, end, end);
                     var t = frame.timing();
                     rows.append("bench");
                     for (long ns : new long[]{t.checked()-t.start(), t.acquired()-t.checked(),
