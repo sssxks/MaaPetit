@@ -612,7 +612,14 @@ impl Patrol {
         let (mut lost, mut end, mut trims, mut last_yaw, mut centered) = (0, 0, 0, 0, false);
         while stats.steps - last_tree < self.budget {
             h.check()?;
-            let f = h.capture().ok_or(Stop::MissingFrame)?;
+            let Some(f) = h.patrol_frame(true)? else {
+                if self.pitch > 0. {
+                    h.pitch(self.pitch)?;
+                }
+                memory.clear();
+                pending = None;
+                continue;
+            };
             let (f, n) = h.stamina(f, self.eat, None)?;
             stats.eaten += n;
             let Some(view) = observe(&f).filter(View::has_line) else {

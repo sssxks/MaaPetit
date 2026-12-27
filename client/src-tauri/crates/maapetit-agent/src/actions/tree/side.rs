@@ -645,7 +645,17 @@ impl Route<'_, '_> {
         let h = self.h;
         while self.stats.steps - self.control.last < budget {
             h.check()?;
-            let f = h.capture().ok_or(Stop::MissingFrame)?;
+            let Some(f) = h.patrol_frame(false)? else {
+                yaw::top(h, 4, 180)?;
+                self.track = Track::new(self.dir);
+                self.pending = None;
+                self.control = Control {
+                    last: self.control.last,
+                    ..Control::default()
+                };
+                self.reset();
+                continue;
+            };
             if h.vitality(&f) {
                 return Err(Stop::Vitality);
             }

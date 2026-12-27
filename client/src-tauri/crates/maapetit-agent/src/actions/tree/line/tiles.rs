@@ -890,7 +890,17 @@ impl Preset {
             (0, 0, 0f64, false, false, false);
         while stats.steps - last < cfg.budget {
             h.check()?;
-            let f = h.capture().ok_or(Stop::MissingFrame)?;
+            let Some(f) = h.patrol_frame(false)? else {
+                if cfg.align {
+                    yaw::top(h, 4, 180)?;
+                    yaw.align(h, 4, |f| self.skew(f, false))?;
+                }
+                prev = None;
+                rail = None;
+                probe = None;
+                chain = false;
+                continue;
+            };
             if h.vitality(&f) {
                 return Err(Stop::Vitality);
             }

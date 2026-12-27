@@ -21,6 +21,7 @@ use std::{
 pub(super) struct Desktop<'a> {
     pub(super) session: &'a Session<'a>,
     pub(super) view: Cell<super::view::View>,
+    pub(super) network: super::guard::Network,
     start: Instant,
     axe: Axe,
     pickup: Option<Pickup>,
@@ -47,6 +48,7 @@ impl<'a> Desktop<'a> {
         Some(Self {
             session,
             view: Cell::new(super::view::View::STANDARD),
+            network: super::guard::Network::load(session),
             start: Instant::now(),
             axe: Axe::load(root)?,
             pickup: Pickup::load(&root.join("exploration")),
@@ -135,6 +137,9 @@ impl<'a> Host for Desktop<'a> {
     }
     fn pitch(&self, u: f64) -> Result {
         self.lock_pitch(u)
+    }
+    fn patrol_frame(&self, low: bool) -> Result<Option<Frame<'a>>> {
+        self.guarded(low)
     }
     fn capture(&self) -> Option<Frame<'a>> {
         let f = self.session.capture()?;

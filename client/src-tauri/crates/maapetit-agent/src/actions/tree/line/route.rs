@@ -480,7 +480,19 @@ impl<H: Host, R: Reader<H::Frame>> Nav<'_, H, R> {
         let mut recent = Vec::new();
         while self.stats.steps - last < cfg.budget {
             h.check()?;
-            let f = h.capture().ok_or(Stop::MissingFrame)?;
+            let Some(f) = h.patrol_frame(false)? else {
+                if cfg.align {
+                    yaw::top(h, 4, 180)?;
+                    self.yaw.align(h, 4, |f| self.reader.skew(f, false))?;
+                }
+                self.leg.rail = None;
+                self.leg.facing = 0;
+                self.probe = None;
+                self.chain = false;
+                self.progress = 0.;
+                self.track.reset_position();
+                continue;
+            };
             if h.vitality(&f) {
                 return Err(Stop::Vitality);
             }

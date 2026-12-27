@@ -81,6 +81,9 @@ impl Track {
             s.tile.rotate(k);
             (45.0..=170.).contains(&s.tile.dx.abs()) && (-260.0..=85.).contains(&s.tile.dy)
         });
+        self.reset_position();
+    }
+    pub(super) fn reset_position(&mut self) {
         self.position = 0.;
         self.cleared = [None, None];
     }

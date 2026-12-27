@@ -34,6 +34,9 @@ trait Host {
     fn turn(&self, dx: i32, dy: i32) -> Result;
     fn pitch(&self, u: f64) -> Result;
     fn capture(&self) -> Option<Self::Frame>;
+    fn patrol_frame(&self, _low: bool) -> Result<Option<Self::Frame>> {
+        self.capture().map(Some).ok_or(Stop::MissingFrame)
+    }
     fn log(&self, text: &str);
     fn count(&self, n: u32, unit: &str);
     fn axe(&self, f: &Self::Frame) -> bool;
@@ -70,6 +73,7 @@ mod tests;
 mod desktop;
 mod food;
 mod glyph;
+mod guard;
 mod light;
 mod line;
 mod low;
