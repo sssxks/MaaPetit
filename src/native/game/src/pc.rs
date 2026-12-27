@@ -3,6 +3,7 @@ pub(super) mod camera;
 pub(super) mod flick;
 pub(super) mod pond;
 pub(super) mod servo;
+pub(super) mod shadow;
 pub mod steering;
 pub mod verification;
 
