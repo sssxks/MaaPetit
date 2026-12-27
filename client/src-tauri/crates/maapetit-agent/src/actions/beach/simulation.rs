@@ -54,6 +54,7 @@ impl Screen for Frame {
     }
 }
 struct Replay {
+    coast: bool,
     frame: Rc<Frame>,
     after: Option<Rc<Frame>>,
     clock: f64,
@@ -70,7 +71,11 @@ impl Host for Replay {
             } else {
                 vec![Detection {
                     id: 0,
-                    rect: [615., 400., 665., 440.],
+                    rect: if self.coast {
+                        [615., 340., 665., 380.]
+                    } else {
+                        [615., 400., 665., 440.]
+                    },
                     score: 0.93,
                     warning: None,
                 }]
@@ -157,13 +162,17 @@ fn replay_events() {
     let yellow = read("yellow.frame");
     let mut errors = 0;
     for (name, code, events, attempts, frames, catches) in rows {
+        let coast = name.starts_with("coast");
         let full = matches!(name.as_str(), "success" | "interrupt");
         let meal = matches!(
             name.as_str(),
             "meal" | "dim" | "disabled" | "missing" | "full" | "multi" | "low" | "forced"
         );
         let io = Replay {
-            frame: if full {
+            coast,
+            frame: if coast {
+                read(&format!("{name}.frame"))
+            } else if full {
                 read("equipped.frame")
             } else if meal {
                 let text = match name.as_str() {
@@ -181,12 +190,14 @@ fn replay_events() {
             after: if meal {
                 Some(read("fed.frame"))
             } else {
-                full.then(|| Rc::new(Frame(blank.0.clone(), "获得了青蟹")))
+                (full || coast).then(|| Rc::new(Frame(blank.0.clone(), "获得了青蟹")))
             },
             clock: 0.,
             events: vec![],
             cancel: if name == "cancel" { 5 } else { usize::MAX },
-            remaining: if name == "interrupt" {
+            remaining: if coast && code == "stopped" {
+                20
+            } else if name == "interrupt" {
                 2
             } else if name == "contour" {
                 3
@@ -204,7 +215,7 @@ fn replay_events() {
         .unwrap();
         let result = match name.as_str() {
             _ if meal => r.status(&r.io.frame.clone(), false, false),
-            "success" | "interrupt" => r.execute(),
+            _ if full || coast => r.execute(),
             "survey" | "wide" => r.survey(1, None).map(drop),
             "guard" | "cancel" => r
                 .guarded(
