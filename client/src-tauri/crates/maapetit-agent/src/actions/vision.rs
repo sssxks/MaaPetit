@@ -1,3 +1,6 @@
+#[cfg(windows)]
+mod original;
+
 use super::input::Session;
 use maa_framework::{
     buffer::MaaImageBuffer,
